@@ -264,7 +264,7 @@ const StationRowItem = React.memo(function StationRowItem({
   );
 });
 
-const EARLY_LEAVE_OPTIONS = [0, 10, 15, 20];
+const EARLY_LEAVE_OPTIONS = [10, 15, 20, 30];
 const WEEKDAY_NAMES_FULL = [
   "Domenica",
   "Lunedì",
@@ -282,13 +282,21 @@ function TrainPreferencesSection({
   onChangeTrainPreferences,
   onOpenPreferredTrains,
   theme,
+  isInitMode = false,
 }: {
   includeIntercity: boolean;
   onToggleIntercity: (val: boolean) => void;
   trainPreferences: TrainPreferences;
   onChangeTrainPreferences: (next: TrainPreferences) => void;
   onOpenPreferredTrains?: () => void;
-  theme: { primary: string; accent: string; bg: string; border: string };
+  theme: {
+    primary: string;
+    accent: string;
+    bg: string;
+    border: string;
+    subtle?: string;
+  };
+  isInitMode?: boolean;
 }) {
   const prefs: Required<TrainPreferences> = {
     ...DEFAULT_TRAIN_PREFERENCES,
@@ -395,70 +403,184 @@ function TrainPreferencesSection({
 
       {/* Consiglio Rientro Anticipato Intelligente */}
       <View style={[styles.cardDivider, { marginVertical: 14 }]} />
-      <View>
-        <Text
-          style={{
-            fontSize: 13,
-            fontWeight: "700",
-            color: "#ffffff",
-            marginBottom: 4,
-          }}
-        >
-          Consiglio treno smart
-        </Text>
-        <Text style={[styles.switchDesc, { marginBottom: 10 }]}>
-          Minuti massimi di lezione che puoi perdere (entrando in ritardo o
-          uscendo prima) per un treno più comodo
-        </Text>
-        <View style={styles.trainPrefRow}>
-          {EARLY_LEAVE_OPTIONS.map((mins) => {
-            const isSelected = effectiveEarlyLeave === mins;
-            return (
+      <View style={isInitMode ? styles.subPillGroup : styles.stepperContainer}>
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Text
+              style={
+                isInitMode
+                  ? [
+                      styles.subPillLabel,
+                      { marginBottom: 2, textAlign: "left" },
+                    ]
+                  : styles.stepperLabel
+              }
+            >
+              {isInitMode ? "CONSIGLIO TRENO SMART" : "Consiglio treno smart"}
+            </Text>
+            <Text style={isInitMode ? styles.switchDesc : styles.stepperHelp}>
+              Minuti massimi di lezione che puoi perdere (entrando in ritardo o
+              uscendo prima) per un treno più comodo
+            </Text>
+          </View>
+          <Switch
+            value={Boolean(
+              prefs.smartReturnEnabled && prefs.maxEarlyLeaveMinutes > 0,
+            )}
+            onValueChange={(val) =>
+              onChangeTrainPreferences({
+                ...prefs,
+                smartReturnEnabled: val,
+                maxEarlyLeaveMinutes: val
+                  ? prefs.maxEarlyLeaveMinutes > 0
+                    ? prefs.maxEarlyLeaveMinutes
+                    : 15
+                  : prefs.maxEarlyLeaveMinutes,
+              })
+            }
+            trackColor={{
+              false: isInitMode ? theme.border : "#2c2c2e",
+              true: theme.primary,
+            }}
+            thumbColor={
+              isInitMode
+                ? Platform.OS === "android"
+                  ? prefs.smartReturnEnabled && prefs.maxEarlyLeaveMinutes > 0
+                    ? theme.primary
+                    : "#94a3b8"
+                  : undefined
+                : "#ffffff"
+            }
+            ios_backgroundColor={isInitMode ? theme.border : "#2c2c2e"}
+          />
+        </View>
+
+        {prefs.smartReturnEnabled && prefs.maxEarlyLeaveMinutes > 0 && (
+          <View
+            style={[
+              styles.timeBufferContainer,
+              { marginTop: isInitMode ? 10 : 12 },
+            ]}
+          >
+            <View style={styles.timeQuickRow}>
+              {EARLY_LEAVE_OPTIONS.map((mins) => {
+                const isSelected = effectiveEarlyLeave === mins;
+                return (
+                  <TouchableOpacity
+                    key={mins}
+                    style={[
+                      styles.timeQuickChip,
+                      isSelected && [
+                        styles.chipActive,
+                        {
+                          backgroundColor: `${theme.primary}25`,
+                          borderColor: theme.primary,
+                          shadowColor: theme.primary,
+                        },
+                      ],
+                    ]}
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={() =>
+                      onChangeTrainPreferences({
+                        ...prefs,
+                        smartReturnEnabled: true,
+                        maxEarlyLeaveMinutes: mins,
+                      })
+                    }
+                  >
+                    <Ionicons
+                      name={isSelected ? "checkmark-circle" : "time-outline"}
+                      size={13}
+                      color={isSelected ? theme.accent : "#8e8e93"}
+                      style={{ marginRight: 4 }}
+                    />
+                    <Text
+                      style={[
+                        styles.chipText,
+                        isSelected && [
+                          styles.chipTextActive,
+                          { color: theme.accent },
+                        ],
+                        { fontSize: 12 },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {`${mins}m`}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.timeStepperCenteredRow}>
               <TouchableOpacity
-                key={mins}
                 style={[
-                  styles.trainPrefChip,
-                  isSelected && [
-                    styles.chipActive,
-                    {
-                      backgroundColor: `${theme.primary}25`,
-                      borderColor: theme.primary,
-                      shadowColor: theme.primary,
-                    },
-                  ],
+                  isInitMode ? styles.fineStepPill : styles.stepperBtn,
+                  effectiveEarlyLeave <= 1 && { opacity: 0.35 },
                 ]}
-                activeOpacity={0.7}
+                disabled={effectiveEarlyLeave <= 1}
+                hitSlop={
+                  isInitMode
+                    ? { top: 8, bottom: 8, left: 8, right: 8 }
+                    : { top: 10, bottom: 10, left: 10, right: 10 }
+                }
                 onPress={() =>
                   onChangeTrainPreferences({
                     ...prefs,
-                    smartReturnEnabled: mins > 0,
-                    maxEarlyLeaveMinutes: mins,
+                    smartReturnEnabled: true,
+                    maxEarlyLeaveMinutes: Math.max(1, effectiveEarlyLeave - 1),
                   })
                 }
               >
                 <Ionicons
-                  name={isSelected ? "checkmark-circle" : "time-outline"}
-                  size={13}
-                  color={isSelected ? theme.accent : "#8e8e93"}
-                  style={{ marginRight: 5 }}
+                  name="remove"
+                  size={isInitMode ? 14 : 16}
+                  color="#ffffff"
                 />
-                <Text
-                  style={[
-                    styles.chipText,
-                    { fontSize: 12 },
-                    isSelected && [
-                      styles.chipTextActive,
-                      { color: theme.accent },
-                    ],
-                  ]}
-                  numberOfLines={1}
-                >
-                  {mins === 0 ? "Off" : `${mins}m`}
-                </Text>
               </TouchableOpacity>
-            );
-          })}
-        </View>
+              <View
+                style={[
+                  styles.fineStepValuePill,
+                  {
+                    borderColor: theme.primary,
+                    backgroundColor: theme.subtle || `${theme.primary}18`,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  },
+                ]}
+              >
+                <Text
+                  style={[styles.fineStepValueText, { color: theme.accent }]}
+                >
+                  {`${effectiveEarlyLeave} min`}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={isInitMode ? styles.fineStepPill : styles.stepperBtn}
+                hitSlop={
+                  isInitMode
+                    ? { top: 8, bottom: 8, left: 8, right: 8 }
+                    : { top: 10, bottom: 10, left: 10, right: 10 }
+                }
+                onPress={() =>
+                  onChangeTrainPreferences({
+                    ...prefs,
+                    smartReturnEnabled: true,
+                    maxEarlyLeaveMinutes: effectiveEarlyLeave + 1,
+                  })
+                }
+              >
+                <Ionicons
+                  name="add"
+                  size={isInitMode ? 14 : 16}
+                  color="#ffffff"
+                />
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -504,7 +626,7 @@ function CommuterConfigModalContent({
   const [initArrivalStation, setInitArrivalStation] =
     useState<StationInfo | null>(null);
   const [initBufferMinutes, setInitBufferMinutes] = useState<number | null>(
-    null,
+    10,
   );
   const [initIncludeIntercity, setInitIncludeIntercity] =
     useState<boolean>(false);
@@ -1483,110 +1605,100 @@ function MainFormScreen() {
 
               {initCarMode === "yes" && (
                 <View style={styles.subPillGroup}>
-                  <Text style={styles.subPillLabel}>MARGINE DI SICUREZZA</Text>
-                  <View style={styles.timeBufferContainer}>
-                    <TouchableOpacity
-                      style={[
-                        styles.zeroOptionChip,
-                        initParkingBufferMinutes === 0 && [
-                          styles.chipActive,
-                          {
-                            backgroundColor: `${theme.primary}25`,
-                            borderColor: theme.primary,
-                            shadowColor: theme.primary,
-                          },
-                        ],
-                      ]}
-                      activeOpacity={0.7}
-                      onPress={() => setInitParkingBufferMinutes(0)}
-                    >
-                      <Ionicons
-                        name={
-                          initParkingBufferMinutes === 0
-                            ? "checkmark-circle"
-                            : "time-outline"
-                        }
-                        size={13}
-                        color={
-                          initParkingBufferMinutes === 0
-                            ? theme.accent
-                            : "#8e8e93"
-                        }
-                        style={{ marginRight: 6 }}
-                      />
+                  <View style={styles.switchRow}>
+                    <View style={{ flex: 1, paddingRight: 12 }}>
                       <Text
                         style={[
-                          styles.chipText,
-                          initParkingBufferMinutes === 0 && [
-                            styles.chipTextActive,
-                            { color: theme.accent },
-                          ],
-                          { fontSize: 12, fontWeight: "600" },
+                          styles.subPillLabel,
+                          { marginBottom: 2, textAlign: "left" },
                         ]}
-                        numberOfLines={1}
                       >
-                        Nessun margine
+                        MARGINE DI SICUREZZA
                       </Text>
-                    </TouchableOpacity>
-
-                    <View style={styles.timeQuickRow}>
-                      {[5, 10, 15, 20].map((mins) => {
-                        const isSel = initParkingBufferMinutes === mins;
-                        return (
-                          <TouchableOpacity
-                            key={mins}
-                            style={[
-                              styles.timeQuickChip,
-                              isSel && [
-                                styles.chipActive,
-                                {
-                                  backgroundColor: `${theme.primary}25`,
-                                  borderColor: theme.primary,
-                                  shadowColor: theme.primary,
-                                },
-                              ],
-                            ]}
-                            activeOpacity={0.7}
-                            onPress={() => setInitParkingBufferMinutes(mins)}
-                          >
-                            <Ionicons
-                              name={isSel ? "checkmark-circle" : "time-outline"}
-                              size={13}
-                              color={isSel ? theme.accent : "#8e8e93"}
-                              style={{ marginRight: 4 }}
-                            />
-                            <Text
-                              style={[
-                                styles.chipText,
-                                isSel && [
-                                  styles.chipTextActive,
-                                  { color: theme.accent },
-                                ],
-                                { fontSize: 12 },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {mins} min
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
+                      <Text style={styles.switchDesc}>
+                        Tempo per posteggiare e raggiungere il binario
+                      </Text>
                     </View>
+                    <Switch
+                      value={(initParkingBufferMinutes ?? 0) > 0}
+                      onValueChange={(val) =>
+                        setInitParkingBufferMinutes(val ? 10 : 0)
+                      }
+                      trackColor={{ false: theme.border, true: theme.primary }}
+                      thumbColor={
+                        Platform.OS === "android"
+                          ? (initParkingBufferMinutes ?? 0) > 0
+                            ? theme.primary
+                            : "#94a3b8"
+                          : undefined
+                      }
+                      ios_backgroundColor={theme.border}
+                    />
+                  </View>
 
-                    {initParkingBufferMinutes !== null && (
+                  {(initParkingBufferMinutes ?? 0) > 0 && (
+                    <View
+                      style={[styles.timeBufferContainer, { marginTop: 10 }]}
+                    >
+                      <View style={styles.timeQuickRow}>
+                        {[5, 10, 15, 20].map((mins) => {
+                          const isSel = initParkingBufferMinutes === mins;
+                          return (
+                            <TouchableOpacity
+                              key={mins}
+                              style={[
+                                styles.timeQuickChip,
+                                isSel && [
+                                  styles.chipActive,
+                                  {
+                                    backgroundColor: `${theme.primary}25`,
+                                    borderColor: theme.primary,
+                                    shadowColor: theme.primary,
+                                  },
+                                ],
+                              ]}
+                              activeOpacity={0.7}
+                              onPress={() => setInitParkingBufferMinutes(mins)}
+                            >
+                              <Ionicons
+                                name={
+                                  isSel ? "checkmark-circle" : "time-outline"
+                                }
+                                size={13}
+                                color={isSel ? theme.accent : "#8e8e93"}
+                                style={{ marginRight: 4 }}
+                              />
+                              <Text
+                                style={[
+                                  styles.chipText,
+                                  isSel && [
+                                    styles.chipTextActive,
+                                    { color: theme.accent },
+                                  ],
+                                  { fontSize: 12 },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {mins} min
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+
                       <View style={styles.timeStepperCenteredRow}>
                         <TouchableOpacity
                           style={[
                             styles.fineStepPill,
-                            initParkingBufferMinutes === 0 && {
+                            (initParkingBufferMinutes ?? 0) <= 1 && {
                               opacity: 0.35,
                             },
                           ]}
-                          disabled={initParkingBufferMinutes === 0}
+                          disabled={(initParkingBufferMinutes ?? 0) <= 1}
                           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                           onPress={() =>
                             setInitParkingBufferMinutes((p) =>
-                              Math.max(0, (p ?? 10) - 1),
+                              Math.max(1, (p ?? 10) - 1),
                             )
                           }
                         >
@@ -1610,9 +1722,7 @@ function MainFormScreen() {
                               { color: theme.accent },
                             ]}
                           >
-                            {initParkingBufferMinutes === 0
-                              ? "Nessun margine"
-                              : `${initParkingBufferMinutes} min`}
+                            {`${initParkingBufferMinutes} min`}
                           </Text>
                         </View>
                         <TouchableOpacity
@@ -1625,8 +1735,8 @@ function MainFormScreen() {
                           <Ionicons name="add" size={14} color="#ffffff" />
                         </TouchableOpacity>
                       </View>
-                    )}
-                  </View>
+                    </View>
+                  )}
                 </View>
               )}
             </View>
@@ -1883,6 +1993,7 @@ function MainFormScreen() {
                   navigation.navigate("PreferredTrains", { mode: "init" })
                 }
                 theme={theme}
+                isInitMode
               />
             </View>
 
@@ -2021,103 +2132,91 @@ function MainFormScreen() {
 
             {/* 5. ANTICIPO IN AULA */}
             <View style={styles.pillSection}>
-              <Text style={styles.pillSectionLabel}>ANTICIPO IN AULA</Text>
-              <View style={styles.timeBufferContainer}>
-                <TouchableOpacity
-                  style={[
-                    styles.zeroOptionChip,
-                    initBufferMinutes === 0 && [
-                      styles.chipActive,
-                      {
-                        backgroundColor: `${theme.primary}25`,
-                        borderColor: theme.primary,
-                        shadowColor: theme.primary,
-                      },
-                    ],
-                  ]}
-                  activeOpacity={0.7}
-                  onPress={() => setInitBufferMinutes(0)}
-                >
-                  <Ionicons
-                    name={
-                      initBufferMinutes === 0
-                        ? "checkmark-circle"
-                        : "time-outline"
-                    }
-                    size={13}
-                    color={initBufferMinutes === 0 ? theme.accent : "#8e8e93"}
-                    style={{ marginRight: 6 }}
-                  />
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1, paddingRight: 12 }}>
                   <Text
                     style={[
-                      styles.chipText,
-                      initBufferMinutes === 0 && [
-                        styles.chipTextActive,
-                        { color: theme.accent },
-                      ],
-                      { fontSize: 12, fontWeight: "600" },
+                      styles.pillSectionLabel,
+                      { marginBottom: 2, textAlign: "left" },
                     ]}
-                    numberOfLines={1}
                   >
-                    Nessun anticipo
+                    ANTICIPO IN AULA
                   </Text>
-                </TouchableOpacity>
-
-                <View style={styles.timeQuickRow}>
-                  {[5, 10, 15, 20].map((mins) => {
-                    const isSel = initBufferMinutes === mins;
-                    return (
-                      <TouchableOpacity
-                        key={mins}
-                        style={[
-                          styles.timeQuickChip,
-                          isSel && [
-                            styles.chipActive,
-                            {
-                              backgroundColor: `${theme.primary}25`,
-                              borderColor: theme.primary,
-                              shadowColor: theme.primary,
-                            },
-                          ],
-                        ]}
-                        activeOpacity={0.7}
-                        onPress={() => setInitBufferMinutes(mins)}
-                      >
-                        <Ionicons
-                          name={isSel ? "checkmark-circle" : "time-outline"}
-                          size={13}
-                          color={isSel ? theme.accent : "#8e8e93"}
-                          style={{ marginRight: 4 }}
-                        />
-                        <Text
-                          style={[
-                            styles.chipText,
-                            isSel && [
-                              styles.chipTextActive,
-                              { color: theme.accent },
-                            ],
-                            { fontSize: 12 },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {mins} min
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                  <Text style={styles.switchDesc}>
+                    Margine per entrare in sede prima della lezione
+                  </Text>
                 </View>
+                <Switch
+                  value={(initBufferMinutes ?? 0) > 0}
+                  onValueChange={(val) => setInitBufferMinutes(val ? 10 : 0)}
+                  trackColor={{ false: theme.border, true: theme.primary }}
+                  thumbColor={
+                    Platform.OS === "android"
+                      ? (initBufferMinutes ?? 0) > 0
+                        ? theme.primary
+                        : "#94a3b8"
+                      : undefined
+                  }
+                  ios_backgroundColor={theme.border}
+                />
+              </View>
 
-                {initBufferMinutes !== null && (
+              {(initBufferMinutes ?? 0) > 0 && (
+                <View style={[styles.timeBufferContainer, { marginTop: 10 }]}>
+                  <View style={styles.timeQuickRow}>
+                    {[5, 10, 15, 20].map((mins) => {
+                      const isSel = initBufferMinutes === mins;
+                      return (
+                        <TouchableOpacity
+                          key={mins}
+                          style={[
+                            styles.timeQuickChip,
+                            isSel && [
+                              styles.chipActive,
+                              {
+                                backgroundColor: `${theme.primary}25`,
+                                borderColor: theme.primary,
+                                shadowColor: theme.primary,
+                              },
+                            ],
+                          ]}
+                          activeOpacity={0.7}
+                          onPress={() => setInitBufferMinutes(mins)}
+                        >
+                          <Ionicons
+                            name={isSel ? "checkmark-circle" : "time-outline"}
+                            size={13}
+                            color={isSel ? theme.accent : "#8e8e93"}
+                            style={{ marginRight: 4 }}
+                          />
+                          <Text
+                            style={[
+                              styles.chipText,
+                              isSel && [
+                                styles.chipTextActive,
+                                { color: theme.accent },
+                              ],
+                              { fontSize: 12 },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {mins} min
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
                   <View style={styles.timeStepperCenteredRow}>
                     <TouchableOpacity
                       style={[
                         styles.fineStepPill,
-                        initBufferMinutes === 0 && { opacity: 0.35 },
+                        (initBufferMinutes ?? 0) <= 1 && { opacity: 0.35 },
                       ]}
-                      disabled={initBufferMinutes === 0}
+                      disabled={(initBufferMinutes ?? 0) <= 1}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       onPress={() =>
-                        setInitBufferMinutes((b) => Math.max(0, (b ?? 10) - 1))
+                        setInitBufferMinutes((b) => Math.max(1, (b ?? 10) - 1))
                       }
                     >
                       <Ionicons name="remove" size={14} color="#ffffff" />
@@ -2140,9 +2239,7 @@ function MainFormScreen() {
                           { color: theme.accent },
                         ]}
                       >
-                        {initBufferMinutes === 0
-                          ? "Nessun anticipo"
-                          : `${initBufferMinutes} min`}
+                        {`${initBufferMinutes} min`}
                       </Text>
                     </View>
                     <TouchableOpacity
@@ -2153,8 +2250,8 @@ function MainFormScreen() {
                       <Ionicons name="add" size={14} color="#ffffff" />
                     </TouchableOpacity>
                   </View>
-                )}
-              </View>
+                </View>
+              )}
             </View>
           </ScrollView>
         ) : (
@@ -2419,198 +2516,178 @@ function MainFormScreen() {
 
                   {/* Margine Parcheggio & Accesso */}
                   <View style={styles.stepperContainer}>
-                    <View style={styles.stepperHeader}>
-                      <Text style={styles.stepperLabel}>
-                        Margine di sicurezza
-                      </Text>
-                      <Text style={styles.stepperHelp}>
-                        Tempo per posteggiare e raggiungere il binario
-                      </Text>
-                    </View>
-
-                    <View style={styles.timeBufferContainer}>
-                      {/* Pill opzione nessun margine */}
-                      <TouchableOpacity
-                        style={[
-                          styles.zeroOptionChip,
-                          localConfig.carLeg.parkingBufferMinutes === 0 && [
-                            styles.chipActive,
-                            {
-                              backgroundColor: `${theme.primary}25`,
-                              borderColor: theme.primary,
-                              shadowColor: theme.primary,
-                            },
-                          ],
-                        ]}
-                        activeOpacity={0.7}
-                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                        onPress={() =>
+                    <View style={styles.switchRow}>
+                      <View style={{ flex: 1, paddingRight: 12 }}>
+                        <Text style={styles.stepperLabel}>
+                          Margine di sicurezza
+                        </Text>
+                        <Text style={styles.stepperHelp}>
+                          Tempo per posteggiare e raggiungere il binario
+                        </Text>
+                      </View>
+                      <Switch
+                        value={localConfig.carLeg.parkingBufferMinutes > 0}
+                        onValueChange={(val) =>
                           setLocalConfig((prev) => ({
                             ...prev,
                             carLeg: {
                               ...prev.carLeg,
-                              parkingBufferMinutes: 0,
+                              parkingBufferMinutes: val ? 10 : 0,
                             },
                           }))
                         }
+                        trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                        thumbColor="#ffffff"
+                        ios_backgroundColor="#2c2c2e"
+                      />
+                    </View>
+
+                    {localConfig.carLeg.parkingBufferMinutes > 0 && (
+                      <View
+                        style={[styles.timeBufferContainer, { marginTop: 12 }]}
                       >
-                        <Ionicons
-                          name={
-                            localConfig.carLeg.parkingBufferMinutes === 0
-                              ? "checkmark-circle"
-                              : "time-outline"
-                          }
-                          size={13}
-                          color={
-                            localConfig.carLeg.parkingBufferMinutes === 0
-                              ? theme.accent
-                              : "#8e8e93"
-                          }
-                          style={{ marginRight: 6 }}
-                        />
-                        <Text
-                          style={[
-                            styles.chipText,
-                            localConfig.carLeg.parkingBufferMinutes === 0 && [
-                              styles.chipTextActive,
-                              { color: theme.accent },
-                            ],
-                            { fontSize: 12, fontWeight: "600" },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          Nessun margine
-                        </Text>
-                      </TouchableOpacity>
-
-                      {/* Pill options veloci */}
-                      <View style={styles.timeQuickRow}>
-                        {PARKING_OPTIONS.map((mins) => {
-                          const isSelected =
-                            localConfig.carLeg.parkingBufferMinutes === mins;
-                          return (
-                            <TouchableOpacity
-                              key={mins}
-                              style={[
-                                styles.timeQuickChip,
-                                isSelected && [
-                                  styles.chipActive,
-                                  {
-                                    backgroundColor: `${theme.primary}25`,
-                                    borderColor: theme.primary,
-                                    shadowColor: theme.primary,
-                                  },
-                                ],
-                              ]}
-                              activeOpacity={0.7}
-                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                              onPress={() =>
-                                setLocalConfig((prev) => ({
-                                  ...prev,
-                                  carLeg: {
-                                    ...prev.carLeg,
-                                    parkingBufferMinutes: mins,
-                                  },
-                                }))
-                              }
-                            >
-                              <Ionicons
-                                name={
-                                  isSelected
-                                    ? "checkmark-circle"
-                                    : "time-outline"
-                                }
-                                size={13}
-                                color={isSelected ? theme.accent : "#8e8e93"}
-                                style={{ marginRight: 4 }}
-                              />
-                              <Text
+                        {/* Pill options veloci */}
+                        <View style={styles.timeQuickRow}>
+                          {PARKING_OPTIONS.map((mins) => {
+                            const isSelected =
+                              localConfig.carLeg.parkingBufferMinutes === mins;
+                            return (
+                              <TouchableOpacity
+                                key={mins}
                                 style={[
-                                  styles.chipText,
+                                  styles.timeQuickChip,
                                   isSelected && [
-                                    styles.chipTextActive,
-                                    { color: theme.accent },
+                                    styles.chipActive,
+                                    {
+                                      backgroundColor: `${theme.primary}25`,
+                                      borderColor: theme.primary,
+                                      shadowColor: theme.primary,
+                                    },
                                   ],
-                                  { fontSize: 12 },
                                 ]}
-                                numberOfLines={1}
+                                activeOpacity={0.7}
+                                hitSlop={{
+                                  top: 8,
+                                  bottom: 8,
+                                  left: 8,
+                                  right: 8,
+                                }}
+                                onPress={() =>
+                                  setLocalConfig((prev) => ({
+                                    ...prev,
+                                    carLeg: {
+                                      ...prev.carLeg,
+                                      parkingBufferMinutes: mins,
+                                    },
+                                  }))
+                                }
                               >
-                                {mins} min
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
+                                <Ionicons
+                                  name={
+                                    isSelected
+                                      ? "checkmark-circle"
+                                      : "time-outline"
+                                  }
+                                  size={13}
+                                  color={isSelected ? theme.accent : "#8e8e93"}
+                                  style={{ marginRight: 4 }}
+                                />
+                                <Text
+                                  style={[
+                                    styles.chipText,
+                                    isSelected && [
+                                      styles.chipTextActive,
+                                      { color: theme.accent },
+                                    ],
+                                    { fontSize: 12 },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {mins} min
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
 
-                      {/* Stepper minuto per minuto centrato */}
-                      <View style={styles.timeStepperCenteredRow}>
-                        <TouchableOpacity
-                          style={[
-                            styles.stepperBtn,
-                            localConfig.carLeg.parkingBufferMinutes === 0 && {
-                              opacity: 0.35,
-                            },
-                          ]}
-                          disabled={
-                            localConfig.carLeg.parkingBufferMinutes === 0
-                          }
-                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                          onPress={() =>
-                            setLocalConfig((prev) => ({
-                              ...prev,
-                              carLeg: {
-                                ...prev.carLeg,
-                                parkingBufferMinutes: Math.max(
-                                  0,
-                                  prev.carLeg.parkingBufferMinutes - 1,
-                                ),
-                              },
-                            }))
-                          }
-                        >
-                          <Ionicons name="remove" size={16} color="#ffffff" />
-                        </TouchableOpacity>
-                        <View
-                          style={[
-                            styles.fineStepValuePill,
-                            {
-                              borderColor: theme.primary,
-                              backgroundColor: theme.subtle,
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "center",
-                            },
-                          ]}
-                        >
-                          <Text
+                        {/* Stepper minuto per minuto centrato */}
+                        <View style={styles.timeStepperCenteredRow}>
+                          <TouchableOpacity
                             style={[
-                              styles.fineStepValueText,
-                              { color: theme.accent },
+                              styles.stepperBtn,
+                              localConfig.carLeg.parkingBufferMinutes <= 1 && {
+                                opacity: 0.35,
+                              },
+                            ]}
+                            disabled={
+                              localConfig.carLeg.parkingBufferMinutes <= 1
+                            }
+                            hitSlop={{
+                              top: 10,
+                              bottom: 10,
+                              left: 10,
+                              right: 10,
+                            }}
+                            onPress={() =>
+                              setLocalConfig((prev) => ({
+                                ...prev,
+                                carLeg: {
+                                  ...prev.carLeg,
+                                  parkingBufferMinutes: Math.max(
+                                    1,
+                                    prev.carLeg.parkingBufferMinutes - 1,
+                                  ),
+                                },
+                              }))
+                            }
+                          >
+                            <Ionicons name="remove" size={16} color="#ffffff" />
+                          </TouchableOpacity>
+                          <View
+                            style={[
+                              styles.fineStepValuePill,
+                              {
+                                borderColor: theme.primary,
+                                backgroundColor: theme.subtle,
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "center",
+                              },
                             ]}
                           >
-                            {localConfig.carLeg.parkingBufferMinutes === 0
-                              ? "Nessun margine"
-                              : `${localConfig.carLeg.parkingBufferMinutes} min`}
-                          </Text>
+                            <Text
+                              style={[
+                                styles.fineStepValueText,
+                                { color: theme.accent },
+                              ]}
+                            >
+                              {`${localConfig.carLeg.parkingBufferMinutes} min`}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.stepperBtn}
+                            hitSlop={{
+                              top: 10,
+                              bottom: 10,
+                              left: 10,
+                              right: 10,
+                            }}
+                            onPress={() =>
+                              setLocalConfig((prev) => ({
+                                ...prev,
+                                carLeg: {
+                                  ...prev.carLeg,
+                                  parkingBufferMinutes:
+                                    prev.carLeg.parkingBufferMinutes + 1,
+                                },
+                              }))
+                            }
+                          >
+                            <Ionicons name="add" size={16} color="#ffffff" />
+                          </TouchableOpacity>
                         </View>
-                        <TouchableOpacity
-                          style={styles.stepperBtn}
-                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                          onPress={() =>
-                            setLocalConfig((prev) => ({
-                              ...prev,
-                              carLeg: {
-                                ...prev.carLeg,
-                                parkingBufferMinutes:
-                                  prev.carLeg.parkingBufferMinutes + 1,
-                              },
-                            }))
-                          }
-                        >
-                          <Ionicons name="add" size={16} color="#ffffff" />
-                        </TouchableOpacity>
                       </View>
-                    </View>
+                    )}
                   </View>
                 </View>
               )}
@@ -3055,172 +3132,135 @@ function MainFormScreen() {
 
               {/* Anticipo di sicurezza in aula */}
               <View style={[styles.stepperContainer, { marginTop: 14 }]}>
-                <View style={styles.stepperHeader}>
-                  <Text style={styles.stepperLabel}>Anticipo in aula</Text>
-                  <Text style={styles.stepperHelp}>
-                    Margine per entrare in sede
-                  </Text>
-                </View>
-
-                <View style={styles.timeBufferContainer}>
-                  {/* Pill opzione nessun anticipo */}
-                  <TouchableOpacity
-                    style={[
-                      styles.zeroOptionChip,
-                      localConfig.bufferMinutes === 0 && [
-                        styles.chipActive,
-                        {
-                          backgroundColor: `${theme.primary}25`,
-                          borderColor: theme.primary,
-                          shadowColor: theme.primary,
-                        },
-                      ],
-                    ]}
-                    activeOpacity={0.7}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                    onPress={() =>
+                <View style={styles.switchRow}>
+                  <View style={{ flex: 1, paddingRight: 12 }}>
+                    <Text style={styles.stepperLabel}>Anticipo in aula</Text>
+                    <Text style={styles.stepperHelp}>
+                      Margine per entrare in sede
+                    </Text>
+                  </View>
+                  <Switch
+                    value={localConfig.bufferMinutes > 0}
+                    onValueChange={(val) =>
                       setLocalConfig((prev) => ({
                         ...prev,
-                        bufferMinutes: 0,
+                        bufferMinutes: val ? 10 : 0,
                       }))
                     }
-                  >
-                    <Ionicons
-                      name={
-                        localConfig.bufferMinutes === 0
-                          ? "checkmark-circle"
-                          : "time-outline"
-                      }
-                      size={13}
-                      color={
-                        localConfig.bufferMinutes === 0
-                          ? theme.accent
-                          : "#8e8e93"
-                      }
-                      style={{ marginRight: 6 }}
-                    />
-                    <Text
-                      style={[
-                        styles.chipText,
-                        localConfig.bufferMinutes === 0 && [
-                          styles.chipTextActive,
-                          { color: theme.accent },
-                        ],
-                        { fontSize: 12, fontWeight: "600" },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      Nessun anticipo
-                    </Text>
-                  </TouchableOpacity>
+                    trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                    thumbColor="#ffffff"
+                    ios_backgroundColor="#2c2c2e"
+                  />
+                </View>
 
-                  {/* Riga superiore: opzioni veloci */}
-                  <View style={styles.timeQuickRow}>
-                    {BUFFER_OPTIONS.map((mins) => {
-                      const isSelected = localConfig.bufferMinutes === mins;
-                      return (
-                        <TouchableOpacity
-                          key={mins}
-                          style={[
-                            styles.timeQuickChip,
-                            isSelected && [
-                              styles.chipActive,
-                              {
-                                backgroundColor: `${theme.primary}25`,
-                                borderColor: theme.primary,
-                                shadowColor: theme.primary,
-                              },
-                            ],
-                          ]}
-                          activeOpacity={0.7}
-                          onPress={() =>
-                            setLocalConfig((prev) => ({
-                              ...prev,
-                              bufferMinutes: mins,
-                            }))
-                          }
-                        >
-                          <Ionicons
-                            name={
-                              isSelected ? "checkmark-circle" : "time-outline"
-                            }
-                            size={13}
-                            color={isSelected ? theme.accent : "#8e8e93"}
-                            style={{ marginRight: 4 }}
-                          />
-                          <Text
+                {localConfig.bufferMinutes > 0 && (
+                  <View style={[styles.timeBufferContainer, { marginTop: 12 }]}>
+                    {/* Riga superiore: opzioni veloci */}
+                    <View style={styles.timeQuickRow}>
+                      {BUFFER_OPTIONS.map((mins) => {
+                        const isSelected = localConfig.bufferMinutes === mins;
+                        return (
+                          <TouchableOpacity
+                            key={mins}
                             style={[
-                              styles.chipText,
+                              styles.timeQuickChip,
                               isSelected && [
-                                styles.chipTextActive,
-                                { color: theme.accent },
+                                styles.chipActive,
+                                {
+                                  backgroundColor: `${theme.primary}25`,
+                                  borderColor: theme.primary,
+                                  shadowColor: theme.primary,
+                                },
                               ],
-                              { fontSize: 12 },
                             ]}
-                            numberOfLines={1}
+                            activeOpacity={0.7}
+                            onPress={() =>
+                              setLocalConfig((prev) => ({
+                                ...prev,
+                                bufferMinutes: mins,
+                              }))
+                            }
                           >
-                            {mins} min
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
+                            <Ionicons
+                              name={
+                                isSelected ? "checkmark-circle" : "time-outline"
+                              }
+                              size={13}
+                              color={isSelected ? theme.accent : "#8e8e93"}
+                              style={{ marginRight: 4 }}
+                            />
+                            <Text
+                              style={[
+                                styles.chipText,
+                                isSelected && [
+                                  styles.chipTextActive,
+                                  { color: theme.accent },
+                                ],
+                                { fontSize: 12 },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {mins} min
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
 
-                  {/* Selettore di precisione centrato esattamente sotto */}
-                  <View style={styles.timeStepperCenteredRow}>
-                    <TouchableOpacity
-                      style={[
-                        styles.stepperBtn,
-                        localConfig.bufferMinutes === 0 && { opacity: 0.35 },
-                      ]}
-                      disabled={localConfig.bufferMinutes === 0}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      onPress={() =>
-                        setLocalConfig((prev) => ({
-                          ...prev,
-                          bufferMinutes: Math.max(0, prev.bufferMinutes - 1),
-                        }))
-                      }
-                    >
-                      <Ionicons name="remove" size={16} color="#ffffff" />
-                    </TouchableOpacity>
-                    <View
-                      style={[
-                        styles.fineStepValuePill,
-                        {
-                          borderColor: theme.primary,
-                          backgroundColor: theme.subtle,
-                          flexDirection: "row",
-                          alignItems: "center",
-                          justifyContent: "center",
-                        },
-                      ]}
-                    >
-                      <Text
+                    {/* Selettore di precisione centrato esattamente sotto */}
+                    <View style={styles.timeStepperCenteredRow}>
+                      <TouchableOpacity
                         style={[
-                          styles.fineStepValueText,
-                          { color: theme.accent },
+                          styles.stepperBtn,
+                          localConfig.bufferMinutes <= 1 && { opacity: 0.35 },
+                        ]}
+                        disabled={localConfig.bufferMinutes <= 1}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        onPress={() =>
+                          setLocalConfig((prev) => ({
+                            ...prev,
+                            bufferMinutes: Math.max(1, prev.bufferMinutes - 1),
+                          }))
+                        }
+                      >
+                        <Ionicons name="remove" size={16} color="#ffffff" />
+                      </TouchableOpacity>
+                      <View
+                        style={[
+                          styles.fineStepValuePill,
+                          {
+                            borderColor: theme.primary,
+                            backgroundColor: theme.subtle,
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          },
                         ]}
                       >
-                        {localConfig.bufferMinutes === 0
-                          ? "Nessun anticipo"
-                          : `${localConfig.bufferMinutes} min`}
-                      </Text>
+                        <Text
+                          style={[
+                            styles.fineStepValueText,
+                            { color: theme.accent },
+                          ]}
+                        >
+                          {`${localConfig.bufferMinutes} min`}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.stepperBtn}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        onPress={() =>
+                          setLocalConfig((prev) => ({
+                            ...prev,
+                            bufferMinutes: prev.bufferMinutes + 1,
+                          }))
+                        }
+                      >
+                        <Ionicons name="add" size={16} color="#ffffff" />
+                      </TouchableOpacity>
                     </View>
-                    <TouchableOpacity
-                      style={styles.stepperBtn}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      onPress={() =>
-                        setLocalConfig((prev) => ({
-                          ...prev,
-                          bufferMinutes: prev.bufferMinutes + 1,
-                        }))
-                      }
-                    >
-                      <Ionicons name="add" size={16} color="#ffffff" />
-                    </TouchableOpacity>
                   </View>
-                </View>
+                )}
               </View>
             </View>
 
@@ -3907,6 +3947,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    width: "100%",
   },
   switchDesc: {
     fontSize: 12.5,
@@ -4333,7 +4374,8 @@ const styles = StyleSheet.create({
   },
   subPillGroup: {
     marginTop: 14,
-    alignItems: "center",
+    width: "100%",
+    alignItems: "stretch",
   },
   subPillLabel: {
     fontSize: 10.5,

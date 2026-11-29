@@ -5,6 +5,22 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 2.0.4
+
+[Aggiornamento obbligatorio]
+
+### Prestazioni e Navigazione Sezione Viaggio
+- **Caricamento progressivo e parallelizzazione (`commuterOptimizer.ts`, `transitBoardService.ts`, `trenitaliaApi.ts`, `transitClosestStopHelper.ts`, `transitRoadwayRouter.ts`, `viaggio.tsx`)**: introdotta la callback `onPreliminaryItinerary` per mostrare a schermo Hero Card, card treno, slider e timeline tappe non appena termina la risoluzione del treno, aggiornando poi silenziosamente tabellone mezzi e consiglio smart. Parallelizzati il tabellone del treno selezionato e la valutazione dei candidati smart (tramite modalità leggera `fastTimingOnly` su `getStationTransitBoard`), aumentata la concorrenza in `fetchCloserCorridorItineraries` evitando doppie richieste `/api/v5/trip`, anticipato il caricamento delle cache disco in `findOptimalCommuterTrain`, riutilizzata `stationDeparturesCache` in `crossCheckStationBoardForTrain` ed esteso il prefetch `andamentoTreno` ai treni `±1`/`±2`.
+- **Switch immediato tra giorni, direzioni, lezioni e treni (`viaggio.tsx`, `TransitBoardCard.tsx`)**: indicizzati gli itinerari in cache su chiave `_auto`, indice lezione reale e singolo treno (`_train_<num>`), reso sempre attivo l'aggiornamento ottimistico al tap su una chip treno, aggiunti `contentOffset` iniziale e posizionamento sincrono su lista lezioni e slider treni al cambio giorno/direzione, popolati in background la direzione opposta e gli altri giorni della settimana (mantenendo lo scorrimento animato fluido con anteprime leggere complete di scioperi, tratta treno e consiglio smart) e resa sincrona durante il render la lettura di `transitBoardMemoryCache` in `TransitBoardCard.tsx`.
+
+### Treni, Traffico e Consiglio Smart
+- **Semafori reali nel calcolo del traffico (`trafficSignals.ts`, `drivingRouter.ts`, `transitBoardService.ts`)**: nuovo modulo `trafficSignals.ts` che conta i semafori OSM (`highway=traffic_signals`) lungo la polilinea tramite Overpass (con server alternativo `overpass.kumi.systems`, clustering a 30 m e cache persistente `studici_traffic_signals_v1` di 365 giorni) per stimare il ritardo semaforico in auto (`analyzeRouteFluency`) e sostituire la stima statica degli incroci sul trasporto urbano (`analyzeTransitRouteFluency`).
+- **Stabilità Consiglio treno smart al ritorno e treni pre-partenza (`commuterOptimizer.ts`, `transitBoardService.ts`, `trenitaliaApi.ts`, `viaggio.tsx`)**: corretto il filtro di convenienza e la coerenza della cache per i candidati smart di ritorno (evitando il riuso tra query con `minDepartureTime` e query a ritroso `preferLatestBeforeDeadline` e ancorando la finestra di `fetchCloserCorridorItineraries` ai 45 minuti precedenti al treno). Ripristinato lo stato `"Non partito"` sui treni con partenza futura in `isAndamentoAnomalousOrND()` e `crossCheckStationBoardForTrain()`, e corretta al ritorno la gestione dei treni antecedenti alla lezione o già passati (calcolo completo delle ore perse, orario di partenza reale e tabellone mezzi non live sulla fascia passata).
+- **Controlli impostazioni viaggio (`CommuterConfigModal.tsx`, `OnboardingCourseSelector.tsx`)**: aggiunti `Switch` on/off per `Consiglio treno smart` (con pill `10m`/`15m`/`20m`/`30m` e selettore `+`/`-`), `Margine di sicurezza` e `Anticipo in aula` sia nelle impostazioni sia nella configurazione iniziale.
+
+### Mezzi Urbani
+- **Allineamento card mezzi e ritardi nelle Corse precedenti (`TransitBoardCard.tsx`, `transitBoardService.ts`)**: fissato l'allineamento uniforme delle chevron di direzione e traffico su tutte le card senza spostare o tagliare i minuti a destra; sulle tratte con cambio (`isMultiLeg`), pallino e ritardo/anticipo condividono la stessa riga orizzontale dell'orario barrato. Nella sezione `Corse precedenti` rimosso il timer di tempo trascorso e sostituito con l'indicatore di ritardo/anticipo in colorazioni coordinate, estendendo la finestra di calcolo traffico a `[-35m, +65m]`.
+
 ## 2.0.3
 
 ### Treni e ViaggiaTreno

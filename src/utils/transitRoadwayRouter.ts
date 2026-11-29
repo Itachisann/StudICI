@@ -1037,7 +1037,7 @@ export async function resolveDynamicPublicStreetAccess(
     for (const url of urls) {
       try {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2800);
+        const timeout = setTimeout(() => controller.abort(), 1500);
         const res = await fetch(url, {
           signal: controller.signal,
           headers: { 'User-Agent': 'StudICI-Mobile/1.9 (StreetAccessSnap)' },
@@ -1101,7 +1101,7 @@ async function fetchPedestrianRoadwayRaw(
   if (isValhallaAvailable()) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4000);
+      const timeout = setTimeout(() => controller.abort(), 2200);
       const res = await fetch('https://valhalla1.openstreetmap.de/route', {
         method: 'POST',
         headers: {
@@ -1152,7 +1152,7 @@ async function fetchPedestrianRoadwayRaw(
   for (const url of footUrls) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3500);
+      const timeout = setTimeout(() => controller.abort(), 2200);
       const res = await fetch(url, {
         signal: controller.signal,
         headers: { 'User-Agent': 'StudICI-Mobile/1.9 (PedestrianFoot)' },

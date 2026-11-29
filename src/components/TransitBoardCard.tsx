@@ -320,6 +320,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         ? 5
         : 0,
   );
+  const [trafficColWidth, setTrafficColWidth] = useState<number>(92);
+  const [rightMinutesWidth, setRightMinutesWidth] = useState<number>(42);
   const [originMode, setOriginMode] = useState<
     "station_or_campus" | "current_location"
   >("station_or_campus");
@@ -351,6 +353,11 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       ? gpsCoordsKey || "gps:pending"
       : targetName;
   const activeQueryKey = `${direction}|${stableStationKey}|${stableTargetKey}|${targetDate || ""}|${canUseLive ? "live" : targetTime || "now"}|${constraintTime || ""}|${minDepartureTime || ""}|buf:${effectiveArrivalBuffer}|${preferLatestBeforeDeadline ? "late" : "std"}`;
+  const activeCacheKey = `${direction}_${stableStationKey}_${stableTargetKey}_${canUseLive ? "live" : targetTime || "now"}_${targetDate || ""}_${constraintTime || ""}_${minDepartureTime || ""}_buf${effectiveArrivalBuffer}_${preferLatestBeforeDeadline ? "late" : "std"}_${isCurrentLocOrigin ? gpsCoordsKey : "default"}`;
+  const synchronousMemoryCached = getTransitCardMemoryCache(
+    activeCacheKey,
+    canUseLive,
+  );
 
   const normStr = (s?: string) => (s || "").trim().toLowerCase();
   const prefetchedMatchesCurrent = Boolean(
@@ -372,7 +379,9 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     data: TransitBoardResult;
   } | null>(null);
   const [loading, setLoading] = useState<boolean>(
-    () => isCurrentLocOrigin || !prefetchedMatchesCurrent,
+    () =>
+      (isCurrentLocOrigin || !prefetchedMatchesCurrent) &&
+      !synchronousMemoryCached,
   );
 
   const hasFetchedOverride = Boolean(
@@ -385,14 +394,16 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     ? fetchedBoardEntry!.data
     : prefetchedMatchesCurrent
       ? prefetchedBoard!
-      : fetchedBoardEntry &&
-          (fetchedBoardEntry.queryKey === activeQueryKey ||
-            (originMode === "current_location" &&
-              fetchedBoardEntry.queryKey.startsWith(`${direction}|`) &&
-              fetchedBoardEntry.queryKey.includes("gps:") &&
-              fetchedBoardEntry.data.departures.length > 0))
-        ? fetchedBoardEntry.data
-        : null;
+      : synchronousMemoryCached
+        ? synchronousMemoryCached
+        : fetchedBoardEntry &&
+            (fetchedBoardEntry.queryKey === activeQueryKey ||
+              (originMode === "current_location" &&
+                fetchedBoardEntry.queryKey.startsWith(`${direction}|`) &&
+                fetchedBoardEntry.queryKey.includes("gps:") &&
+                fetchedBoardEntry.data.departures.length > 0))
+          ? fetchedBoardEntry.data
+          : null;
   const [lineFilterState, setLineFilterState] = useState<{
     queryKey: string;
     line: string | null;
@@ -1761,8 +1772,6 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         const hasPast = pastList.length > 0;
         if (!hasRecent && !hasPast) return null;
 
-        const nowM = new Date().getHours() * 60 + new Date().getMinutes();
-
         return (
           <View style={{ marginBottom: 8, gap: 6 }}>
             {/* Riga singola compatta con pulsanti espandibili */}
@@ -2077,14 +2086,84 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
               >
                 {pastList.map((pDep, pIdx) => {
                   const pTime = pDep.estimatedTime || pDep.scheduledTime;
-                  const pMins = parseHHMMToMins(pTime);
-                  let minsAgo = pMins >= 0 ? nowM - pMins : -1;
-                  if (minsAgo < -720) minsAgo += 1440;
                   const hasPShift = Boolean(
                     pDep.scheduledTime &&
                       pTime &&
                       pDep.scheduledTime !== pTime,
                   );
+                  const pSchedM = parseHHMMToMins(pDep.scheduledTime);
+                  const pEstM = parseHHMMToMins(pTime);
+                  let pShiftM =
+                    hasPShift && pSchedM >= 0 && pEstM >= 0
+                      ? pEstM - pSchedM
+                      : 0;
+                  if (pShiftM < -720) pShiftM += 1440;
+                  if (pShiftM > 720) pShiftM -= 1440;
+
+                  const pLiveM =
+                    typeof pDep.liveDelayMinutes === "number"
+                      ? pDep.liveDelayMinutes
+                      : 0;
+                  const pTrafficM = Math.max(
+                    0,
+                    pDep.trafficDelayMinutes ?? 0,
+                  );
+                  const pDelayFieldM = Math.max(0, pDep.delayMinutes ?? 0);
+                  const pMaxPositiveDelay = Math.max(
+                    pLiveM,
+                    pTrafficM,
+                    pDelayFieldM,
+                    pShiftM,
+                  );
+                  const pEffectiveDelayM =
+                    pMaxPositiveDelay > 0
+                      ? pMaxPositiveDelay
+                      : pLiveM < 0
+                        ? pLiveM
+                        : pShiftM < 0
+                          ? pShiftM
+                          : 0;
+                  const isPastDelayed = pEffectiveDelayM >= 1;
+                  const isPastHeavyDelay = pEffectiveDelayM >= 5;
+                  const isPastEarly = pEffectiveDelayM <= -1;
+
+                  const pastCardBg = isPastHeavyDelay
+                    ? "rgba(42, 30, 38, 0.58)"
+                    : isPastDelayed
+                      ? "rgba(40, 35, 32, 0.58)"
+                      : isPastEarly
+                        ? "rgba(28, 40, 42, 0.58)"
+                        : "rgba(30, 35, 46, 0.55)";
+                  const pastCardBorder = isPastHeavyDelay
+                    ? "rgba(239, 68, 68, 0.22)"
+                    : isPastDelayed
+                      ? "rgba(245, 158, 11, 0.22)"
+                      : isPastEarly
+                        ? "rgba(16, 185, 129, 0.20)"
+                        : "rgba(148, 163, 184, 0.10)";
+                  const pastDelayDotColor = isPastHeavyDelay
+                    ? "#e57373"
+                    : isPastDelayed
+                      ? "#d99b26"
+                      : "#38a169";
+                  const pastDelayTextColor = isPastHeavyDelay
+                    ? "#e5989b"
+                    : isPastDelayed
+                      ? "#e2b86b"
+                      : isPastEarly
+                        ? "#76c893"
+                        : "#94a3b8";
+                  const pastDelayPillBg = isPastHeavyDelay
+                    ? "rgba(239, 68, 68, 0.13)"
+                    : isPastDelayed
+                      ? "rgba(245, 158, 11, 0.13)"
+                      : "rgba(16, 185, 129, 0.12)";
+                  const pastDelayPillBorder = isPastHeavyDelay
+                    ? "rgba(248, 113, 113, 0.28)"
+                    : isPastDelayed
+                      ? "rgba(251, 191, 36, 0.28)"
+                      : "rgba(52, 211, 153, 0.25)";
+
                   return (
                     <TouchableOpacity
                       key={`past-${pDep.id || pIdx}`}
@@ -2094,13 +2173,13 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                         flexDirection: "row",
                         alignItems: "center",
                         justifyContent: "space-between",
-                        backgroundColor: "rgba(30, 35, 46, 0.55)",
-                        borderColor: "rgba(148, 163, 184, 0.10)",
+                        backgroundColor: pastCardBg,
+                        borderColor: pastCardBorder,
                         borderWidth: 1,
                         borderRadius: 8,
                         paddingHorizontal: 8,
                         paddingVertical: 5.5,
-                        opacity: 0.72,
+                        opacity: 0.78,
                         gap: 6,
                       }}
                     >
@@ -2133,23 +2212,50 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                           gap: 6,
                         }}
                       >
-                        {minsAgo >= 0 && minsAgo <= 60 && (
-                          <Text
+                        {pEffectiveDelayM !== 0 && (
+                          <View
                             style={{
-                              fontSize: 9.5,
-                              fontWeight: "600",
-                              color: "#64748b",
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 3.5,
+                              paddingHorizontal: 5,
+                              paddingVertical: 1.5,
+                              borderRadius: 5,
+                              borderWidth: 1,
+                              backgroundColor: pastDelayPillBg,
+                              borderColor: pastDelayPillBorder,
                             }}
                           >
-                            {minsAgo === 0 ? "ora" : `-${minsAgo}m`}
-                          </Text>
+                            <View
+                              style={{
+                                width: 5.5,
+                                height: 5.5,
+                                borderRadius: 2.75,
+                                backgroundColor: pastDelayDotColor,
+                              }}
+                            />
+                            <Text
+                              style={{
+                                fontSize: 9.5,
+                                fontWeight: "700",
+                                color: pastDelayTextColor,
+                              }}
+                            >
+                              {pEffectiveDelayM > 0
+                                ? `+${pEffectiveDelayM}m`
+                                : `${pEffectiveDelayM}m`}
+                            </Text>
+                          </View>
                         )}
                         <View style={{ alignItems: "flex-end" }}>
                           <Text
                             style={{
                               fontSize: 12,
                               fontWeight: "800",
-                              color: "#94a3b8",
+                              color:
+                                isPastDelayed || isPastEarly
+                                  ? pastDelayTextColor
+                                  : "#94a3b8",
                               fontVariant: ["tabular-nums"],
                             }}
                           >
@@ -2300,76 +2406,144 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
 
                   return (
                     <>
-                      {/* SEZIONE 1: Riga unica – badge linea | pallino/+Xm inline (tratta diretta) | orario */}
-                      <View style={styles.schematicTopRow}>
-                        {/* Sinistra: badge linea + (se diretta) pallino/ritardo inline */}
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            minHeight: 24,
-                            flex: 1,
-                            minWidth: 0,
-                            gap: 8,
-                            marginRight: 8,
-                          }}
-                        >
+                      {/* SEZIONE 1: Intestazione scheda corsa (diretta: 1 riga con pallino inline; con cambio: 2 righe condivise dove pallino/+Xm e orario barrato condividono la stessa identica riga orizzontale) */}
+                      {isMultiLeg ? (
+                        <View style={{ marginBottom: 7 }}>
                           <View
                             style={{
-                              flexShrink: 0,
-                              minHeight: 24,
-                              justifyContent: "center",
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
                             }}
                           >
-                            {renderLineBadges(dep)}
-                          </View>
-
-                          {/* Ritardo/anticipo inline solo per tratte dirette */}
-                          {!isMultiLeg && liveDelayNode}
-                        </View>
-
-                        {/* Orario a destra: riga primaria allineata a bus/pallino, eventuale barrato sotto */}
-                        <View style={styles.schematicTopRight}>
-                          <View style={{ alignItems: "flex-end" }}>
                             <View
                               style={{
-                                height: 24,
-                                justifyContent: "center",
-                                alignItems: "flex-end",
+                                flex: 1,
+                                minWidth: 0,
+                                marginRight: 8,
+                                flexDirection: "row",
+                                alignItems: "center",
                               }}
                             >
-                              <Text
-                                style={[
-                                  styles.departureTimeMain,
-                                  hasDepTimeShift && {
-                                    color:
-                                      liveMins < 0 ? "#34d399" : "#fbbf24",
-                                  },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {displayTime}
-                              </Text>
+                              {renderLineBadges(dep)}
                             </View>
-                            {hasDepTimeShift && (
-                              <Text
-                                style={[
-                                  styles.timeScheduledStrike,
-                                  { marginTop: 1 },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {dep.scheduledTime}
-                              </Text>
-                            )}
+                            <Text
+                              style={[
+                                styles.departureTimeMain,
+                                { lineHeight: 20 },
+                                hasDepTimeShift && {
+                                  color:
+                                    liveMins < 0 ? "#34d399" : "#fbbf24",
+                                },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {displayTime}
+                            </Text>
                           </View>
-                        </View>
-                      </View>
 
-                      {/* Ritardo/anticipo su riga dedicata sotto i badge (solo tratte con cambio) */}
-                      {isMultiLeg && liveDelayNode && (
-                        <View style={{ marginTop: 4 }}>
-                          {liveDelayNode}
+                          {(Boolean(liveDelayNode) || hasDepTimeShift) && (
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                height: 14,
+                                marginTop: 1,
+                              }}
+                            >
+                              <View
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  height: 14,
+                                }}
+                              >
+                                {liveDelayNode}
+                              </View>
+                              <View
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  justifyContent: "flex-end",
+                                  height: 14,
+                                }}
+                              >
+                                {hasDepTimeShift ? (
+                                  <Text
+                                    style={[
+                                      styles.timeScheduledStrike,
+                                      { lineHeight: 13 },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {dep.scheduledTime}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </View>
+                          )}
+                        </View>
+                      ) : (
+                        <View style={styles.schematicTopRow}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              flex: 1,
+                              minWidth: 0,
+                              marginRight: 8,
+                              minHeight: 24,
+                              gap: 8,
+                            }}
+                          >
+                            <View
+                              style={{
+                                flexShrink: 0,
+                                minHeight: 24,
+                                justifyContent: "center",
+                              }}
+                            >
+                              {renderLineBadges(dep)}
+                            </View>
+                            {liveDelayNode}
+                          </View>
+
+                          <View style={styles.schematicTopRight}>
+                            <View style={{ alignItems: "flex-end" }}>
+                              <View
+                                style={{
+                                  height: 24,
+                                  justifyContent: "center",
+                                  alignItems: "flex-end",
+                                }}
+                              >
+                                <Text
+                                  style={[
+                                    styles.departureTimeMain,
+                                    hasDepTimeShift && {
+                                      color:
+                                        liveMins < 0 ? "#34d399" : "#fbbf24",
+                                    },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {displayTime}
+                                </Text>
+                              </View>
+                              {hasDepTimeShift && (
+                                <Text
+                                  style={[
+                                    styles.timeScheduledStrike,
+                                    { marginTop: 1 },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {dep.scheduledTime}
+                                </Text>
+                              )}
+                            </View>
+                          </View>
                         </View>
                       )}
 
@@ -2391,140 +2565,213 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
 
                       {/* SEZIONE 2: Riquadro direzione + traffico a sinistra + countdown a destra */}
                       <View style={styles.schematicBody}>
-                        {/* Riga direzione + countdown */}
-                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                          {/* Sinistra: freccia direzione (colonna fissa 14px) + destinazione */}
-                          <View style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0 }}>
+                        {(() => {
+                          const trafficLabel = trafficIsHeavy
+                            ? "Traffico intenso"
+                            : "Traffico moderato";
+                          const chevronNode = (
                             <View
                               style={{
-                                width: 14,
+                                flex: 1,
+                                minWidth: 14,
                                 alignItems: "center",
                                 justifyContent: "center",
-                                marginRight: 6,
-                                flexShrink: 0,
                               }}
                             >
                               <Ionicons
-                                name="arrow-forward"
+                                name="chevron-forward"
                                 size={12}
                                 color="#64748b"
                               />
                             </View>
-                            <Text
-                              style={[styles.schemaFieldValue, { flexShrink: 1 }]}
-                              numberOfLines={1}
-                            >
-                              {dep.headsign}
-                            </Text>
-                            <Ionicons
-                              name="chevron-forward"
-                              size={13}
-                              color="#64748b"
-                              style={{ marginLeft: 4, flexShrink: 0 }}
-                            />
-                          </View>
-
-                          {/* Destra: countdown compatto (larghezza condivisa per allineare la chevron al traffico) */}
-                          {(countdown || trafficMins > 0) && (
-                            <View
-                              style={{
-                                minWidth: 46,
-                                alignItems: "flex-end",
-                                marginLeft: 8,
-                                flexShrink: 0,
-                              }}
-                            >
-                              {countdown && (
-                                <Text
+                          );
+                          return (
+                            <>
+                              {/* Misuratore invisibile sempre attivo per fissare la larghezza di "Traffico moderato" e della colonna minuti anche senza riga traffico */}
+                              {index === 0 && (
+                                <View
+                                  pointerEvents="none"
                                   style={{
-                                    fontSize: 10.5,
-                                    fontWeight: "700",
-                                    color: "#34d399",
+                                    position: "absolute",
+                                    opacity: 0,
+                                    left: -9999,
+                                    top: -9999,
+                                    flexDirection: "row",
                                   }}
-                                  numberOfLines={1}
                                 >
-                                  {countdown}
-                                </Text>
+                                  <Text
+                                    onLayout={(e) => {
+                                      const w = Math.ceil(
+                                        e.nativeEvent.layout.width,
+                                      );
+                                      if (w > 0 && w !== trafficColWidth) {
+                                        setTrafficColWidth(w);
+                                      }
+                                    }}
+                                    style={{
+                                      fontSize: 10.5,
+                                      fontWeight: "600",
+                                    }}
+                                  >
+                                    Traffico moderato
+                                  </Text>
+                                  <Text
+                                    onLayout={(e) => {
+                                      const w = Math.ceil(
+                                        e.nativeEvent.layout.width,
+                                      );
+                                      if (w > 0 && w !== rightMinutesWidth) {
+                                        setRightMinutesWidth(w);
+                                      }
+                                    }}
+                                    style={{
+                                      fontSize: 10.5,
+                                      fontWeight: "700",
+                                    }}
+                                  >
+                                    +99 min
+                                  </Text>
+                                </View>
                               )}
-                            </View>
-                          )}
-                        </View>
 
-                        {/* Riga traffico sotto direzione: pallino allineato a freccia, testo e chevron allineati sopra, +X min a destra */}
-                        {trafficMins > 0 && (
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              marginTop: 4,
-                            }}
-                          >
-                            <View style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0 }}>
+                              {/* Riga direzione + countdown */}
                               <View
                                 style={{
-                                  width: 14,
+                                  flexDirection: "row",
                                   alignItems: "center",
-                                  justifyContent: "center",
-                                  marginRight: 6,
-                                  flexShrink: 0,
                                 }}
                               >
                                 <View
                                   style={{
-                                    width: 7,
-                                    height: 7,
-                                    borderRadius: 3.5,
-                                    borderWidth: 1.5,
-                                    borderColor: trafficIsHeavy
-                                      ? "#f87171"
-                                      : "#fbbf24",
-                                    backgroundColor: "transparent",
+                                    width: 14,
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    marginRight: 5,
+                                    flexShrink: 0,
                                   }}
-                                />
+                                >
+                                  <Ionicons
+                                    name="arrow-forward"
+                                    size={12}
+                                    color="#64748b"
+                                  />
+                                </View>
+                                <View
+                                  style={{
+                                    width: trafficColWidth,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.schemaFieldValue,
+                                      { flex: 0, flexShrink: 1 },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {dep.headsign}
+                                  </Text>
+                                </View>
+                                {chevronNode}
+                                <View
+                                  style={{
+                                    minWidth: rightMinutesWidth,
+                                    alignItems: "flex-end",
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {countdown && (
+                                    <Text
+                                      style={{
+                                        fontSize: 10.5,
+                                        fontWeight: "700",
+                                        color: "#34d399",
+                                        flexShrink: 0,
+                                      }}
+                                      numberOfLines={1}
+                                    >
+                                      {countdown}
+                                    </Text>
+                                  )}
+                                </View>
                               </View>
-                              <Text
-                                style={{
-                                  flex: 1,
-                                  minWidth: 0,
-                                  fontSize: 10.5,
-                                  fontWeight: "600",
-                                  color: "#94a3b8",
-                                }}
-                                numberOfLines={1}
-                              >
-                                {trafficIsHeavy
-                                  ? "Traffico intenso"
-                                  : "Traffico moderato"}
-                              </Text>
-                              <Ionicons
-                                name="chevron-forward"
-                                size={13}
-                                color="#64748b"
-                                style={{ marginLeft: 4, flexShrink: 0 }}
-                              />
-                            </View>
-                            <View
-                              style={{
-                                minWidth: 46,
-                                alignItems: "flex-end",
-                                marginLeft: 8,
-                                flexShrink: 0,
-                              }}
-                            >
-                              <Text
-                                style={{
-                                  fontSize: 10.5,
-                                  fontWeight: "700",
-                                  color: trafficIsHeavy ? "#f87171" : "#fbbf24",
-                                }}
-                                numberOfLines={1}
-                              >
-                                +{trafficMins} min
-                              </Text>
-                            </View>
-                          </View>
-                        )}
+
+                              {/* Riga traffico: pallino sotto la freccia, etichetta completa, chevron centrata nello spazio e +X min a destra */}
+                              {trafficMins > 0 && (
+                                <View
+                                  style={{
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    marginTop: 4,
+                                  }}
+                                >
+                                  <View
+                                    style={{
+                                      width: 14,
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      marginRight: 5,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    <View
+                                      style={{
+                                        width: 7,
+                                        height: 7,
+                                        borderRadius: 3.5,
+                                        borderWidth: 1.5,
+                                        borderColor: trafficIsHeavy
+                                          ? "#f87171"
+                                          : "#fbbf24",
+                                        backgroundColor: "transparent",
+                                      }}
+                                    />
+                                  </View>
+                                  <View
+                                    style={{
+                                      width: trafficColWidth,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        flexShrink: 0,
+                                        fontSize: 10.5,
+                                        fontWeight: "600",
+                                        color: "#94a3b8",
+                                      }}
+                                      numberOfLines={1}
+                                    >
+                                      {trafficLabel}
+                                    </Text>
+                                  </View>
+                                  {chevronNode}
+                                  <View
+                                    style={{
+                                      minWidth: rightMinutesWidth,
+                                      alignItems: "flex-end",
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        fontSize: 10.5,
+                                        fontWeight: "700",
+                                        color: trafficIsHeavy
+                                          ? "#f87171"
+                                          : "#fbbf24",
+                                        flexShrink: 0,
+                                      }}
+                                      numberOfLines={1}
+                                    >
+                                      +{trafficMins} min
+                                    </Text>
+                                  </View>
+                                </View>
+                              )}
+                            </>
+                          );
+                        })()}
                       </View>
                     </>
                   );
@@ -3141,6 +3388,7 @@ const styles = StyleSheet.create({
   liveDelayText: {
     color: "#fbbf24",
     fontSize: 10.5,
+    lineHeight: 13,
     fontWeight: "700",
     includeFontPadding: false,
   },
