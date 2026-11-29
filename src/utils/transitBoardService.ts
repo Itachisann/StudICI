@@ -27,6 +27,7 @@ import {
   estimateDynamicTransitCrowding,
   fetchLiveUrbanWeather,
 } from './drivingRouter';
+import { getCachedTrafficSignals } from './trafficSignals';
 import { getCachedDisruptionsSync } from './disruptionsService';
 
 export {
@@ -1700,6 +1701,7 @@ interface CachedTransitBoardEntry {
   rawMinDepMins: number;
   minDepCoveredMins: number;
   maxDepCoveredMins: number;
+  isFastTimingOnly?: boolean;
 }
 
 const transitBoardMemoryCache = new Map<string, CachedTransitBoardEntry>();
@@ -1710,7 +1712,8 @@ function buildBoardCacheEntry(
   baseKey: string,
   isLiveContext: boolean,
   rawConstraintMins: number,
-  rawMinDepMins: number
+  rawMinDepMins: number,
+  isFastTimingOnly = false
 ): CachedTransitBoardEntry {
   const depMinsList = data.departures
     .map((d) => parseHHMMToMins(d.estimatedTime || d.scheduledTime))
@@ -1726,6 +1729,7 @@ function buildBoardCacheEntry(
     rawMinDepMins,
     minDepCoveredMins,
     maxDepCoveredMins,
+    isFastTimingOnly,
   };
 }
 
@@ -1788,6 +1792,7 @@ export async function getStationTransitBoard(options: {
   arrivalBufferMinutes?: number;
   preferLatestBeforeDeadline?: boolean;
   forceRefresh?: boolean;
+  fastTimingOnly?: boolean;
   signal?: AbortSignal;
 }): Promise<TransitBoardResult> {
   const {
@@ -1804,6 +1809,7 @@ export async function getStationTransitBoard(options: {
     arrivalBufferMinutes,
     preferLatestBeforeDeadline = false,
     forceRefresh = false,
+    fastTimingOnly = false,
     signal,
   } = options;
 
@@ -1835,6 +1841,7 @@ export async function getStationTransitBoard(options: {
   const destLng = direction === 'to_station' ? stCoords.lng : tgCoords.lng;
 
   const cacheKey = `${direction}|${originLat.toFixed(4)},${originLng.toFixed(4)}|${destLat.toFixed(4)},${destLng.toFixed(4)}|${targetDate || 'today'}|${targetTime || ''}|${constraintTime || ''}|${minDepartureTime || ''}|buf:${effectiveAdvanceMins}|${preferLatestBeforeDeadline ? 'late' : 'std'}|${isLiveContext ? 'live' : 'sched'}`;
+  const inFlightKey = fastTimingOnly ? `${cacheKey}|fast` : cacheKey;
   const baseCacheKey = `${direction}|${originLat.toFixed(4)},${originLng.toFixed(4)}|${destLat.toFixed(4)},${destLng.toFixed(4)}|${targetDate || 'today'}|${isLiveContext ? 'live' : 'sched'}`;
   const reqConstraintMins = parseHHMMToMins(constraintTime);
   const reqMinDepMins = parseHHMMToMins(minDepartureTime);
@@ -1843,13 +1850,18 @@ export async function getStationTransitBoard(options: {
 
   if (!forceRefresh) {
     const cached = transitBoardMemoryCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < getCacheTtl(cached)) {
+    if (
+      cached &&
+      (!cached.isFastTimingOnly || fastTimingOnly) &&
+      Date.now() - cached.timestamp < getCacheTtl(cached)
+    ) {
       return cached.data;
     }
 
     // Riuso di una finestra temporale compatibile dalla cache (es. cambio verso treno adiacente)
     for (const entry of transitBoardMemoryCache.values()) {
       if (entry.baseKey !== baseCacheKey) continue;
+      if (entry.isFastTimingOnly && !fastTimingOnly) continue;
       if (Date.now() - entry.timestamp >= getCacheTtl(entry)) continue;
       if (!entry.data.departures || entry.data.departures.length === 0) continue;
       if (entry.minDepCoveredMins < 0 || entry.maxDepCoveredMins < 0) continue;
@@ -1867,15 +1879,30 @@ export async function getStationTransitBoard(options: {
           entry.maxDepCoveredMins >= reqConstraintMins - 10;
         windowCoversRequest = coversStart && coversEnd;
       } else {
-        const upperBound =
-          entry.rawConstraintMins > 0 ? entry.rawConstraintMins : entry.maxDepCoveredMins;
-        const coversEnd =
-          reqConstraintMins > 0 &&
-          reqConstraintMins <= upperBound &&
-          reqConstraintMins >= entry.minDepCoveredMins + 15;
-        const coversStart =
-          reqMinDepMins <= 0 || reqMinDepMins >= entry.minDepCoveredMins - 2;
-        windowCoversRequest = coversEnd && coversStart;
+        if (reqMinDepMins <= 0 || preferLatestBeforeDeadline) {
+          // Ricerca a ritroso (es. candidato Smart Return prima della fine della lezione):
+          // non può MAI riusare una entry filtrata con minDepartureTime > 0 (a cui mancano tutte le corse prima della fine lezione),
+          // e richiede che il vincolo d'arrivo coincida (tolleranza <= 2 min).
+          windowCoversRequest =
+            entry.rawMinDepMins <= 0 &&
+            reqConstraintMins > 0 &&
+            entry.rawConstraintMins > 0 &&
+            Math.abs(entry.rawConstraintMins - reqConstraintMins) <= 2;
+        } else {
+          const lowerBound =
+            entry.rawMinDepMins > 0 ? entry.rawMinDepMins : entry.minDepCoveredMins;
+          const upperBound =
+            entry.rawConstraintMins > 0 ? entry.rawConstraintMins : entry.maxDepCoveredMins;
+          const coversEnd =
+            reqConstraintMins > 0 &&
+            reqConstraintMins <= upperBound &&
+            reqConstraintMins >= entry.minDepCoveredMins + 15 &&
+            entry.maxDepCoveredMins >= reqMinDepMins;
+          const coversStart =
+            reqMinDepMins >= lowerBound - 2 &&
+            (entry.rawMinDepMins > 0 || reqMinDepMins >= entry.minDepCoveredMins - 2);
+          windowCoversRequest = coversEnd && coversStart;
+        }
       }
 
       if (!windowCoversRequest) continue;
@@ -1932,9 +1959,7 @@ export async function getStationTransitBoard(options: {
             unwrapMinutesFromRef(depM, reuseRefMins) + d.durationMinutes <= relConstraint + 2
           );
         });
-        if (beforeTrain.length > 0) {
-          reusedDeps = beforeTrain;
-        }
+        reusedDeps = beforeTrain;
       }
 
       if (reusedDeps.length === 0) continue;
@@ -1971,9 +1996,15 @@ export async function getStationTransitBoard(options: {
       };
     }
 
-    const inFlight = inFlightBoardRequests.get(cacheKey);
+    const inFlight = inFlightBoardRequests.get(inFlightKey);
     if (inFlight) {
       return inFlight;
+    }
+    if (fastTimingOnly) {
+      const fullInFlight = inFlightBoardRequests.get(cacheKey);
+      if (fullInFlight) {
+        return fullInFlight;
+      }
     }
   }
 
@@ -2024,6 +2055,14 @@ export async function getStationTransitBoard(options: {
         if (relMinDepFromNow > nowMins + 2) {
           queryTimeForApi = minsToHHMM(minDepMins);
           useArriveBy = false;
+        } else if (
+          preferLatestBeforeDeadline &&
+          minDepMins <= 0 &&
+          constraintMins >= 0 &&
+          relConstraintFromNow - effectiveAdvanceMins > nowMins + 2
+        ) {
+          queryTimeForApi = minsToHHMM((constraintMins - effectiveAdvanceMins + 1440) % 1440);
+          useArriveBy = true;
         } else {
           queryTimeForApi = 'now';
           useArriveBy = false;
@@ -2042,6 +2081,21 @@ export async function getStationTransitBoard(options: {
       isLiveContext && queryTimeForApi === 'now' ? undefined : targetDate,
       queryTimeForApi
     );
+    const isQueryToday = (() => {
+      if (!targetDate) return true;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      return targetDate.trim() === todayIso;
+    })();
+
+    // Avvia subito il prefetch delle fermate circostanti e del meteo in parallelo a resolveEffectiveEndpointForRouting
+    prefetchTransitousStopsBoxes(
+      { lat: originLat, lng: originLng },
+      { lat: destLat, lng: destLng }
+    );
+    const liveWeatherPromise = isQueryToday
+      ? fetchLiveUrbanWeather(originLat, originLng).catch(() => null)
+      : Promise.resolve(null);
+
     const [effectiveOrigin, effectiveDest] = await Promise.all([
       resolveEffectiveEndpointForRouting(
         { lat: originLat, lng: originLng },
@@ -2056,7 +2110,7 @@ export async function getStationTransitBoard(options: {
 
     // Query parallela dedicata alle corse precedenti (-30 min) così non satura i risultati futuri su corridoi frequenti
     let pastDepUrl: string | null = null;
-    if (!useArriveBy && (isLiveContext || queryTimeForApi === 'now')) {
+    if (!fastTimingOnly && !useArriveBy && (isLiveContext || queryTimeForApi === 'now')) {
       const anchorM = queryTimeForApi === 'now' ? nowMins : minDepMins;
       if (anchorM >= 0) {
         const lookbackM = (anchorM - 30 + 1440) % 1440;
@@ -2098,9 +2152,6 @@ export async function getStationTransitBoard(options: {
       }
     }
 
-    // Avvia il prefetch delle fermate circostanti in parallelo a MOTIS /plan (rimuove lo stadio dal percorso seriale)
-    prefetchTransitousStopsBoxes(effectiveOrigin, effectiveDest);
-
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 12000);
@@ -2114,12 +2165,6 @@ export async function getStationTransitBoard(options: {
         'User-Agent': 'StudICI/1.0 (https://github.com/studici; contact@studici.app)',
         Accept: 'application/json',
       };
-
-      const isQueryToday = (() => {
-        if (!targetDate) return true;
-        const todayIso = new Date().toISOString().slice(0, 10);
-        return targetDate.trim() === todayIso;
-      })();
 
       const [res, secRes, pastRes, liveWeather] = await Promise.all([
         fetch(planUrl, {
@@ -2138,11 +2183,7 @@ export async function getStationTransitBoard(options: {
               headers: reqHeaders,
             }).catch(() => null)
           : Promise.resolve(null),
-        isQueryToday
-          ? fetchLiveUrbanWeather(effectiveOrigin.lat, effectiveOrigin.lng).catch(
-              () => null
-            )
-          : Promise.resolve(null),
+        liveWeatherPromise,
       ]);
 
       clearTimeout(timeoutId);
@@ -2199,10 +2240,7 @@ export async function getStationTransitBoard(options: {
       }
 
       const corridorStartIso = useArriveBy
-        ? itineraries.reduce<string>((minIso, it) => {
-            const st = it?.startTime;
-            return st && (!minIso || st < minIso) ? st : minIso;
-          }, '') || new Date(new Date(queryIso).getTime() - 45 * 60000).toISOString()
+        ? new Date(new Date(queryIso).getTime() - 45 * 60000).toISOString()
         : queryIso;
 
       try {
@@ -2211,7 +2249,7 @@ export async function getStationTransitBoard(options: {
           destCoords: effectiveDest,
           destName: direction === 'to_station' ? stationName : targetName,
           queryIso: corridorStartIso,
-          windowMinutes: useArriveBy ? 75 : 120,
+          windowMinutes: useArriveBy ? 50 : 120,
           existingTripIds,
           preferredLinesHint,
         });
@@ -2225,8 +2263,16 @@ export async function getStationTransitBoard(options: {
       const originLeaveEpochMs = !useArriveBy ? new Date(queryIso).getTime() : undefined;
       // Raggruppa per pattern (linea|direzione|fermata salita|fermata discesa):
       // sonda prima 1 corsa rappresentativa per pattern così i pattern già ottimali saltano /v5/trip per tutte le altre corse.
+      // In modalità useArriveBy / preferLatestBeforeDeadline (ricerca a ritroso), dà priorità alle corse più vicine al vincolo (in coda).
+      const prioritizedItinsForOpt =
+        useArriveBy || preferLatestBeforeDeadline
+          ? [...itineraries].reverse()
+          : itineraries;
       const singleLegTasks: { legsArr: any[]; tIdx: number; patternKey: string }[] = [];
-      for (const it of itineraries.slice(0, 18)) {
+      const maxOptItins = fastTimingOnly ? 8 : 18;
+      for (const it of prioritizedItinsForOpt) {
+        if (singleLegTasks.length >= maxOptItins) break;
+        if (it?._alreadyStopOptimized) continue;
         const legsArr = Array.isArray(it?.legs) ? it.legs : [];
         const trIdxs = legsArr
           .map((l: any, idx: number) => (l?.mode && l.mode !== 'WALK' ? idx : -1))
@@ -2266,9 +2312,10 @@ export async function getStationTransitBoard(options: {
 
       // Risolve dinamicamente i tragitti pedonali reali su marciapiede per le fermate uniche
       // (eliminando giri viziosi da cortili interni OSM e velocità pedonali MOTIS troppo lente)
+      const maxUniqueWalkStops = fastTimingOnly ? 4 : 8;
       const uniqueBoardStops = new Map<string, { lat: number; lng: number; name: string }>();
       const uniqueAlightStops = new Map<string, { lat: number; lng: number }>();
-      for (const it of itineraries) {
+      for (const it of prioritizedItinsForOpt) {
         const legsArr = Array.isArray(it?.legs) ? it.legs : [];
         const trLegs = legsArr.filter((l: any) => l?.mode && l.mode !== 'WALK');
         if (trLegs.length === 0) continue;
@@ -2276,7 +2323,7 @@ export async function getStationTransitBoard(options: {
         const lastTr = trLegs[trLegs.length - 1];
         if (typeof firstTr?.from?.lat === 'number' && typeof firstTr?.from?.lon === 'number') {
           const k = `${firstTr.from.lat.toFixed(4)},${firstTr.from.lon.toFixed(4)}`;
-          if (!uniqueBoardStops.has(k) && uniqueBoardStops.size < 8) {
+          if (!uniqueBoardStops.has(k) && uniqueBoardStops.size < maxUniqueWalkStops) {
             uniqueBoardStops.set(k, {
               lat: firstTr.from.lat,
               lng: firstTr.from.lon,
@@ -2286,7 +2333,7 @@ export async function getStationTransitBoard(options: {
         }
         if (typeof lastTr?.to?.lat === 'number' && typeof lastTr?.to?.lon === 'number') {
           const k = `${lastTr.to.lat.toFixed(4)},${lastTr.to.lon.toFixed(4)}`;
-          if (!uniqueAlightStops.has(k) && uniqueAlightStops.size < 8) {
+          if (!uniqueAlightStops.has(k) && uniqueAlightStops.size < maxUniqueWalkStops) {
             uniqueAlightStops.set(k, { lat: lastTr.to.lat, lng: lastTr.to.lon });
           }
         }
@@ -3021,7 +3068,7 @@ export async function getStationTransitBoard(options: {
               ? signedClockDiffMins(nowClockMins, refCheckM)
               : 9999;
           const isWithinLiveTrafficWindow =
-            isTargetDayToday && diffFromNowM >= -5 && diffFromNowM <= 65;
+            isTargetDayToday && diffFromNowM >= -35 && diffFromNowM <= 65;
 
           const fluency = analyzeTransitRouteFluency({
             mode: tlMode,
@@ -3029,6 +3076,14 @@ export async function getStationTransitBoard(options: {
             baseRideMinutes: schedDur,
             intersectionsCount: geom.intersectionsCount,
             stopsCount: legStopsCount,
+            trafficSignalsCount: isWithinLiveTrafficWindow
+              ? getCachedTrafficSignals(
+                  continuousLegPolyline?.map((p) => ({
+                    lat: p.latitude,
+                    lon: p.longitude,
+                  })),
+                )
+              : null,
             isOriginTerminus:
               legIdx === 0 && isLikelyTerminusStop(tl.from?.name || ''),
             targetTimeStr: schedStartStr || liveStartStr,
@@ -3449,8 +3504,16 @@ export async function getStationTransitBoard(options: {
 
       const resolveHeadsignsForItems = async (
         items: typeof candidatePending
-      ): Promise<TransitDepartureItem[]> =>
-        Promise.all(
+      ): Promise<TransitDepartureItem[]> => {
+        if (fastTimingOnly) {
+          return items.map((item) => ({
+            ...item.draft,
+            headsign: formatStopDisplayName(
+              item.primaryLeg?.headsign || item.primaryLeg?.to?.name || ''
+            ),
+          }));
+        }
+        return Promise.all(
           items.map(async (item) => {
             const primaryHeadsign = await resolveVerifiedHeadsign(item.primaryLeg);
             let resolvedLegs = item.draft.legs;
@@ -3476,6 +3539,7 @@ export async function getStationTransitBoard(options: {
             };
           })
         );
+      };
 
       // Risolve in parallelo la direzione reale per corse future e corse passate negli ultimi 30 minuti
       const [finalDepartures, pastDepartures] = await Promise.all([
@@ -3571,20 +3635,24 @@ export async function getStationTransitBoard(options: {
         preferLatestBeforeDeadline,
       };
 
-      if (transitBoardMemoryCache.size >= 40) {
-        const oldestKey = transitBoardMemoryCache.keys().next().value;
-        if (oldestKey) transitBoardMemoryCache.delete(oldestKey);
+      const existingCached = transitBoardMemoryCache.get(cacheKey);
+      if (!fastTimingOnly || !existingCached || existingCached.isFastTimingOnly) {
+        if (transitBoardMemoryCache.size >= 40 && !existingCached) {
+          const oldestKey = transitBoardMemoryCache.keys().next().value;
+          if (oldestKey) transitBoardMemoryCache.delete(oldestKey);
+        }
+        transitBoardMemoryCache.set(
+          cacheKey,
+          buildBoardCacheEntry(
+            result,
+            baseCacheKey,
+            isLiveContext,
+            reqConstraintMins,
+            reqMinDepMins,
+            fastTimingOnly
+          )
+        );
       }
-      transitBoardMemoryCache.set(
-        cacheKey,
-        buildBoardCacheEntry(
-          result,
-          baseCacheKey,
-          isLiveContext,
-          reqConstraintMins,
-          reqMinDepMins
-        )
-      );
 
       return result;
     } catch {
@@ -3606,9 +3674,9 @@ export async function getStationTransitBoard(options: {
   };
 
   const promise = executeRequest().finally(() => {
-    inFlightBoardRequests.delete(cacheKey);
+    inFlightBoardRequests.delete(inFlightKey);
   });
-  inFlightBoardRequests.set(cacheKey, promise);
+  inFlightBoardRequests.set(inFlightKey, promise);
   return promise;
 }
 

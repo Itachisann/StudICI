@@ -173,6 +173,7 @@ export interface OptimizeOptions {
   ignoreCurrentTime?: boolean; // calcola l'orario programmato canonico senza filtrare rispetto all'ora attuale
   fastCalendarMode?: boolean; // salta chiamate ausiliarie (OSRM/ATAC) per sincronizzazione calendario veloce
   excludedLessonIds?: Set<string> | string[]; // lezioni "barrate" escluse dal target standard
+  onPreliminaryItinerary?: (preliminaryItin: CommuterItinerary) => void; // callback immediato post-treno pre-MOTIS per rendering istantaneo
 }
 
 export interface DayLectureTarget {
@@ -267,6 +268,7 @@ export async function computeCommuterItinerary(
     ignoreCurrentTime = false,
     fastCalendarMode = false,
     excludedLessonIds,
+    onPreliminaryItinerary,
   } = options;
   const isOutbound = direction === 'outbound';
   const dayClasses = getDayClassesForDate(scheduleData, targetDate, manualEvents);
@@ -318,7 +320,8 @@ export async function computeCommuterItinerary(
       activeDayClasses,
       isExplicitClass,
       fastCalendarMode,
-      forcedPreferredTrain
+      forcedPreferredTrain,
+      onPreliminaryItinerary
     );
   } else {
     return computeReturnItinerary(
@@ -331,7 +334,8 @@ export async function computeCommuterItinerary(
       ignoreCurrentTime,
       fastCalendarMode,
       forcedPreferredTrain,
-      isExplicitClass
+      isExplicitClass,
+      onPreliminaryItinerary
     );
   }
 }
@@ -521,7 +525,8 @@ async function computeOutboundItinerary(
   dayClasses: ClassEvent[] = [],
   isExplicitClass = false,
   fastCalendarMode = false,
-  forcedPreferredTrain?: PreferredTrain
+  forcedPreferredTrain?: PreferredTrain,
+  onPreliminaryItinerary?: (preliminaryItin: CommuterItinerary) => void
 ): Promise<CommuterItinerary> {
   const bufferMins = config.bufferMinutes ?? 10;
 
@@ -1268,6 +1273,226 @@ async function computeOutboundItinerary(
     };
 
     if (!isWalkLeg && !fastCalendarMode) {
+      // Avvia in parallelo il prefetch leggero (fastTimingOnly) dei candidati Smart Outbound
+      // mentre si risolve il tabellone completo del treno selezionato (azzera la latenza seriale Stage 2 -> Stage 3)
+      const preTrainPrefs = config.trainPreferences;
+      const preSmartOutEnabled = preTrainPrefs?.smartReturnEnabled ?? true;
+      const preMaxLateM = preSmartOutEnabled
+        ? Math.max(0, preTrainPrefs?.maxEarlyLeaveMinutes ?? 15)
+        : 0;
+      const preLectureStartM = parseTimeToMinutes(targetLecture.startTime);
+      const preLectureEndM = parseTimeToMinutes(targetLecture.endTime);
+      if (
+        preSmartOutEnabled &&
+        preMaxLateM > 0 &&
+        availableTrains.length > 1 &&
+        !(isToday && nowMins >= preLectureStartM) &&
+        preLectureEndM > preLectureStartM
+      ) {
+        const preStdIdx =
+          typeof optimalTrainResult.recommendedIndex === 'number'
+            ? optimalTrainResult.recommendedIndex
+            : selectedIndex;
+        const preStdTrain = availableTrains[preStdIdx] || train;
+        const preStdNum = preStdTrain.trainNumber.replace(/\D/g, '');
+        const preSelNum = train.trainNumber.replace(/\D/g, '');
+        const preStdDepM = parseTimeToMinutes(
+          preStdTrain.departureTimePlanned || preStdTrain.departureTimeActual || ''
+        );
+        const preStdArrM = isToday
+          ? parseTimeToMinutes(
+              preStdTrain.arrivalTimeActual || preStdTrain.arrivalTimePlanned || ''
+            )
+          : parseTimeToMinutes(
+              preStdTrain.arrivalTimePlanned || preStdTrain.arrivalTimeActual || ''
+            );
+        if (preStdDepM > 0 && preStdArrM > 0) {
+          const preTargetLabel = targetLecture.buildingName
+            ? `${targetLecture.buildingName} (${targetLecture.room})`
+            : targetLecture.room;
+          const preTargetCoords =
+            targetLecture.latitude && targetLecture.longitude
+              ? { lat: targetLecture.latitude, lng: targetLecture.longitude }
+              : undefined;
+          const preWarmOutCandidate = (tArrM: number, tStation: string) => {
+            const arrStr = minutesToTime(tArrM);
+            const isTransitLive = Boolean(
+              isToday &&
+                Math.abs(normalizeRelativeMinutes(tArrM, nowMins) - nowMins) <= 90
+            );
+            void getStationTransitBoard({
+              stationName: tStation || config.arrivalStation.name,
+              targetName: preTargetLabel,
+              targetCoords: preTargetCoords,
+              targetDate: isTransitLive ? undefined : targetDateStr,
+              targetTime: isTransitLive ? 'now' : targetLecture!.startTime,
+              direction: 'to_campus',
+              isLiveContext: isTransitLive,
+              constraintTime: targetLecture!.startTime,
+              minDepartureTime: arrStr,
+              arrivalBufferMinutes: bufferMins,
+              forceRefresh: false,
+              fastTimingOnly: true,
+            }).catch(() => null);
+          };
+          if (preStdNum && preStdNum !== preSelNum) {
+            preWarmOutCandidate(
+              preStdArrM,
+              getRomeStationName(config, preStdTrain, 'outbound')
+            );
+          }
+          let warmedCount = 0;
+          for (let idx = 0; idx < availableTrains.length && warmedCount < 4; idx++) {
+            const cand = availableTrains[idx];
+            const candNum = cand.trainNumber.replace(/\D/g, '');
+            if (candNum && (candNum === preStdNum || candNum === preSelNum)) continue;
+            const statusLow = (cand.statusDescription || '').toLowerCase();
+            if (statusLow.includes('soppresso') || statusLow.includes('cancellato')) continue;
+            const candDepM = parseTimeToMinutes(
+              cand.departureTimePlanned || cand.departureTimeActual || ''
+            );
+            const candArrM = isToday
+              ? parseTimeToMinutes(cand.arrivalTimeActual || cand.arrivalTimePlanned || '')
+              : parseTimeToMinutes(cand.arrivalTimePlanned || cand.arrivalTimeActual || '');
+            if (candDepM <= preStdDepM || candArrM <= 0) continue;
+            if (isToday && !isTrainCatchable(cand)) continue;
+            const candStation = getRomeStationName(config, cand, 'outbound');
+            const staticClassArrM = candArrM + activeTransitMins;
+            if (staticClassArrM >= preLectureEndM) continue;
+            if (staticClassArrM > preLectureStartM + preMaxLateM + 20) continue;
+            warmedCount++;
+            preWarmOutCandidate(candArrM, candStation);
+          }
+        }
+      }
+      if (onPreliminaryItinerary) {
+        try {
+          const prelimClassArrM = normalizeRelativeMinutes(
+            actualClassroomArrivalMins,
+            trainArrRelFromDep
+          );
+          const prelimHasActiveDeadline = !(
+            isToday &&
+            preLectureEndM > 0 &&
+            nowMins >= preLectureEndM
+          );
+          const prelimIsFinished =
+            !prelimHasActiveDeadline ||
+            (preLectureEndM > 0 && prelimClassArrM >= preLectureEndM);
+          const prelimIsLate =
+            !prelimIsFinished &&
+            prelimClassArrM > preLectureStartM &&
+            prelimClassArrM < preLectureEndM;
+          const prelimLegs: TripLeg[] = [
+            ...legs,
+            {
+              id: 'transit-leg',
+              type: 'transit',
+              title: activeTransitSolution.lineName,
+              subtitle: `${actualRomeStation} → ${targetLecture.room}${targetLecture.buildingName ? ` (${targetLecture.buildingName})` : ''}`,
+              startTime: transitStartStr,
+              endTime: minutesToTime(prelimClassArrM),
+              durationMinutes: transitDurMins,
+              details: {
+                transitLine: activeTransitSolution.lineName,
+                transitMode: activeTransitSolution.mode,
+                mapOriginQuery: `Stazione ${actualRomeStation}`,
+                mapQuery: targetLecture.address,
+                mapCoords:
+                  targetLecture.latitude && targetLecture.longitude
+                    ? { lat: targetLecture.latitude, lng: targetLecture.longitude }
+                    : undefined,
+                travelMode: 'transit',
+                targetDate: targetDateStr,
+                targetTime: prelimHasActiveDeadline ? targetLecture.startTime : outboundArrTime,
+                timeType: prelimHasActiveDeadline ? 'arrive_by' : 'depart_at',
+                notes: activeTransitSolution.routeDescription,
+              },
+            },
+          ];
+          let prelimLectureStatus: CommuterItinerary['lectureTimeStatus'] | undefined;
+          if (!prelimIsFinished) {
+            if (prelimIsLate) {
+              const remM = Math.max(1, preLectureEndM - prelimClassArrM);
+              const remBadge = `${formatMinutesToHours(remM)} rimanenti`;
+              prelimLectureStatus = {
+                type: 'late_arrival',
+                minutes: remM,
+                badgeText: remBadge,
+              };
+              prelimLegs.push({
+                id: 'lecture-leg',
+                type: 'destination',
+                title: `Arrivo a lezione: ${targetLecture.subject}`,
+                subtitle: `${targetLecture.room} • ${targetLecture.buildingName || ''}`,
+                startTime: minutesToTime(prelimClassArrM),
+                endTime: targetLecture.endTime,
+                durationMinutes: remM,
+                details: {
+                  notes: `Arrivo a lezione già iniziata • ${remBadge}`,
+                  badgeText: remBadge,
+                  badgeColor: '#f59e0b',
+                  badgeBg: 'rgba(245, 158, 11, 0.15)',
+                  remainingLectureMinutes: remM,
+                },
+              });
+            } else {
+              const spareM = preLectureStartM - prelimClassArrM;
+              prelimLegs.push({
+                id: 'lecture-leg',
+                type: 'destination',
+                title: `Inizio Lezione: ${targetLecture.subject}`,
+                subtitle: `${targetLecture.room} • ${targetLecture.buildingName || ''}`,
+                startTime: targetLecture.startTime,
+                endTime: targetLecture.endTime,
+                durationMinutes: Math.max(60, preLectureEndM - preLectureStartM),
+                details: {
+                  notes:
+                    spareM > 0
+                      ? `Anticipo in aula: +${spareM} min`
+                      : 'Arrivo puntuale a inizio lezione',
+                },
+              });
+            }
+          }
+          const prelimDepStr = minutesToTime(homeDepartureMins);
+          const prelimArrStr = minutesToTime(prelimClassArrM);
+          onPreliminaryItinerary({
+            direction: 'outbound',
+            targetDate: targetDateStr,
+            targetLecture,
+            departureTime: prelimDepStr,
+            arrivalTime: prelimArrStr,
+            totalDurationMinutes: Math.max(
+              trainDuration,
+              elapsedMinutes(
+                parseTimeToMinutes(prelimDepStr),
+                parseTimeToMinutes(prelimArrStr)
+              )
+            ),
+            legs: prelimLegs,
+            liveTrain: train,
+            availableTrains,
+            selectedTrainIndex: selectedIndex,
+            statusBadge: {
+              text: isToday ? 'In orario' : 'Programmato',
+              color: isToday ? '#10b981' : '#38bdf8',
+              isWarning: false,
+            },
+            summaryMessage: '',
+            lectureTimeStatus: prelimLectureStatus,
+            transitLiveContext: Boolean(
+              isToday &&
+                Math.abs(normalizeRelativeMinutes(trainArrMins, nowMins) - nowMins) <= 90
+            ),
+            transitConstraintTime: prelimHasActiveDeadline
+              ? targetLecture.startTime
+              : undefined,
+            transitMinDepartureTime: outboundArrTime,
+            transitArrivalBufferMinutes: prelimHasActiveDeadline ? bufferMins : undefined,
+          });
+        } catch {}
+      }
       await resolveOutboundBoard(targetLecture);
     }
 
@@ -1590,6 +1815,7 @@ async function computeOutboundItinerary(
               minDepartureTime: arrStr,
               arrivalBufferMinutes: bufferMins,
               forceRefresh: false,
+              fastTimingOnly: true,
             });
 
             // Usa esattamente lo stesso criterio di resolveOutboundBoard (optimalDeparture || departures[0])
@@ -1867,7 +2093,8 @@ async function computeReturnItinerary(
   ignoreCurrentTime = false,
   fastCalendarMode = false,
   forcedPreferredTrain?: PreferredTrain,
-  isExplicitClass = false
+  isExplicitClass = false,
+  onPreliminaryItinerary?: (preliminaryItin: CommuterItinerary) => void
 ): Promise<CommuterItinerary> {
   const exitClassroomBuffer = 7; // minuti per uscire e raggiungere fermata
 
@@ -2073,13 +2300,16 @@ async function computeReturnItinerary(
 
     const isLectureFinished = isToday && nowMins >= lectureEndMins;
     const isLectureInProgress = isToday && nowMins >= lectureStartMins && nowMins < lectureEndMins;
-    const isEarlyDeparture = !isLectureFinished && (requiredDepartureFromCampusMins < lectureEndMins);
     const isExplicitEarlyTrainSelection = Boolean(
       selectedTrainNumber || selectedTrainOffset !== 0 || hasMatchedPreferredReturn
     );
+    const isEarlyDeparture =
+      (!isLectureFinished || isTrainAlreadyPassed || isExplicitEarlyTrainSelection) &&
+      requiredDepartureFromCampusMins < lectureEndMins;
     // In modalità standard (senza consiglio smart o selezione esplicita di un treno anticipato)
     // non si perdono mai minuti di lezione: il tabellone mezzi parte rigorosamente dalla fine della lezione.
-    const allowEarlyTransitBeforeLectureEnd = isEarlyDeparture && isExplicitEarlyTrainSelection;
+    const allowEarlyTransitBeforeLectureEnd =
+      isEarlyDeparture && (isExplicitEarlyTrainSelection || isTrainAlreadyPassed);
 
     const isWalkLeg = activeTransitSolution.mode === 'walk';
     let resolvedReturnDirectLines: string[] = [];
@@ -2099,18 +2329,21 @@ async function computeReturnItinerary(
 
     if (!isWalkLeg && trainDepMins > 0 && !fastCalendarMode) {
       try {
-        const approxTransitStart = isLectureFinished
-          ? nowMins
-          : allowEarlyTransitBeforeLectureEnd
+        const approxTransitStart =
+          allowEarlyTransitBeforeLectureEnd || isTrainAlreadyPassed
             ? requiredDepartureFromCampusMins
-            : lectureEndMins + exitClassroomBuffer;
+            : isLectureFinished
+              ? nowMins
+              : lectureEndMins + exitClassroomBuffer;
         const trainDepRel = normalizeRelativeMinutes(trainDepMins, nowMins);
+        const isPastRequiredTransit =
+          isToday && (isTrainAlreadyPassed || approxTransitStart < nowMins - 5);
         const isTransitLive = Boolean(
           isToday &&
-            !isTrainAlreadyPassed &&
+            !isPastRequiredTransit &&
             (isLectureFinished ||
               (approxTransitStart >= nowMins - 5 && approxTransitStart <= nowMins + 75) ||
-              Math.abs(trainDepRel - nowMins) <= 75)
+              (trainDepRel >= nowMins && trainDepRel - nowMins <= 75))
         );
         const targetLabel = targetLecture.buildingName
           ? `${targetLecture.buildingName} (${targetLecture.room})`
@@ -2122,8 +2355,288 @@ async function computeReturnItinerary(
         const computedConstraintTime = minutesToTime(trainDepMins);
         const computedPreferLatest = Boolean(
           allowEarlyTransitBeforeLectureEnd ||
-            (isTrainAlreadyPassed && isEarlyDeparture)
+            (isTrainAlreadyPassed && requiredDepartureFromCampusMins < lectureEndMins)
         );
+
+        // Avvia in parallelo il prefetch leggero (fastTimingOnly) dei candidati Smart Return
+        // mentre si risolve il tabellone completo del treno selezionato (azzera la latenza seriale Stage 2 -> Stage 3)
+        const preRetPrefs = config.trainPreferences;
+        const preSmartRetEnabled = preRetPrefs?.smartReturnEnabled ?? true;
+        const preMaxEarlyM = preSmartRetEnabled
+          ? Math.max(0, preRetPrefs?.maxEarlyLeaveMinutes ?? 15)
+          : 0;
+        if (
+          preSmartRetEnabled &&
+          preMaxEarlyM > 0 &&
+          availableTrains.length > 1 &&
+          !(isToday && nowMins >= lectureEndMins) &&
+          lectureEndMins > lectureStartMins
+        ) {
+          const preStdTrain = availableTrains[resolvedStandardIdx] || train;
+          const preStdNum = preStdTrain.trainNumber.replace(/\D/g, '');
+          const preSelNum = train.trainNumber.replace(/\D/g, '');
+          const preStdDepM = parseTimeToMinutes(
+            preStdTrain.departureTimePlanned || preStdTrain.departureTimeActual || ''
+          );
+          if (preStdDepM > 0) {
+            const preTargetCoords =
+              targetLecture.latitude && targetLecture.longitude
+                ? { lat: targetLecture.latitude, lng: targetLecture.longitude }
+                : undefined;
+            const preWarmCandidates: { candDepM: number; candStation: string; candStaticM: number }[] = [];
+            for (let idx = 0; idx < availableTrains.length; idx++) {
+              const cand = availableTrains[idx];
+              const candNum = cand.trainNumber.replace(/\D/g, '');
+              if (candNum && (candNum === preStdNum || candNum === preSelNum)) continue;
+              const statusLow = (cand.statusDescription || '').toLowerCase();
+              if (statusLow.includes('soppresso') || statusLow.includes('cancellato')) continue;
+              const candDepM = parseTimeToMinutes(
+                cand.departureTimePlanned || cand.departureTimeActual || ''
+              );
+              const candArrM = isToday
+                ? parseTimeToMinutes(cand.arrivalTimeActual || cand.arrivalTimePlanned || '')
+                : parseTimeToMinutes(cand.arrivalTimePlanned || cand.arrivalTimeActual || '');
+              if (candDepM <= 0 || candArrM <= 0 || candDepM >= preStdDepM) continue;
+              if (isToday) {
+                if (cand.isDepartedFromStation) continue;
+                const liveDepM = parseTimeToMinutes(
+                  cand.departureTimeActual || cand.departureTimePlanned || ''
+                );
+                if (liveDepM < nowMins + transitMins + 2) continue;
+              }
+              const staticLeaveM = candDepM - transitMins - exitClassroomBuffer;
+              if (staticLeaveM < lectureStartMins - 10) continue;
+              const staticLostM = Math.max(0, lectureEndMins - staticLeaveM);
+              if (staticLostM > preMaxEarlyM + 20) continue;
+              preWarmCandidates.push({
+                candDepM,
+                candStation: getRomeStationName(config, cand, 'return'),
+                candStaticM: transitMins,
+              });
+            }
+            for (const c of preWarmCandidates.slice(-4)) {
+              const approxStart = c.candDepM - c.candStaticM - exitClassroomBuffer;
+              const tDepRel = normalizeRelativeMinutes(c.candDepM, nowMins);
+              const isCandLive = Boolean(
+                isToday &&
+                  ((approxStart >= nowMins - 5 && approxStart <= nowMins + 75) ||
+                    Math.abs(tDepRel - nowMins) <= 75)
+              );
+              void getStationTransitBoard({
+                stationName: c.candStation || config.arrivalStation.name,
+                targetName: targetLabel,
+                targetCoords: preTargetCoords,
+                targetDate: isCandLive ? undefined : targetDateStr,
+                targetTime: isCandLive
+                  ? 'now'
+                  : minutesToTime(Math.max(0, c.candDepM - c.candStaticM)),
+                direction: 'to_station',
+                isLiveContext: isCandLive,
+                constraintTime: minutesToTime(c.candDepM),
+                minDepartureTime: undefined,
+                arrivalBufferMinutes: 5,
+                preferLatestBeforeDeadline: true,
+                forceRefresh: false,
+                fastTimingOnly: true,
+              }).catch(() => null);
+            }
+          }
+        }
+
+        if (onPreliminaryItinerary) {
+          try {
+            const prelimCarDur = carEnabled
+              ? Math.ceil(
+                  (config.carLeg.baseDurationMinutes ||
+                    config.carLeg.durationMinutes ||
+                    24) + Math.max(0, config.carLeg.trafficDelayMinutes ?? 0)
+                )
+              : 0;
+            const prelimHomeArrM =
+              normalizeRelativeMinutes(trainArrMins, trainDepMins) +
+              carWalkBuffer +
+              prelimCarDur;
+            const prelimStartM =
+              allowEarlyTransitBeforeLectureEnd || isTrainAlreadyPassed
+                ? requiredDepartureFromCampusMins
+                : isLectureFinished
+                  ? nowMins
+                  : lectureEndMins;
+            const prelimTransitStartM =
+              allowEarlyTransitBeforeLectureEnd || isTrainAlreadyPassed
+                ? requiredDepartureFromCampusMins + exitClassroomBuffer
+                : isLectureFinished
+                  ? nowMins
+                  : Math.max(
+                      lectureEndMins + exitClassroomBuffer,
+                      trainDepMins - 4 - activeTransitMins
+                    );
+            const prelimTransitEndM = prelimTransitStartM + activeTransitMins;
+            const prelimLegs: TripLeg[] = [];
+            const roomSub = targetLecture.buildingName
+              ? `${targetLecture.room} • ${targetLecture.buildingName}`
+              : targetLecture.room;
+            let prelimLectureStatus: CommuterItinerary['lectureTimeStatus'] | undefined;
+            if (!isLectureFinished) {
+              if (prelimStartM < lectureEndMins) {
+                const effLeave = Math.max(lectureStartMins, prelimStartM);
+                const lostM = Math.max(1, lectureEndMins - effLeave);
+                const lostBadge = `Perdi ${formatMinutesToHours(lostM)} di lezione`;
+                prelimLectureStatus = {
+                  type: 'early_departure',
+                  minutes: lostM,
+                  badgeText: lostBadge,
+                };
+                prelimLegs.push({
+                  id: 'leave-lecture-leg',
+                  type: 'destination',
+                  title: `Termine lezione: ${targetLecture.subject}`,
+                  subtitle: roomSub,
+                  startTime: minutesToTime(prelimStartM),
+                  endTime: minutesToTime(prelimStartM),
+                  durationMinutes: 0,
+                  details: {
+                    notes: `Partenza anticipata durante la lezione • ${lostBadge}`,
+                    badgeText: lostBadge,
+                    badgeColor: '#f59e0b',
+                    badgeBg: 'rgba(245, 158, 11, 0.15)',
+                    lostLectureMinutes: lostM,
+                  },
+                });
+              } else {
+                prelimLegs.push({
+                  id: 'leave-lecture-leg',
+                  type: 'destination',
+                  title: `Termine lezione: ${targetLecture.subject}`,
+                  subtitle: roomSub,
+                  startTime: targetLecture.endTime,
+                  endTime: targetLecture.endTime,
+                  durationMinutes: 0,
+                });
+              }
+            }
+            prelimLegs.push({
+              id: 'return-transit-leg',
+              type: 'transit',
+              title: activeTransitSolution.lineName,
+              subtitle: `${targetLecture.room} ➔ Stazione ${actualRomeStation}`,
+              startTime: minutesToTime(prelimTransitStartM),
+              endTime: minutesToTime(prelimTransitEndM),
+              durationMinutes: activeTransitMins,
+              details: {
+                transitLine: activeTransitSolution.lineName,
+                transitMode: activeTransitSolution.mode,
+                travelMode: 'transit',
+                mapOriginQuery: targetLecture.address,
+                mapQuery: `Stazione ${actualRomeStation}`,
+                targetDate: targetDateStr,
+                targetTime: minutesToTime(prelimTransitStartM),
+                timeType: 'depart_at',
+                notes: activeTransitSolution.routeDescription,
+              },
+            });
+            const prelimWait = elapsedMinutes(prelimTransitEndM, trainDepMins);
+            if (prelimWait > 3) {
+              prelimLegs.push({
+                id: 'station-wait-leg',
+                type: 'wait',
+                title: `Attesa in Stazione a ${actualRomeStation}`,
+                subtitle: `Binario di partenza: ${train.platformActual || train.platformPlanned || 'In definizione'}`,
+                startTime: minutesToTime(prelimTransitEndM),
+                endTime: minutesToTime(trainDepMins),
+                durationMinutes: prelimWait,
+                details: {
+                  platform: train.platformActual || train.platformPlanned,
+                },
+              });
+            }
+            const prelimTrainDur = Math.max(10, elapsedMinutes(trainDepMins, trainArrMins));
+            const prelimDepTime =
+              isToday && train.departureTimeActual
+                ? train.departureTimeActual
+                : train.departureTimePlanned || minutesToTime(trainDepMins);
+            const prelimArrTime =
+              isToday && train.arrivalTimeActual
+                ? train.arrivalTimeActual
+                : train.arrivalTimePlanned || minutesToTime(trainArrMins);
+            prelimLegs.push({
+              id: 'return-train-leg',
+              type: 'train',
+              title: `Treno ${train.trainNumber} (${train.isFast ? 'Regionale Veloce' : 'Regionale'})`,
+              subtitle: `${actualRomeStation} ➔ ${config.departureStation.shortName || config.departureStation.name}`,
+              startTime: prelimDepTime,
+              endTime: prelimArrTime,
+              durationMinutes: prelimTrainDur,
+              details: {
+                trainNumber: train.trainNumber,
+                platform: isToday
+                  ? train.platformActual || train.platformPlanned
+                  : train.platformPlanned,
+                delayMinutes: isToday ? train.delayMinutes : 0,
+                isLiveTrain: isToday ? train.isLive : false,
+                notes: `${train.category} verso ${train.destination} • Binario ${isToday ? train.platformActual || train.platformPlanned || 'in definizione' : train.platformPlanned || 'in definizione'} • ${isToday ? train.statusDescription : 'Programmato'}`,
+              },
+            });
+            if (carEnabled) {
+              const prelimKm =
+                config.carLeg.distanceKm && config.carLeg.distanceKm > 0
+                  ? config.carLeg.distanceKm
+                  : 17.2;
+              prelimLegs.push({
+                id: 'return-car-leg',
+                type: 'car',
+                title: `Rientro in Auto verso ${config.originAddress}`,
+                subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (~${prelimCarDur} min • ${prelimKm} km)`,
+                startTime: minutesToTime(trainArrMins + carWalkBuffer),
+                endTime: minutesToTime(prelimHomeArrM),
+                durationMinutes: prelimCarDur,
+                details: {
+                  travelMode: 'driving',
+                  mapOriginQuery: getStationNavigationQuery(
+                    config.departureStation.shortName || config.departureStation.name
+                  ),
+                  mapQuery: config.originAddress,
+                  targetDate: targetDateStr,
+                  targetTime: minutesToTime(trainArrMins + carWalkBuffer),
+                  timeType: 'depart_at',
+                },
+              });
+            }
+            const prelimStartStr = minutesToTime(prelimStartM);
+            const prelimHomeStr = minutesToTime(prelimHomeArrM);
+            onPreliminaryItinerary({
+              direction: 'return',
+              targetDate: targetDateStr,
+              targetLecture,
+              departureTime: prelimStartStr,
+              arrivalTime: prelimHomeStr,
+              totalDurationMinutes: Math.max(
+                prelimTrainDur,
+                elapsedMinutes(
+                  parseTimeToMinutes(prelimStartStr),
+                  parseTimeToMinutes(prelimHomeStr)
+                )
+              ),
+              legs: prelimLegs,
+              liveTrain: train,
+              availableTrains,
+              selectedTrainIndex: selectedIndex,
+              statusBadge: {
+                text: isToday ? 'Rientro in orario' : 'Programmato',
+                color: isToday ? '#10b981' : '#38bdf8',
+                isWarning: false,
+              },
+              summaryMessage: '',
+              lectureTimeStatus: prelimLectureStatus,
+              transitLiveContext: isTransitLive,
+              transitConstraintTime: computedConstraintTime,
+              transitMinDepartureTime: computedMinDepTime,
+              transitArrivalBufferMinutes: 5,
+              transitPreferLatestBeforeDeadline: computedPreferLatest,
+            });
+          } catch {}
+        }
+
         const boardData = await getStationTransitBoard({
           stationName: actualRomeStation,
           targetName: targetLabel,
@@ -2241,7 +2754,7 @@ async function computeReturnItinerary(
     if (isTrainAlreadyPassed) {
       // SCENARIO DEDICATO: Treno già passato dalla stazione di partenza del pendolare (es. Roma Tiburtina)
       // Blocca la tappa del viaggio relativa al pullman all'ultimo orario utile prima del passaggio del treno,
-      // preservando la coerenza di tutta l'architettura delle lezioni (in corso, terminata, orario naturale).
+      // preservando la coerenza di tutta l'architettura delle lezioni (in corso, terminata, o antecedente alla lezione).
       const lockedTransitEndMins = resolvedReturnOpt ? resolvedReturnOpt.endMins : trainDepMins;
       const lockedTransitStartMins = resolvedReturnOpt
         ? resolvedReturnOpt.startMins
@@ -2249,9 +2762,7 @@ async function computeReturnItinerary(
       const lockedDurMins = resolvedReturnOpt ? resolvedReturnOpt.durationMinutes : activeTransitMins;
       initialStartMins = lockedTransitStartMins;
 
-      const isEarlyForLecture =
-        requiredDepartureFromCampusMins < lectureEndMins &&
-        trainDepMins > lectureStartMins;
+      const isEarlyForLecture = lockedTransitStartMins < lectureEndMins;
 
       const transitNotes = activeTransitSolution.routeDescription || 'Ultimo mezzo utile prima del passaggio del treno';
 
@@ -2269,6 +2780,27 @@ async function computeReturnItinerary(
           minutes: lostMins,
           badgeText: lostBadge,
         };
+
+        const lectureRoomSubtitle = targetLecture.buildingName
+          ? `${targetLecture.room} • ${targetLecture.buildingName}`
+          : targetLecture.room;
+
+        legs.push({
+          id: 'leave-lecture-leg',
+          type: 'destination',
+          title: `Termine lezione: ${targetLecture.subject}`,
+          subtitle: lectureRoomSubtitle,
+          startTime: minutesToTime(lockedTransitStartMins),
+          endTime: minutesToTime(lockedTransitStartMins),
+          durationMinutes: 0,
+          details: {
+            notes: `Partenza anticipata rispetto alla lezione • ${lostBadge}`,
+            badgeText: lostBadge,
+            badgeColor: '#f59e0b',
+            badgeBg: 'rgba(245, 158, 11, 0.15)',
+            lostLectureMinutes: lostMins,
+          },
+        });
       }
 
       legs.push({
@@ -2372,17 +2904,27 @@ async function computeReturnItinerary(
 
       if (resolvedReturnOpt) {
         startTransitMins = resolvedReturnOpt.startMins;
-        leaveLectureAtMins = Math.max(lectureStartMins, startTransitMins);
-        lostMins = Math.max(1, lectureEndMins - leaveLectureAtMins);
-      } else if (isLectureInProgress) {
+        leaveLectureAtMins = startTransitMins;
+        lostMins = Math.max(
+          1,
+          lectureEndMins - Math.max(lectureStartMins, startTransitMins)
+        );
+      } else if (isLectureInProgress && requiredDepartureFromCampusMins >= nowMins - 5) {
         leaveLectureAtMins = Math.max(nowMins, requiredDepartureFromCampusMins);
         startTransitMins = leaveLectureAtMins + exitClassroomBuffer;
-        lostMins = Math.max(1, lectureEndMins - leaveLectureAtMins);
+        lostMins = Math.max(
+          1,
+          lectureEndMins - Math.max(lectureStartMins, leaveLectureAtMins)
+        );
       } else {
-        // Pianificazione non live o lezione non ancora iniziata
-        leaveLectureAtMins = Math.max(lectureStartMins, requiredDepartureFromCampusMins);
+        // Pianificazione non live, treno antecedente alla lezione o lezione non ancora iniziata:
+        // l'orario di partenza resta quello necessario per arrivare in tempo al treno (non forzato all'inizio lezione)
+        leaveLectureAtMins = requiredDepartureFromCampusMins;
         startTransitMins = leaveLectureAtMins + exitClassroomBuffer;
-        lostMins = Math.max(1, lectureEndMins - leaveLectureAtMins);
+        lostMins = Math.max(
+          1,
+          lectureEndMins - Math.max(lectureStartMins, leaveLectureAtMins)
+        );
       }
 
       const endTransitMins = resolvedReturnOpt
@@ -2763,6 +3305,9 @@ async function computeReturnItinerary(
           staticTransitMins: number,
           isStandard: boolean
         ): Promise<number> => {
+          if (isStandard && tDepM >= lectureEndM) {
+            return lectureEndM;
+          }
           const tNum = t.trainNumber.replace(/\D/g, '');
           if (tNum && tNum === selectedTrainCleanNum) {
             return initialStartMins;
@@ -2801,8 +3346,26 @@ async function computeReturnItinerary(
               arrivalBufferMinutes: 5,
               preferLatestBeforeDeadline: !isStandard,
               forceRefresh: false,
+              fastTimingOnly: true,
             });
-            const opt = board.optimalDeparture || board.departures?.[0];
+            let opt: (typeof board.departures)[number] | undefined =
+              board.optimalDeparture || board.departures?.[0];
+            if (!isStandard && opt) {
+              const optArrM = parseTimeToMinutes(opt.arrivalTime);
+              if (optArrM > 0 && optArrM > tDepM + 1) {
+                const validBeforeTrain = (board.departures || []).filter((d) => {
+                  const arrM = parseTimeToMinutes(d.arrivalTime);
+                  return arrM > 0 && arrM <= tDepM;
+                });
+                opt =
+                  validBeforeTrain.length > 0
+                    ? validBeforeTrain[validBeforeTrain.length - 1]
+                    : undefined;
+                if (!opt && isToday && isTransitLive) {
+                  return -1;
+                }
+              }
+            }
             if (opt) {
               const depStr = opt.estimatedTime || opt.scheduledTime;
               const sM = parseTimeToMinutes(depStr);
@@ -2867,7 +3430,7 @@ async function computeReturnItinerary(
           }
 
           const staticLeaveM = candDepM - candStaticTransitM - exitClassroomBuffer;
-          if (staticLeaveM < lectureStartM) continue;
+          if (staticLeaveM < lectureStartM - 10) continue;
           const staticLostM = Math.max(0, lectureEndM - staticLeaveM);
           if (staticLostM > maxEarlyLeaveMinutes + 20) continue;
 
@@ -2885,15 +3448,17 @@ async function computeReturnItinerary(
 
         if (topReturnCandidates.length > 0) {
           const [stdLeaveM, ...candLeaveList] = await Promise.all([
-            isSelectedStdTrain
-              ? Promise.resolve(initialStartMins)
-              : resolveEstimatedLeaveForTrain(
-                  standardTrain,
-                  stdDepM,
-                  stdStation,
-                  activeTransitMins,
-                  true
-                ),
+            stdDepM >= lectureEndM
+              ? Promise.resolve(lectureEndM)
+              : isSelectedStdTrain
+                ? Promise.resolve(initialStartMins)
+                : resolveEstimatedLeaveForTrain(
+                    standardTrain,
+                    stdDepM,
+                    stdStation,
+                    activeTransitMins,
+                    true
+                  ),
             ...topReturnCandidates.map((c) =>
               resolveEstimatedLeaveForTrain(
                 c.train,
@@ -2938,7 +3503,10 @@ async function computeReturnItinerary(
             const netGainMins = savedArrMins - lostMins;
 
             if (savedArrMins < 5) continue;
-            if (netGainMins < 5 && savedTotalTripMins < 5) continue;
+            const hasMeaningfulArrivalGain =
+              savedArrMins >= 10 && (netGainMins >= -4 || savedTotalTripMins >= 0);
+            const hasPositiveNetGain = netGainMins >= 3 || savedTotalTripMins >= 3;
+            if (!hasMeaningfulArrivalGain && !hasPositiveNetGain) continue;
 
             const isBetter =
               !bestRetMatch ||

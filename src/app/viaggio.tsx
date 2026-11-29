@@ -132,7 +132,6 @@ import {
   enrichTrainFromCachedAndamento,
   evaluateTrainStatus,
   isSameStation,
-  isTrainAndamentoFresh,
   minutesToTime,
   parseTimeToMinutes,
   refreshLiveTrenitaliaCache,
@@ -633,10 +632,13 @@ export default function ViaggioScreen() {
       : {},
   );
   const [itinerariesByDay, setItinerariesByDay] = useState<{
-    [dayIdx: number]: CommuterItinerary | null;
+    [key: string | number]: CommuterItinerary | null;
   }>(() =>
     initialStartupSeed?.itinerary
-      ? { [initialTodayDayIdx]: initialStartupSeed.itinerary }
+      ? {
+          [initialTodayDayIdx]: initialStartupSeed.itinerary,
+          [`outbound_${initialTodayDayIdx}`]: initialStartupSeed.itinerary,
+        }
       : {},
   );
 
@@ -751,16 +753,22 @@ export default function ViaggioScreen() {
         }
 
         if (persisted && Object.keys(persisted).length > 0) {
-          const byDayUpdates: Record<number, CommuterItinerary> = {};
+          const byDayUpdates: Record<string | number, CommuterItinerary> = {};
           for (const [k, val] of Object.entries(persisted)) {
             if (!itinerariesCacheRef.current[k]) {
               itinerariesCacheRef.current[k] = val;
             }
             const parts = k.split("_");
-            if (parts[0] === "outbound" && parts[2] === "auto") {
+            if (
+              (parts[0] === "outbound" || parts[0] === "return") &&
+              parts[2] === "auto"
+            ) {
               const dIdx = parseInt(parts[1] || "", 10);
               if (!Number.isNaN(dIdx)) {
-                byDayUpdates[dIdx] = val;
+                byDayUpdates[`${parts[0]}_${dIdx}`] = val;
+                if (parts[0] === "outbound") {
+                  byDayUpdates[dIdx] = val;
+                }
               }
             }
           }
@@ -972,7 +980,7 @@ export default function ViaggioScreen() {
   const sliderLayoutContextKey = `${direction}_${selectedDayIdx}_${availableTrainsKey}`;
 
   const centerSelectedTrain = useCallback(
-    (trainNum: string, ctxKey: string): boolean => {
+    (trainNum: string, ctxKey: string, animated = false): boolean => {
       const cleanNum = trainNum.replace(/\D/g, "");
       if (!cleanNum) return false;
       const prefix = `${ctxKey}__`;
@@ -998,7 +1006,7 @@ export default function ViaggioScreen() {
         const clampedX = Math.max(0, Math.min(maxScrollX, rawTargetX));
         trainChipsScrollRef.current.scrollTo({
           x: clampedX,
-          animated: true,
+          animated,
         });
         return true;
       }
@@ -1008,8 +1016,16 @@ export default function ViaggioScreen() {
   );
 
   const scheduleCenterSelectedTrain = useCallback(
-    (trainNum: string, delayMs = 80) => {
+    (trainNum: string, delayMs = 0, animated = false) => {
       if (!trainNum) return;
+      if (delayMs <= 0) {
+        const centeredImmediate = centerSelectedTrain(
+          trainNum,
+          sliderLayoutContextKey,
+          animated,
+        );
+        if (centeredImmediate) return;
+      }
       const runAttempt = (waitMs: number, attempt: number) => {
         if (centerTrainTimerRef.current) {
           clearTimeout(centerTrainTimerRef.current);
@@ -1019,9 +1035,10 @@ export default function ViaggioScreen() {
           const centered = centerSelectedTrain(
             trainNum,
             sliderLayoutContextKey,
+            animated,
           );
           if (!centered && attempt < 6) {
-            runAttempt(100, attempt + 1);
+            runAttempt(30, attempt + 1);
           }
         }, waitMs);
       };
@@ -1032,7 +1049,7 @@ export default function ViaggioScreen() {
 
   useEffect(() => {
     if (activeSliderTrainNumber) {
-      scheduleCenterSelectedTrain(activeSliderTrainNumber, 90);
+      scheduleCenterSelectedTrain(activeSliderTrainNumber, 0, false);
     }
     return () => {
       if (centerTrainTimerRef.current) {
@@ -1372,20 +1389,17 @@ export default function ViaggioScreen() {
     };
   }, [processStrikeNotificationTap]);
 
-  // Scorrimento automatico orizzontale della lista lezioni per visualizzare e centrare la lezione target
+  // Posizionamento istantaneo (0ms, senza slide posticipato) della lista lezioni sulla lezione target
   useEffect(() => {
     if (dayClasses.length > 0 && activeSelectedClassIndex >= 0) {
       const targetOffset = getLectureScrollOffset(
         activeSelectedClassIndex,
         screenWidth,
       );
-      const timer = setTimeout(() => {
-        lecturesScrollRef.current?.scrollTo({
-          x: targetOffset,
-          animated: true,
-        });
-      }, 100);
-      return () => clearTimeout(timer);
+      lecturesScrollRef.current?.scrollTo({
+        x: targetOffset,
+        animated: false,
+      });
     }
   }, [
     activeSelectedClassIndex,
@@ -1675,6 +1689,7 @@ export default function ViaggioScreen() {
           })
           .catch(() => {});
 
+        const activeCacheKey = `${effDir}_${effDayIdx}_${effClassIdx ?? "auto"}`;
         const itin = await computeCommuterItinerary({
           config: currentConfig,
           scheduleData: sched,
@@ -1687,6 +1702,27 @@ export default function ViaggioScreen() {
           selectedTrainNumber: effTrainNum || undefined,
           forceRefresh: isRefresh && !silent,
           excludedLessonIds: currentExcludedSet,
+          onPreliminaryItinerary: (prelimItin) => {
+            if (
+              requestId !== loadRequestIdRef.current ||
+              effDayIdx !== activeDayIdxRef.current ||
+              effDir !== directionRef.current
+            ) {
+              return;
+            }
+            if (!itinerariesCacheRef.current[activeCacheKey]) {
+              setConfig(currentConfig);
+              setManualEvents(currentManuals);
+              setExcludedLessons(currentExcluded);
+              setDefaultTabUrl(defaultTab);
+              setSchedule(sched);
+              setScheduleHydrated(true);
+              setItinerary((prev) =>
+                prev && prev.direction === effDir ? prev : prelimItin,
+              );
+              setLoading(false);
+            }
+          },
         });
 
         if (
@@ -1719,14 +1755,188 @@ export default function ViaggioScreen() {
 
         const cacheKey = `${effDir}_${effDayIdx}_${effClassIdx ?? "auto"}`;
         itinerariesCacheRef.current[cacheKey] = itin;
+        const dayClassesForCache = getDayClasses(
+          effDayIdx,
+          sched,
+          currentManuals,
+          defaultTab,
+        );
+        const resolvedLectureIdx =
+          itin.targetLecture && dayClassesForCache.length > 0
+            ? dayClassesForCache.findIndex(
+                (c) =>
+                  c.subject === itin.targetLecture?.subject &&
+                  c.startTime === itin.targetLecture?.startTime,
+              )
+            : -1;
+        if (resolvedLectureIdx >= 0) {
+          itinerariesCacheRef.current[
+            `${effDir}_${effDayIdx}_${resolvedLectureIdx}`
+          ] = itin;
+          if (effClassIdx === null) {
+            itinerariesCacheRef.current[`${effDir}_${effDayIdx}_auto`] = itin;
+          }
+        }
+        const resolvedTrainClean =
+          itin.liveTrain?.trainNumber?.replace(/\D/g, "") || "";
+        if (resolvedTrainClean) {
+          itinerariesCacheRef.current[
+            `${cacheKey}_train_${resolvedTrainClean}`
+          ] = itin;
+          if (resolvedLectureIdx >= 0) {
+            itinerariesCacheRef.current[
+              `${effDir}_${effDayIdx}_${resolvedLectureIdx}_train_${resolvedTrainClean}`
+            ] = itin;
+            if (effClassIdx === null) {
+              itinerariesCacheRef.current[
+                `${effDir}_${effDayIdx}_auto_train_${resolvedTrainClean}`
+              ] = itin;
+            }
+          }
+        }
         if (effTrainOffset === 0 && !effTrainNum) {
           savePersistedItineraryEntry(cacheKey, itin);
+          if (resolvedLectureIdx >= 0) {
+            savePersistedItineraryEntry(
+              `${effDir}_${effDayIdx}_${resolvedLectureIdx}`,
+              itin,
+            );
+          }
         }
         setItinerary(itin);
-        if (effClassIdx === null) {
-          setItinerariesByDay((prev) => ({ ...prev, [effDayIdx]: itin }));
-        }
+        setItinerariesByDay((prev) => ({
+          ...prev,
+          [effDayIdx]: itin,
+          [`${effDir}_${effDayIdx}`]: itin,
+        }));
         setLastUpdated(new Date());
+
+        // Prefetch silenzioso in background della direzione opposta (Andata <-> Ritorno) e dei giorni adiacenti:
+        // rende lo switch sul Segmented Control e lo swipe orizzontale sullo slider dei giorni istantanei (0ms)
+        const oppDir: "outbound" | "return" =
+          effDir === "outbound" ? "return" : "outbound";
+        const oppCacheKey = `${oppDir}_${effDayIdx}_auto`;
+        if (
+          effClassIdx === null &&
+          effTrainOffset === 0 &&
+          !effTrainNum
+        ) {
+          setTimeout(() => {
+            if (activeDayIdxRef.current !== effDayIdx) {
+              return;
+            }
+            if (!itinerariesCacheRef.current[oppCacheKey]) {
+              const oppCtx = resolveViaggioTargetContext({
+                effDayIdx,
+                direction: oppDir,
+                config: currentConfig,
+                schedule: sched,
+                manuals: currentManuals,
+                defaultTabUrl: defaultTab,
+                selectedClassIndex: null,
+                excludedLessonIds: currentExcludedSet,
+              });
+              computeCommuterItinerary({
+                config: currentConfig,
+                scheduleData: sched,
+                manualEvents: currentManuals,
+                direction: oppDir,
+                targetDate: oppCtx.targetDate,
+                selectedClass: oppCtx.targetClass,
+                isExplicitClass: oppCtx.isExplicitClass,
+                selectedTrainOffset: 0,
+                forceRefresh: false,
+                excludedLessonIds: currentExcludedSet,
+              })
+                .then((oppItin) => {
+                  if (!itinerariesCacheRef.current[oppCacheKey]) {
+                    itinerariesCacheRef.current[oppCacheKey] = oppItin;
+                    savePersistedItineraryEntry(oppCacheKey, oppItin);
+                    setItinerariesByDay((prev) => ({
+                      ...prev,
+                      [`${oppDir}_${effDayIdx}`]: oppItin,
+                    }));
+                  }
+                })
+                .catch(() => {});
+            }
+
+            // Prefetch in background di tutti gli altri giorni della settimana ordinati per vicinanza,
+            // con un unico commit finale (zero re-render multipli) così lo scorrimento attraverso i giorni intermedi mostra tutte le pagine già pronte
+            const currPageIdx = WEEKDAYS.findIndex(
+              (w) => w.dayIdx === effDayIdx,
+            );
+            if (currPageIdx >= 0) {
+              const orderedOtherDays = WEEKDAYS.filter(
+                (_, idx) => idx !== currPageIdx,
+              )
+                .sort(
+                  (a, b) =>
+                    Math.abs(WEEKDAYS.indexOf(a) - currPageIdx) -
+                    Math.abs(WEEKDAYS.indexOf(b) - currPageIdx),
+                )
+                .map((w) => w.dayIdx);
+
+              void (async () => {
+                const batchedUpdates: Record<
+                  string | number,
+                  CommuterItinerary
+                > = {};
+                for (const adjDayIdx of orderedOtherDays) {
+                  if (activeDayIdxRef.current !== effDayIdx) return;
+                  const adjKey = `${effDir}_${adjDayIdx}_auto`;
+                  if (itinerariesCacheRef.current[adjKey]) {
+                    const existing = itinerariesCacheRef.current[adjKey]!;
+                    batchedUpdates[adjDayIdx] = existing;
+                    batchedUpdates[`${effDir}_${adjDayIdx}`] = existing;
+                    continue;
+                  }
+                  try {
+                    const adjCtx = resolveViaggioTargetContext({
+                      effDayIdx: adjDayIdx,
+                      direction: effDir,
+                      config: currentConfig,
+                      schedule: sched,
+                      manuals: currentManuals,
+                      defaultTabUrl: defaultTab,
+                      selectedClassIndex: null,
+                      excludedLessonIds: currentExcludedSet,
+                    });
+                    const adjItin = await computeCommuterItinerary({
+                      config: currentConfig,
+                      scheduleData: sched,
+                      manualEvents: currentManuals,
+                      direction: effDir,
+                      targetDate: adjCtx.targetDate,
+                      selectedClass: adjCtx.targetClass,
+                      isExplicitClass: adjCtx.isExplicitClass,
+                      selectedTrainOffset: 0,
+                      forceRefresh: false,
+                      excludedLessonIds: currentExcludedSet,
+                    });
+                    if (!itinerariesCacheRef.current[adjKey]) {
+                      itinerariesCacheRef.current[adjKey] = adjItin;
+                      savePersistedItineraryEntry(adjKey, adjItin);
+                      batchedUpdates[adjDayIdx] = adjItin;
+                      batchedUpdates[`${effDir}_${adjDayIdx}`] = adjItin;
+                    }
+                  } catch {
+                    // ignora errori di prefetch in background
+                  }
+                }
+                if (
+                  activeDayIdxRef.current === effDayIdx &&
+                  Object.keys(batchedUpdates).length > 0
+                ) {
+                  setItinerariesByDay((prev) => ({
+                    ...prev,
+                    ...batchedUpdates,
+                  }));
+                }
+              })();
+            }
+          }, 700);
+        }
       } catch (err: any) {
         console.warn("Errore calcolo itinerario pendolare", err);
       } finally {
@@ -1852,6 +2062,62 @@ export default function ViaggioScreen() {
     }, [loadData]),
   );
 
+  const findCachedItineraryForContext = useCallback(
+    (
+      dir: "outbound" | "return",
+      dayIdx: number,
+      classIdx: number | null,
+      trainNum?: string | null,
+    ): CommuterItinerary | null => {
+      const cleanTrain = trainNum ? trainNum.replace(/\D/g, "") : "";
+      const baseKey = `${dir}_${dayIdx}_${classIdx ?? "auto"}`;
+      if (cleanTrain) {
+        const trainExact =
+          itinerariesCacheRef.current[`${baseKey}_train_${cleanTrain}`] ||
+          itinerariesCacheRef.current[`${dir}_${dayIdx}_auto_train_${cleanTrain}`];
+        if (trainExact) return trainExact;
+      }
+
+      const direct = itinerariesCacheRef.current[baseKey];
+      if (direct) return direct;
+
+      if (classIdx !== null) {
+        const autoItin = itinerariesCacheRef.current[`${dir}_${dayIdx}_auto`];
+        const classesForDay = getDayClasses(
+          dayIdx,
+          scheduleCacheRef.current ?? schedule,
+          manualsCacheRef.current ?? manualEvents,
+          defaultTabUrlRef.current ?? defaultTabUrl,
+        );
+        const targetCls = classesForDay[classIdx];
+        if (
+          autoItin &&
+          targetCls &&
+          autoItin.targetLecture?.subject === targetCls.subject &&
+          autoItin.targetLecture?.startTime === targetCls.startTime
+        ) {
+          return autoItin;
+        }
+      } else {
+        const prefix = `${dir}_${dayIdx}_`;
+        for (const [k, v] of Object.entries(itinerariesCacheRef.current)) {
+          if (k.startsWith(prefix) && !k.includes("_train_") && v) {
+            return v;
+          }
+        }
+        const rawFallback =
+          itinerariesCacheRef.current[`${dayIdx}_auto`] ||
+          itinerariesCacheRef.current[dayIdx] ||
+          itinerariesByDay[dayIdx];
+        if (rawFallback?.direction === dir) {
+          return rawFallback;
+        }
+      }
+      return null;
+    },
+    [schedule, manualEvents, defaultTabUrl, itinerariesByDay],
+  );
+
   const handleDayChange = useCallback(
     (dayIdx: number) => {
       activeDayIdxRef.current = dayIdx;
@@ -1862,12 +2128,7 @@ export default function ViaggioScreen() {
       setSelectedClassIndex(null);
       setSelectedTrainOffset(0);
       setSelectedTrainNumber(null);
-      const cacheKey = `${direction}_${dayIdx}_auto`;
-      const cached =
-        itinerariesCacheRef.current[cacheKey] ||
-        itinerariesCacheRef.current[`${dayIdx}_auto`] ||
-        itinerariesCacheRef.current[dayIdx] ||
-        itinerariesByDay[dayIdx];
+      const cached = findCachedItineraryForContext(direction, dayIdx, null);
       if (cached) {
         setItinerary(cached);
         setLoading(false);
@@ -1882,7 +2143,7 @@ export default function ViaggioScreen() {
         selectedTrainNumber: null,
       });
     },
-    [loadData, itinerariesByDay, direction],
+    [loadData, findCachedItineraryForContext, direction],
   );
 
   useEffect(() => {
@@ -1945,8 +2206,11 @@ export default function ViaggioScreen() {
     setSelectedTrainNumber(null);
     activeClassIdxRef.current = null;
     setSelectedClassIndex(null);
-    const cacheKey = `${newDir}_${selectedDayIdx}_auto`;
-    const cached = itinerariesCacheRef.current[cacheKey];
+    const cached = findCachedItineraryForContext(
+      newDir,
+      selectedDayIdx,
+      null,
+    );
     if (cached) {
       setItinerary(cached);
       setLoading(false);
@@ -1971,8 +2235,11 @@ export default function ViaggioScreen() {
     setSelectedTrainNumber(null);
     const targetOffset = getLectureScrollOffset(idx, screenWidth);
     lecturesScrollRef.current?.scrollTo({ x: targetOffset, animated: true });
-    const cacheKey = `${direction}_${selectedDayIdx}_${idx}`;
-    const cached = itinerariesCacheRef.current[cacheKey];
+    const cached = findCachedItineraryForContext(
+      direction,
+      selectedDayIdx,
+      idx,
+    );
     if (cached) {
       setItinerary(cached);
       setLoading(false);
@@ -2056,43 +2323,62 @@ export default function ViaggioScreen() {
         ? effConfig.arrivalStation
         : effConfig.departureStation
       : undefined;
-    const didEnrichFromCache = Boolean(
+    if (
       isToday &&
-        enrichedTarget &&
-        chipDepStation &&
-        chipArrStation &&
-        enrichTrainFromCachedAndamento(
-          enrichedTarget,
-          chipDepStation,
-          chipArrStation,
-        ),
-    );
-    const isInstantReady = Boolean(
       enrichedTarget &&
-        (!isToday ||
-          (isTrainAndamentoFresh(clean, chipDepStation, chipArrStation) &&
-            didEnrichFromCache)),
-    );
+      chipDepStation &&
+      chipArrStation
+    ) {
+      enrichTrainFromCachedAndamento(
+        enrichedTarget,
+        chipDepStation,
+        chipArrStation,
+      );
+    }
 
-    scheduleCenterSelectedTrain(trainNum, 0);
+    scheduleCenterSelectedTrain(trainNum, 0, true);
     selectedTrainNumberRef.current = trainNum;
     selectedTrainOffsetRef.current = 0;
     setSelectedTrainNumber(trainNum);
     setSelectedTrainOffset(0);
 
-    if (isInstantReady && itinerary && enrichedTarget) {
+    const exactCachedTrainItin = findCachedItineraryForContext(
+      effDir,
+      selectedDayIdx,
+      activeClassIdxRef.current,
+      trainNum,
+    );
+    if (
+      exactCachedTrainItin &&
+      exactCachedTrainItin.liveTrain?.trainNumber.replace(/\D/g, "") === clean
+    ) {
+      pendingTrainRef.current = null;
+      setPendingTrainNumber(null);
+      setItinerary(exactCachedTrainItin);
+      loadData(false, true, {
+        selectedTrainNumber: trainNum,
+        selectedTrainOffset: 0,
+      });
+      return;
+    }
+
+    if (itinerary && enrichedTarget) {
       pendingTrainRef.current = null;
       setPendingTrainNumber(null);
 
-      // Aggiornamento locale immediato (0ms) solo con dati già allineati ad andamentoTreno
+      // Aggiornamento ottimistico locale immediato (0ms) per Andata e Ritorno:
+      // tutti i pezzi (Hero Card, card Treno, tappe Auto/Parcheggio/Treno/Attesa e banner Smart) si aggiornano all'istante,
+      // mentre loadData in background perfeziona silenziosamente andamentoTreno e il tabellone mezzi
       const depPlanStr = enrichedTarget.departureTimePlanned || "";
       const depStr =
         (isToday
-          ? enrichedTarget.departureTimeActual || enrichedTarget.departureTimePlanned
+          ? enrichedTarget.departureTimeActual ||
+            enrichedTarget.departureTimePlanned
           : enrichedTarget.departureTimePlanned) || "";
       const arrStr =
         (isToday
-          ? enrichedTarget.arrivalTimeActual || enrichedTarget.arrivalTimePlanned
+          ? enrichedTarget.arrivalTimeActual ||
+            enrichedTarget.arrivalTimePlanned
           : enrichedTarget.arrivalTimePlanned) || "";
 
       if (depStr && arrStr) {
@@ -2108,6 +2394,13 @@ export default function ViaggioScreen() {
           ? getRomeStationName(effConfig, enrichedTarget, itinerary.direction)
           : "";
         let updatedDepTime = itinerary.departureTime;
+        let updatedArrTime = itinerary.arrivalTime;
+        const parkBuf =
+          effConfig?.carLeg?.enabled
+            ? (effConfig.carLeg.parkingBufferMinutes ?? 7)
+            : 0;
+        const returnCarWalkBuf = effConfig?.carLeg?.enabled ? 3 : 0;
+
         const updatedLegs = itinerary.legs.map((leg, lIdx) => {
           if (leg.type === "train") {
             const sub =
@@ -2118,6 +2411,12 @@ export default function ViaggioScreen() {
                 : leg.subtitle;
             if (itinerary.direction === "outbound" && lIdx === 0) {
               updatedDepTime = depStr;
+            }
+            if (
+              itinerary.direction === "return" &&
+              !effConfig?.carLeg?.enabled
+            ) {
+              updatedArrTime = arrStr;
             }
             const effPlat = isToday
               ? enrichedTarget.platformActual || enrichedTarget.platformPlanned
@@ -2146,7 +2445,6 @@ export default function ViaggioScreen() {
             leg.type === "car" &&
             effConfig
           ) {
-            const parkBuf = effConfig.carLeg?.parkingBufferMinutes ?? 5;
             const carEndM = Math.max(0, depM - parkBuf);
             const carStartM = Math.max(0, carEndM - leg.durationMinutes);
             updatedDepTime = minutesToTime(carStartM);
@@ -2156,19 +2454,94 @@ export default function ViaggioScreen() {
               endTime: minutesToTime(carEndM),
             };
           }
+          if (
+            itinerary.direction === "outbound" &&
+            leg.id === "park-leg" &&
+            effConfig
+          ) {
+            const effPlat = isToday
+              ? enrichedTarget.platformActual || enrichedTarget.platformPlanned
+              : enrichedTarget.platformPlanned;
+            return {
+              ...leg,
+              startTime: minutesToTime(Math.max(0, depM - parkBuf)),
+              endTime: minutesToTime(depM),
+              details: {
+                ...leg.details,
+                platform: effPlat,
+                notes: `Binario di partenza: ${effPlat || "In attesa"}`,
+              },
+            };
+          }
+          if (
+            itinerary.direction === "return" &&
+            leg.id === "return-car-leg" &&
+            effConfig
+          ) {
+            const carStartM = arrM + returnCarWalkBuf;
+            const carEndM = carStartM + leg.durationMinutes;
+            updatedArrTime = minutesToTime(carEndM);
+            return {
+              ...leg,
+              startTime: minutesToTime(carStartM),
+              endTime: updatedArrTime,
+            };
+          }
+          if (
+            itinerary.direction === "return" &&
+            leg.id === "station-wait-leg"
+          ) {
+            const waitStartM = parseTimeToMinutes(leg.startTime);
+            const newWaitDur = Math.max(0, depM - waitStartM);
+            return {
+              ...leg,
+              endTime: minutesToTime(depM),
+              durationMinutes: newWaitDur,
+            };
+          }
           return leg;
         });
 
         const updatedAvailableTrains = avail.map((item, idx) =>
           idx === targetIdx ? enrichedTarget : item,
         );
+        const nextTotalDur = elapsedMinutes(
+          parseTimeToMinutes(updatedDepTime),
+          parseTimeToMinutes(updatedArrTime),
+        );
+
+        const nextSmartOut = itinerary.smartOutboundRecommendation
+          ? {
+              ...itinerary.smartOutboundRecommendation,
+              isCurrentlySelected:
+                itinerary.smartOutboundRecommendation.trainNumber.replace(
+                  /\D/g,
+                  "",
+                ) === clean,
+            }
+          : undefined;
+        const nextSmartRet = itinerary.smartReturnRecommendation
+          ? {
+              ...itinerary.smartReturnRecommendation,
+              isCurrentlySelected:
+                itinerary.smartReturnRecommendation.trainNumber.replace(
+                  /\D/g,
+                  "",
+                ) === clean,
+            }
+          : undefined;
 
         setItinerary({
           ...itinerary,
           departureTime: updatedDepTime,
+          arrivalTime: updatedArrTime,
+          totalDurationMinutes:
+            nextTotalDur > 0 ? nextTotalDur : itinerary.totalDurationMinutes,
           liveTrain: enrichedTarget,
           availableTrains: updatedAvailableTrains,
           selectedTrainIndex: targetIdx,
+          smartOutboundRecommendation: nextSmartOut,
+          smartReturnRecommendation: nextSmartRet,
           legs: updatedLegs,
         });
       }
@@ -2296,7 +2669,7 @@ export default function ViaggioScreen() {
       setItinerariesByDay({});
       setSelectedTrainOffset(0);
       setSelectedTrainNumber(null);
-      loadData(true, false, {
+      loadData(true, Boolean(itinerary), {
         selectedTrainOffset: 0,
         selectedTrainNumber: null,
       });
@@ -2888,12 +3261,12 @@ export default function ViaggioScreen() {
           // update.startTime è già l'orario di partenza dell'utente dall'origine (comprensivo di walkBefore),
           // mentre il tratto a piedi iniziale viene rappresentato sul nodo blu della linea verticale dei mezzi.
           const userLeaveM = parseTimeToMinutes(update.startTime);
-          const leaveM = Math.max(lecStartM, userLeaveM);
+          const effectiveLossStartM = Math.max(lecStartM, userLeaveM);
           const lectureRoomSubtitle = prev.targetLecture.buildingName
             ? `${prev.targetLecture.room} • ${prev.targetLecture.buildingName}`
             : prev.targetLecture.room;
-          if (leaveM < lecEndM) {
-            const lostMins = Math.max(1, lecEndM - leaveM);
+          if (userLeaveM < lecEndM) {
+            const lostMins = Math.max(1, lecEndM - effectiveLossStartM);
             const lostBadge = `Perdi ${formatDuration(lostMins)} di lezione`;
             nextLectureTimeStatus = {
               type: "early_departure",
@@ -2904,8 +3277,8 @@ export default function ViaggioScreen() {
               ...updatedLegs[0],
               title: `Termine lezione: ${prev.targetLecture.subject}`,
               subtitle: lectureRoomSubtitle,
-              startTime: minutesToTime(leaveM),
-              endTime: minutesToTime(leaveM),
+              startTime: minutesToTime(userLeaveM),
+              endTime: minutesToTime(userLeaveM),
               durationMinutes: 0,
               details: {
                 ...updatedLegs[0].details,
@@ -2916,7 +3289,7 @@ export default function ViaggioScreen() {
                 lostLectureMinutes: lostMins,
               },
             };
-            newDepTime = minutesToTime(leaveM);
+            newDepTime = minutesToTime(userLeaveM);
           } else {
             nextLectureTimeStatus = undefined;
             updatedLegs[0] = {
@@ -2995,7 +3368,8 @@ export default function ViaggioScreen() {
         };
 
         const dayIdx = activeDayIdxRef.current;
-        const cacheKey = `${directionRef.current}_${dayIdx}_${activeClassIdxRef.current ?? "auto"}`;
+        const dirKey = `${directionRef.current}_${dayIdx}`;
+        const cacheKey = `${dirKey}_${activeClassIdxRef.current ?? "auto"}`;
         if (itinerariesCacheRef.current[cacheKey]) {
           itinerariesCacheRef.current[cacheKey] = nextItin;
         }
@@ -3003,9 +3377,11 @@ export default function ViaggioScreen() {
           itinerariesCacheRef.current[dayIdx] = nextItin;
         }
         queueMicrotask(() => {
-          setItinerariesByDay((prevMap) =>
-            prevMap[dayIdx] ? { ...prevMap, [dayIdx]: nextItin } : prevMap,
-          );
+          setItinerariesByDay((prevMap) => ({
+            ...prevMap,
+            [dayIdx]: nextItin,
+            [dirKey]: nextItin,
+          }));
         });
 
         return nextItin;
@@ -3336,7 +3712,74 @@ export default function ViaggioScreen() {
     pageClasses: ClassEvent[],
   ) => {
     const isPageToday = todayDayIdx === w.dayIdx;
-    const cachedItin = itinerariesByDay[w.dayIdx];
+    const rawCachedItin =
+      itinerariesByDay[`${direction}_${w.dayIdx}`] ||
+      itinerariesByDay[w.dayIdx];
+    const cachedItin =
+      rawCachedItin?.direction === direction ? rawCachedItin : null;
+
+    const adjDateObj = getWeekdayDate(w.dayIdx);
+    const adjDateIso = `${adjDateObj.getFullYear()}-${String(adjDateObj.getMonth() + 1).padStart(2, "0")}-${String(adjDateObj.getDate()).padStart(2, "0")}`;
+    const adjDayDisruptions = getDisruptionsForWeekday(w.dayIdx, disruptions);
+    const adjTrainWindows: TimeWindowMins[] = [];
+    if (cachedItin?.liveTrain) {
+      const depPlanM = parseTimeToMinutes(
+        cachedItin.liveTrain.departureTimePlanned || "00:00",
+      );
+      const rawArrM = cachedItin.liveTrain.arrivalTimePlanned
+        ? parseTimeToMinutes(cachedItin.liveTrain.arrivalTimePlanned)
+        : depPlanM + (cachedItin.liveTrain.durationMinutes || 45);
+      if (depPlanM > 0 || rawArrM > 0) {
+        adjTrainWindows.push({
+          startMins: Math.max(0, depPlanM - 15),
+          endMins: rawArrM >= depPlanM ? Math.min(1440, rawArrM + 15) : 1440,
+        });
+      }
+    }
+    const adjTrainDisruptions =
+      adjDayDisruptions.length > 0 && adjTrainWindows.length > 0
+        ? getCommuterRelevantTrainStrikes(
+            adjDayDisruptions,
+            adjDateIso,
+            adjTrainWindows,
+          )
+        : [];
+    const adjWalkWindows: TimeWindowMins[] = [];
+    for (const leg of cachedItin?.legs || []) {
+      if (leg.type !== "walk" && leg.type !== "transit") continue;
+      if (!leg.startTime && !leg.endTime) continue;
+      const sM = parseTimeToMinutes(leg.startTime || leg.endTime || "08:30");
+      const eM = leg.endTime
+        ? parseTimeToMinutes(leg.endTime)
+        : sM + (leg.durationMinutes || 20);
+      adjWalkWindows.push({
+        startMins: Math.max(0, sM - 30),
+        endMins: Math.min(1440, Math.max(sM, eM) + 30),
+      });
+    }
+    const adjStationName = config
+      ? direction === "outbound"
+        ? config.departureStation.shortName || config.departureStation.name
+        : getRomeStationName(config, cachedItin?.liveTrain, "return")
+      : "";
+    const adjWalkDisruptions =
+      adjDayDisruptions.length > 0 && adjWalkWindows.length > 0
+        ? getCommuterRelevantWalkDisruptions(
+            adjDayDisruptions,
+            adjStationName,
+            adjDateIso,
+            adjWalkWindows,
+          )
+        : [];
+    const adjHasStrike =
+      adjTrainDisruptions.length > 0 ||
+      adjWalkDisruptions.some((ev) => ev.category === "sciopero_tpl");
+    const adjHasWalkOnly = !adjHasStrike && adjWalkDisruptions.length > 0;
+    const adjHeroBorderColor = adjHasStrike
+      ? "rgba(239, 68, 68, 0.55)"
+      : adjHasWalkOnly
+        ? "rgba(245, 158, 11, 0.50)"
+        : null;
 
     return (
       <View>
@@ -3459,8 +3902,1143 @@ export default function ViaggioScreen() {
           )}
         </View>
 
-        {/* Corpo Itinerario per giorno adiacente: se non ancora scaricato mostra il loader uniforme "Calcolo tempi...", altrimenti evita la card parziale monca durante lo swipe */}
-        {!cachedItin && renderLoadingItinerary()}
+        {/* Corpo Itinerario per giorno adiacente: se già in cache mostra subito le card reali, altrimenti mostra il loader */}
+        {!cachedItin ? (
+          renderLoadingItinerary()
+        ) : (
+          <>
+            <View
+              style={[
+                styles.heroCard,
+                {
+                  backgroundColor: theme.cardTint,
+                  borderColor: adjHeroBorderColor || theme.border,
+                },
+              ]}
+            >
+              <View style={styles.heroTopRightBadgeStack} pointerEvents="none">
+                <View style={styles.durationBadge}>
+                  <Ionicons
+                    name="time-outline"
+                    size={13}
+                    color="#94a3b8"
+                    style={{ marginRight: 4 }}
+                  />
+                  <Text style={styles.durationBadgeText}>
+                    {formatDuration(
+                      cachedItin.totalDurationMinutes > 0
+                        ? cachedItin.totalDurationMinutes
+                        : cachedItin.legs.reduce(
+                            (acc, l) =>
+                              acc + Math.max(0, l.durationMinutes || 0),
+                            0,
+                          ),
+                    )}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.heroHeadlineRow}>
+                <Text style={styles.heroHeadline}>
+                  {direction === "return"
+                    ? "Rientro stimato alle"
+                    : "Partenza stimata alle"}
+                </Text>
+              </View>
+              <Text style={styles.heroBigTime}>
+                {direction === "outbound"
+                  ? cachedItin.departureTime
+                  : cachedItin.arrivalTime}
+              </Text>
+              <View style={styles.heroTargetLectureBox}>
+                <View
+                  style={[
+                    styles.heroLectureIconBox,
+                    { backgroundColor: "rgba(255, 255, 255, 0.08)" },
+                  ]}
+                >
+                  <Ionicons
+                    name={
+                      w.isWeekend
+                        ? "train"
+                        : direction === "outbound"
+                          ? "school"
+                          : "home"
+                    }
+                    size={16}
+                    color={theme.accent}
+                  />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <View style={styles.heroLectureTitleRow}>
+                    <Text
+                      style={[styles.heroLectureSubject, { flex: 1 }]}
+                      numberOfLines={1}
+                    >
+                      {cachedItin.targetLecture?.subject ||
+                        (direction === "outbound"
+                          ? `Tragitto verso ${config?.arrivalStation.shortName || config?.arrivalStation.name}`
+                          : `Rientro ad ${config?.originAddress}`)}
+                    </Text>
+                  </View>
+                  {cachedItin.targetLecture?.room ? (
+                    <View style={styles.heroLectureMetaRow}>
+                      <View style={styles.heroLectureMetaItem}>
+                        <Ionicons
+                          name="location-outline"
+                          size={12}
+                          color="#94a3b8"
+                          style={{ marginTop: 2 }}
+                        />
+                        <Text style={styles.heroLectureDetails}>
+                          {cachedItin.targetLecture.buildingName
+                            ? `${cachedItin.targetLecture.room} (${cachedItin.targetLecture.buildingName})`
+                            : cachedItin.targetLecture.room}
+                        </Text>
+                      </View>
+                      <View style={styles.heroLectureMetaItem}>
+                        <Ionicons
+                          name="time-outline"
+                          size={12}
+                          color="#94a3b8"
+                          style={{ marginTop: 2 }}
+                        />
+                        <Text style={styles.heroLectureDetails}>
+                          {direction === "outbound"
+                            ? cachedItin.targetLecture.startTime
+                              ? `Inizio ore ${cachedItin.targetLecture.startTime}`
+                              : "Orario non disponibile"
+                            : cachedItin.targetLecture.endTime
+                              ? `Fine ore ${cachedItin.targetLecture.endTime}`
+                              : "Orario non disponibile"}
+                        </Text>
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.heroLectureMetaRow}>
+                      <View style={styles.heroLectureMetaItem}>
+                        <Ionicons
+                          name="train-outline"
+                          size={12}
+                          color="#94a3b8"
+                          style={{ marginTop: 2 }}
+                        />
+                        <Text style={styles.heroLectureDetails}>
+                          Nessuna lezione collegata
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                </View>
+              </View>
+              {(() => {
+                const totalAlerts =
+                  adjTrainDisruptions.length + adjWalkDisruptions.length;
+                if (totalAlerts === 0) return null;
+                const walkStrikes = adjWalkDisruptions.filter(
+                  (e) => e.category === "sciopero_tpl",
+                );
+                const walkOthers = adjWalkDisruptions.filter(
+                  (e) => e.category !== "sciopero_tpl",
+                );
+                const hasTrainStrike = adjTrainDisruptions.length > 0;
+                const hasTplStrike = walkStrikes.length > 0;
+                const hasWalkAlert = walkOthers.length > 0;
+                const isRedAlert = hasTrainStrike || hasTplStrike;
+                let summaryLabel = "";
+                if (hasTrainStrike && hasTplStrike && hasWalkAlert) {
+                  summaryLabel = "Sciopero treni, mezzi e avvisi viabilità";
+                } else if (hasTrainStrike && hasTplStrike) {
+                  summaryLabel = "Sciopero treni e mezzi sul tuo tragitto";
+                } else if (hasTrainStrike && hasWalkAlert) {
+                  summaryLabel = "Sciopero treni e avvisi viabilità";
+                } else if (hasTplStrike && hasWalkAlert) {
+                  summaryLabel = "Sciopero mezzi e avvisi viabilità";
+                } else if (hasTrainStrike) {
+                  const s =
+                    formatTrainStrikeBannerSummary(
+                      adjTrainDisruptions[0],
+                      adjDateIso,
+                    ) || "Sciopero treni sul tuo tragitto";
+                  summaryLabel = `Sciopero treni · ${s}`;
+                } else if (hasTplStrike) {
+                  const tplInfo = formatWalkDisruptionSummary(walkStrikes[0]);
+                  summaryLabel = `Sciopero mezzi · ${tplInfo.description}`;
+                } else {
+                  const walkInfo = formatWalkDisruptionSummary(walkOthers[0]);
+                  summaryLabel = `${walkInfo.badgeLabel.charAt(0) + walkInfo.badgeLabel.slice(1).toLowerCase()} · ${walkInfo.description}`;
+                }
+                const isRedFamilyTheme =
+                  theme.id === "sapienza" || theme.id === "rose";
+                const useHighContrastGold = isRedAlert && isRedFamilyTheme;
+                const stripBgColor = useHighContrastGold
+                  ? "rgba(245, 158, 11, 0.20)"
+                  : isRedAlert
+                    ? "rgba(239, 68, 68, 0.16)"
+                    : "rgba(245, 158, 11, 0.13)";
+                const stripBorderColor = useHighContrastGold
+                  ? "rgba(251, 191, 36, 0.65)"
+                  : isRedAlert
+                    ? "rgba(239, 68, 68, 0.45)"
+                    : "rgba(245, 158, 11, 0.4)";
+                const strikeIconBg = useHighContrastGold
+                  ? "rgba(251, 191, 36, 0.26)"
+                  : "rgba(239, 68, 68, 0.24)";
+                const strikeIconColor = useHighContrastGold
+                  ? "#fbbf24"
+                  : "#ef4444";
+                const stripTextColor = useHighContrastGold
+                  ? "#fef08a"
+                  : isRedAlert
+                    ? "#fecaca"
+                    : "#fde68a";
+                const countPillBg = useHighContrastGold
+                  ? "rgba(251, 191, 36, 0.26)"
+                  : isRedAlert
+                    ? "rgba(239, 68, 68, 0.24)"
+                    : "rgba(245, 158, 11, 0.24)";
+                const countPillText = useHighContrastGold
+                  ? "#fde047"
+                  : isRedAlert
+                    ? "#fca5a5"
+                    : "#fcd34d";
+                return (
+                  <View
+                    style={[
+                      styles.heroDisruptionCompactStrip,
+                      {
+                        marginTop: 10,
+                        backgroundColor: stripBgColor,
+                        borderColor: stripBorderColor,
+                      },
+                    ]}
+                  >
+                    <View style={styles.heroDisruptionCompactIconsWrap}>
+                      {hasTrainStrike && (
+                        <View
+                          style={[
+                            styles.heroDisruptionCompactIconDot,
+                            { backgroundColor: strikeIconBg },
+                          ]}
+                        >
+                          <Ionicons
+                            name="train"
+                            size={11}
+                            color={strikeIconColor}
+                          />
+                        </View>
+                      )}
+                      {hasTplStrike && (
+                        <View
+                          style={[
+                            styles.heroDisruptionCompactIconDot,
+                            { backgroundColor: strikeIconBg },
+                          ]}
+                        >
+                          <Ionicons
+                            name="bus"
+                            size={11}
+                            color={strikeIconColor}
+                          />
+                        </View>
+                      )}
+                      {hasWalkAlert && (
+                        <View
+                          style={[
+                            styles.heroDisruptionCompactIconDot,
+                            { backgroundColor: "rgba(245, 158, 11, 0.24)" },
+                          ]}
+                        >
+                          <Ionicons
+                            name="megaphone"
+                            size={11}
+                            color="#f59e0b"
+                          />
+                        </View>
+                      )}
+                    </View>
+                    <Text
+                      style={[
+                        styles.heroDisruptionCompactText,
+                        { color: stripTextColor },
+                      ]}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                    >
+                      {summaryLabel}
+                    </Text>
+                    {totalAlerts > 1 && (
+                      <View
+                        style={[
+                          styles.heroDisruptionCompactCountPill,
+                          { backgroundColor: countPillBg },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.heroDisruptionCompactCountText,
+                            { color: countPillText },
+                          ]}
+                        >
+                          {totalAlerts}
+                        </Text>
+                      </View>
+                    )}
+                    <Ionicons
+                      name="chevron-forward"
+                      size={12.5}
+                      color={countPillText}
+                      style={{ marginLeft: 4 }}
+                    />
+                  </View>
+                );
+              })()}
+            </View>
+            {cachedItin.liveTrain && (
+              <View
+                style={[
+                  styles.trainHighlightCard,
+                  {
+                    backgroundColor: "#1c1c1e",
+                    borderColor: theme.border,
+                    borderWidth: 1,
+                  },
+                ]}
+              >
+                <View style={styles.trainHighlightHeader}>
+                  <View style={styles.trainHighlightTopRow}>
+                    <View style={styles.trainHighlightTopLeft}>
+                      <View
+                        style={[
+                          styles.trainNumberBadge,
+                          { backgroundColor: theme.primary },
+                        ]}
+                      >
+                        <Ionicons
+                          name="train"
+                          size={14}
+                          color="#fff"
+                          style={{ marginRight: 5 }}
+                        />
+                        <Text style={styles.trainNumberText}>
+                          {cachedItin.liveTrain.trainNumber}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.trainStatusPill,
+                          {
+                            backgroundColor: "rgba(148, 163, 184, 0.12)",
+                            borderColor: "rgba(148, 163, 184, 0.25)",
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name="calendar-outline"
+                          size={12}
+                          color="#94a3b8"
+                          style={{ marginRight: 4 }}
+                        />
+                        <Text
+                          style={[
+                            styles.trainStatusPillText,
+                            { color: "#94a3b8" },
+                          ]}
+                        >
+                          {isPageToday
+                            ? cachedItin.liveTrain.statusDescription ||
+                              "Programmato"
+                            : "Programmato"}
+                        </Text>
+                      </View>
+                    </View>
+                    {cachedItin.liveTrain.durationMinutes ? (
+                      <View style={styles.durationBadge}>
+                        <Ionicons
+                          name="time-outline"
+                          size={13}
+                          color="#94a3b8"
+                          style={{ marginRight: 4 }}
+                        />
+                        <Text style={styles.durationBadgeText}>
+                          {formatDuration(cachedItin.liveTrain.durationMinutes)}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+                {adjTrainDisruptions.length > 0 && (
+                  <View style={styles.trainStrikeBanner}>
+                    <View style={styles.trainStrikeBadge}>
+                      <Ionicons
+                        name="warning"
+                        size={11}
+                        color="#ef4444"
+                        style={{ marginRight: 4 }}
+                      />
+                      <Text style={styles.trainStrikeBadgeText}>
+                        SCIOPERO TRENI
+                      </Text>
+                    </View>
+                    <Text
+                      style={styles.trainStrikeBannerText}
+                      numberOfLines={1}
+                      ellipsizeMode="tail"
+                    >
+                      {formatTrainStrikeBannerSummary(
+                        adjTrainDisruptions[0],
+                        adjDateIso,
+                      )}
+                    </Text>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={13}
+                      color="#fca5a5"
+                      style={{ marginLeft: 6 }}
+                    />
+                  </View>
+                )}
+                <View style={styles.trainInfoRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.trainStationLabel}>Partenza</Text>
+                    <Text style={styles.trainStationName}>
+                      {direction === "outbound"
+                        ? config?.departureStation.shortName ||
+                          config?.departureStation.name
+                        : config
+                          ? getRomeStationName(
+                              config,
+                              cachedItin.liveTrain,
+                              direction,
+                            )
+                          : ""}
+                    </Text>
+                    <Text style={styles.trainTimeText}>
+                      {cachedItin.liveTrain.departureTimePlanned ||
+                        cachedItin.liveTrain.departureTimeActual}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.platformHighlightBox,
+                      {
+                        borderColor: theme.border,
+                        backgroundColor: theme.subtle,
+                      },
+                    ]}
+                  >
+                    <Text style={styles.platformHighlightLabel}>BINARIO</Text>
+                    <Text style={styles.platformHighlightValue}>
+                      {isPageToday
+                        ? cleanPlatform(cachedItin.liveTrain.platformActual) ||
+                          cleanPlatform(cachedItin.liveTrain.platformPlanned) ||
+                          "-"
+                        : cleanPlatform(cachedItin.liveTrain.platformPlanned) ||
+                          "-"}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, alignItems: "flex-end" }}>
+                    <Text style={styles.trainStationLabel}>Arrivo</Text>
+                    <Text
+                      style={[styles.trainStationName, { textAlign: "right" }]}
+                    >
+                      {direction === "outbound"
+                        ? config
+                          ? getRomeStationName(
+                              config,
+                              cachedItin.liveTrain,
+                              direction,
+                            )
+                          : ""
+                        : config?.departureStation.shortName ||
+                          config?.departureStation.name}
+                    </Text>
+                    <Text style={styles.trainTimeText}>
+                      {cachedItin.liveTrain.arrivalTimePlanned ||
+                        cachedItin.liveTrain.arrivalTimeActual}
+                    </Text>
+                  </View>
+                </View>
+                <TrainRouteProgress
+                  liveTrain={cachedItin.liveTrain}
+                  commuterDepartureStation={
+                    direction === "outbound"
+                      ? config?.departureStation.shortName ||
+                        config?.departureStation.name ||
+                        ""
+                      : config
+                        ? getRomeStationName(
+                            config,
+                            cachedItin.liveTrain,
+                            "return",
+                          )
+                        : ""
+                  }
+                  commuterArrivalStation={
+                    direction === "outbound"
+                      ? config
+                        ? getRomeStationName(
+                            config,
+                            cachedItin.liveTrain,
+                            "outbound",
+                          )
+                        : ""
+                      : config?.departureStation.shortName ||
+                        config?.departureStation.name ||
+                        ""
+                  }
+                  commuterDepartureStationCode={
+                    direction === "outbound"
+                      ? config?.departureStation.code
+                      : config?.arrivalStation.code
+                  }
+                  commuterArrivalStationCode={
+                    direction === "outbound"
+                      ? config?.arrivalStation.code
+                      : config?.departureStation.code
+                  }
+                  isToday={isPageToday}
+                  theme={theme}
+                />
+                {direction === "return" &&
+                  cachedItin.smartReturnRecommendation && (
+                    <View
+                      style={[
+                        styles.smartReturnBanner,
+                        cachedItin.smartReturnRecommendation.isCurrentlySelected
+                          ? styles.smartReturnBannerActive
+                          : styles.smartReturnBannerSuggested,
+                      ]}
+                    >
+                      <View style={{ flex: 1, paddingRight: 10 }}>
+                        <View style={styles.smartReturnTitleRow}>
+                          <Ionicons
+                            name={
+                              cachedItin.smartReturnRecommendation
+                                .isCurrentlySelected
+                                ? "checkmark-circle"
+                                : "sparkles"
+                            }
+                            size={13}
+                            color={
+                              cachedItin.smartReturnRecommendation
+                                .isCurrentlySelected
+                                ? "#10b981"
+                                : "#f59e0b"
+                            }
+                            style={{ marginRight: 5 }}
+                          />
+                          <Text
+                            style={[
+                              styles.smartReturnTitle,
+                              {
+                                color: cachedItin.smartReturnRecommendation
+                                  .isCurrentlySelected
+                                  ? "#34d399"
+                                  : "#fbbf24",
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {cachedItin.smartReturnRecommendation
+                              .isCurrentlySelected
+                              ? `Rientro smart attivo • ${cachedItin.smartReturnRecommendation.trainNumber}`
+                              : `Consiglio rientro • ${cachedItin.smartReturnRecommendation.trainNumber} (${cachedItin.smartReturnRecommendation.departureTime})`}
+                          </Text>
+                        </View>
+                        <Text style={styles.smartReturnSub} numberOfLines={3}>
+                          {(() => {
+                            const sr = cachedItin.smartReturnRecommendation!;
+                            const savedSpan =
+                              sr.savedArrivalMinutes >= 60
+                                ? formatDuration(sr.savedArrivalMinutes)
+                                : `${sr.savedArrivalMinutes} min`;
+                            const earlyPart =
+                              sr.lostLectureMinutes > 0
+                                ? `esci ${sr.lostLectureMinutes} min prima`
+                                : "a fine lezione";
+                            const boldTimeStyle = {
+                              fontWeight: "700" as const,
+                              color: "#ffffff",
+                            };
+                            return sr.isCurrentlySelected ? (
+                              <>
+                                {`Arrivi ${savedSpan} prima (`}
+                                <Text style={boldTimeStyle}>
+                                  {sr.smartHomeArrivalTime}
+                                </Text>
+                                {` vs ${sr.standardHomeArrivalTime}) • ${earlyPart}`}
+                              </>
+                            ) : (
+                              <>
+                                {`Arrivi ${savedSpan} prima alle ${sr.smartHomeArrivalTime} (${sr.smartHomeArrivalTime} vs `}
+                                <Text style={boldTimeStyle}>
+                                  {sr.standardHomeArrivalTime}
+                                </Text>
+                                {`) • ${earlyPart}`}
+                              </>
+                            );
+                          })()}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.smartReturnActionBtn,
+                          cachedItin.smartReturnRecommendation
+                            .isCurrentlySelected
+                            ? styles.smartReturnActionBtnMuted
+                            : styles.smartReturnActionBtnPrimary,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.smartReturnActionText,
+                            {
+                              color: cachedItin.smartReturnRecommendation
+                                .isCurrentlySelected
+                                ? "#cbd5e1"
+                                : "#1c1917",
+                            },
+                          ]}
+                        >
+                          {cachedItin.smartReturnRecommendation
+                            .isCurrentlySelected
+                            ? "Standard"
+                            : "Scegli"}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                {direction === "outbound" &&
+                  cachedItin.smartOutboundRecommendation && (
+                    <View
+                      style={[
+                        styles.smartReturnBanner,
+                        cachedItin.smartOutboundRecommendation
+                          .isCurrentlySelected
+                          ? styles.smartReturnBannerActive
+                          : styles.smartReturnBannerSuggested,
+                      ]}
+                    >
+                      <View style={{ flex: 1, paddingRight: 10 }}>
+                        <View style={styles.smartReturnTitleRow}>
+                          <Ionicons
+                            name={
+                              cachedItin.smartOutboundRecommendation
+                                .isCurrentlySelected
+                                ? "checkmark-circle"
+                                : "sparkles"
+                            }
+                            size={13}
+                            color={
+                              cachedItin.smartOutboundRecommendation
+                                .isCurrentlySelected
+                                ? "#10b981"
+                                : "#f59e0b"
+                            }
+                            style={{ marginRight: 5 }}
+                          />
+                          <Text
+                            style={[
+                              styles.smartReturnTitle,
+                              {
+                                color: cachedItin.smartOutboundRecommendation
+                                  .isCurrentlySelected
+                                  ? "#34d399"
+                                  : "#fbbf24",
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {cachedItin.smartOutboundRecommendation
+                              .isCurrentlySelected
+                              ? `Andata smart attiva • ${cachedItin.smartOutboundRecommendation.trainNumber}`
+                              : `Consiglio andata • ${cachedItin.smartOutboundRecommendation.trainNumber} (${cachedItin.smartOutboundRecommendation.departureTime})`}
+                          </Text>
+                        </View>
+                        <Text style={styles.smartReturnSub} numberOfLines={3}>
+                          {(() => {
+                            const so = cachedItin.smartOutboundRecommendation!;
+                            const savedSpan =
+                              so.savedDepartureMinutes >= 60
+                                ? formatDuration(so.savedDepartureMinutes)
+                                : `${so.savedDepartureMinutes} min`;
+                            const latePart =
+                              so.lostLectureMinutes > 0
+                                ? `${so.lostLectureMinutes} min di ritardo`
+                                : "in orario";
+                            const boldTimeStyle = {
+                              fontWeight: "700" as const,
+                              color: "#ffffff",
+                            };
+                            return so.isCurrentlySelected ? (
+                              <>
+                                {`Parti ${savedSpan} dopo (`}
+                                <Text style={boldTimeStyle}>
+                                  {so.smartHomeDepartureTime}
+                                </Text>
+                                {` vs ${so.standardHomeDepartureTime}) • ${latePart}`}
+                              </>
+                            ) : (
+                              <>
+                                {`Parti ${savedSpan} dopo alle ${so.smartHomeDepartureTime} (${so.smartHomeDepartureTime} vs `}
+                                <Text style={boldTimeStyle}>
+                                  {so.standardHomeDepartureTime}
+                                </Text>
+                                {`) • ${latePart}`}
+                              </>
+                            );
+                          })()}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.smartReturnActionBtn,
+                          cachedItin.smartOutboundRecommendation
+                            .isCurrentlySelected
+                            ? styles.smartReturnActionBtnMuted
+                            : styles.smartReturnActionBtnPrimary,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.smartReturnActionText,
+                            {
+                              color: cachedItin.smartOutboundRecommendation
+                                .isCurrentlySelected
+                                ? "#cbd5e1"
+                                : "#1c1917",
+                            },
+                          ]}
+                        >
+                          {cachedItin.smartOutboundRecommendation
+                            .isCurrentlySelected
+                            ? "Standard"
+                            : "Scegli"}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                <View style={styles.trainAlternativesDivider} />
+                <View style={styles.trainNavButtonsRow}>
+                  <View
+                    style={[
+                      styles.trainNavBtn,
+                      cachedItin.liveTrain.hasEarlierTrain === false &&
+                        styles.trainNavBtnDisabled,
+                    ]}
+                  >
+                    <Ionicons
+                      name="chevron-back"
+                      size={14}
+                      color={theme.accent}
+                      style={{ marginRight: 3 }}
+                    />
+                    <Text style={styles.trainNavBtnText} numberOfLines={1}>
+                      Treno prima
+                    </Text>
+                  </View>
+                  <View style={styles.trainPreferredBtn}>
+                    <Ionicons
+                      name="star-outline"
+                      size={13}
+                      color="#94a3b8"
+                      style={{ marginRight: 5 }}
+                    />
+                    <Text style={styles.trainNavCenterLabel} numberOfLines={1}>
+                      Preferenza
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.trainNavBtn,
+                      cachedItin.liveTrain.hasLaterTrain === false &&
+                        styles.trainNavBtnDisabled,
+                    ]}
+                  >
+                    <Text style={styles.trainNavBtnText} numberOfLines={1}>
+                      Treno dopo
+                    </Text>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={14}
+                      color={theme.accent}
+                      style={{ marginLeft: 3 }}
+                    />
+                  </View>
+                </View>
+                {cachedItin.availableTrains &&
+                  cachedItin.availableTrains.length > 1 && (
+                    <View style={styles.trainChipsTrack}>
+                      <View
+                        style={[
+                          styles.trainChipsScroll,
+                          { flexDirection: "row", overflow: "hidden" },
+                        ]}
+                      >
+                        {(() => {
+                          const allTrains = cachedItin.availableTrains || [];
+                          const selIdx = Math.max(
+                            0,
+                            cachedItin.selectedTrainIndex ?? 0,
+                          );
+                          const sliceStart = Math.max(0, selIdx - 1);
+                          return allTrains.slice(sliceStart, sliceStart + 4);
+                        })().map((at) => {
+                          const isCurrent =
+                            at.trainNumber.replace(/\D/g, "") ===
+                            cachedItin.liveTrain?.trainNumber.replace(
+                              /\D/g,
+                              "",
+                            );
+                          const adjSmartRec =
+                            direction === "return"
+                              ? cachedItin.smartReturnRecommendation
+                              : cachedItin.smartOutboundRecommendation;
+                          const adjSmartSavedBadge =
+                            direction === "return" &&
+                            cachedItin.smartReturnRecommendation
+                              ? `-${formatDuration(cachedItin.smartReturnRecommendation.savedArrivalMinutes)}`
+                              : direction === "outbound" &&
+                                  cachedItin.smartOutboundRecommendation
+                                ? `+${formatDuration(cachedItin.smartOutboundRecommendation.savedDepartureMinutes)}`
+                                : "";
+                          const isAdjSmartRecommended = Boolean(
+                            adjSmartRec &&
+                              at.trainNumber.replace(/\D/g, "") ===
+                                adjSmartRec.trainNumber.replace(/\D/g, ""),
+                          );
+                          return (
+                            <View
+                              key={`adj-${w.dayIdx}-${at.trainNumber}`}
+                              style={[
+                                styles.trainChip,
+                                isCurrent && [
+                                  styles.trainChipCurrent,
+                                  {
+                                    backgroundColor: theme.bg,
+                                    borderColor: theme.primary,
+                                    borderWidth: 1.5,
+                                  },
+                                ],
+                                isAdjSmartRecommended &&
+                                  !isCurrent && {
+                                    borderColor: "rgba(245, 158, 11, 0.55)",
+                                    backgroundColor: "rgba(245, 158, 11, 0.12)",
+                                  },
+                              ]}
+                            >
+                              <Ionicons
+                                name={
+                                  isAdjSmartRecommended
+                                    ? "sparkles"
+                                    : at.isFast
+                                      ? "flash"
+                                      : "train-outline"
+                                }
+                                size={12}
+                                color={
+                                  isAdjSmartRecommended
+                                    ? "#fbbf24"
+                                    : isCurrent
+                                      ? "#ffffff"
+                                      : "#94a3b8"
+                                }
+                                style={{ marginRight: 5 }}
+                              />
+                              <Text
+                                style={[
+                                  styles.trainChipText,
+                                  isCurrent && styles.trainChipTextCurrent,
+                                  isAdjSmartRecommended &&
+                                    !isCurrent && {
+                                      color: "#fde68a",
+                                    },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {at.trainNumber} • {at.departureTimePlanned}
+                              </Text>
+                              {isAdjSmartRecommended && adjSmartRec && (
+                                <View
+                                  style={[
+                                    styles.smartChipPill,
+                                    isCurrent && styles.smartChipPillCurrent,
+                                  ]}
+                                >
+                                  <Text style={styles.smartChipPillText}>
+                                    {adjSmartSavedBadge}
+                                  </Text>
+                                </View>
+                              )}
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+              </View>
+            )}
+
+            {/* Timeline completa delle tappe del viaggio anche sulle pagine adiacenti durante lo swipe */}
+            {cachedItin.legs && cachedItin.legs.length > 0 && (
+              <>
+                <Text style={styles.timelineSectionTitle}>
+                  TAPPE DEL VIAGGIO
+                </Text>
+                <View style={styles.timelineContainer}>
+                  {cachedItin.legs.map((leg, index) => {
+                    const isLast = index === cachedItin.legs.length - 1;
+                    let iconName: keyof typeof Ionicons.glyphMap = "navigate";
+                    let iconColor = "#60a5fa";
+                    let circleBg = "rgba(96, 165, 250, 0.15)";
+
+                    if (leg.type === "car") {
+                      iconName = "car";
+                      iconColor = "#fb923c";
+                      circleBg = "rgba(251, 146, 60, 0.15)";
+                    } else if (leg.type === "train") {
+                      iconName = "train";
+                      iconColor = "#fb7185";
+                      circleBg = "rgba(251, 113, 133, 0.15)";
+                    } else if (leg.type === "transit") {
+                      iconName = "bus";
+                      iconColor = "#a855f7";
+                      circleBg = "rgba(168, 85, 247, 0.15)";
+                    } else if (leg.type === "walk") {
+                      iconName = "walk";
+                      iconColor = "#38bdf8";
+                      circleBg = "rgba(56, 189, 248, 0.15)";
+                    } else if (leg.id === "leave-lecture-leg") {
+                      iconName = "school";
+                      iconColor = "#60a5fa";
+                      circleBg = "rgba(96, 165, 250, 0.15)";
+                    } else if (leg.type === "destination") {
+                      iconName = direction === "outbound" ? "flag" : "home";
+                      iconColor = "#34d399";
+                      circleBg = "rgba(52, 211, 153, 0.15)";
+                    } else if (leg.type === "wait") {
+                      iconName = "pause";
+                      iconColor = "#94a3b8";
+                      circleBg = "rgba(148, 163, 184, 0.15)";
+                    }
+
+                    const isTransitStep =
+                      leg.type === "transit" &&
+                      config?.transitLeg?.preferredMode !== "walk";
+
+                    return (
+                      <View
+                        key={`adj-leg-${w.dayIdx}-${leg.id}`}
+                        style={styles.timelineStepRow}
+                      >
+                        <View style={styles.timeColumn}>
+                          <Text
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            style={styles.timeStartText}
+                          >
+                            {leg.startTime}
+                          </Text>
+                          {leg.endTime && leg.endTime !== leg.startTime && (
+                            <Text
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              style={styles.timeEndText}
+                            >
+                              {leg.endTime}
+                            </Text>
+                          )}
+                        </View>
+                        <View style={styles.lineIconColumn}>
+                          <View
+                            style={[
+                              styles.stepIconCircle,
+                              { backgroundColor: circleBg },
+                            ]}
+                          >
+                            <Ionicons
+                              name={iconName}
+                              size={15}
+                              color={iconColor}
+                            />
+                          </View>
+                          {!isLast && <View style={styles.connectingLine} />}
+                        </View>
+                        <View
+                          style={[
+                            styles.stepContentCard,
+                            !isLast && { marginBottom: 6 },
+                            {
+                              borderColor: "rgba(255, 255, 255, 0.08)",
+                              backgroundColor: "#1c1c1e",
+                            },
+                          ]}
+                        >
+                          <View style={styles.stepTitleRow}>
+                            <Text style={styles.stepTitleText}>
+                              {leg.type === "walk" ? "A piedi" : leg.title}
+                            </Text>
+                            {leg.durationMinutes > 0 && (
+                              <View style={styles.durationBadgeContainer}>
+                                <Text style={styles.stepDurationText}>
+                                  {isTransitStep
+                                    ? `~${formatDuration(leg.durationMinutes)}`
+                                    : formatDuration(leg.durationMinutes)}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={styles.stepSubtitleText}>
+                            {leg.subtitle}
+                          </Text>
+                          {(leg.type === "transit" || leg.type === "walk") &&
+                            adjWalkDisruptions.length > 0 &&
+                            (() => {
+                              const activeDisruption = adjWalkDisruptions[0];
+                              const info =
+                                formatWalkDisruptionSummary(activeDisruption);
+                              const extraCount = Math.max(
+                                0,
+                                adjWalkDisruptions.length - 1,
+                              );
+                              return (
+                                <View
+                                  style={[
+                                    styles.heroDisruptionCard,
+                                    {
+                                      marginTop: 8,
+                                      marginBottom: 4,
+                                      backgroundColor: info.bgColor,
+                                      borderColor: info.borderColor,
+                                    },
+                                  ]}
+                                >
+                                  <View style={styles.heroDisruptionHeaderRow}>
+                                    <View
+                                      style={[
+                                        styles.heroDisruptionBadge,
+                                        {
+                                          backgroundColor: info.badgeBgColor,
+                                        },
+                                      ]}
+                                    >
+                                      <Ionicons
+                                        name={info.iconName}
+                                        size={11}
+                                        color={info.accentColor}
+                                        style={{ marginRight: 4 }}
+                                      />
+                                      <Text
+                                        style={[
+                                          styles.heroDisruptionBadgeText,
+                                          { color: info.accentColor },
+                                        ]}
+                                      >
+                                        {info.badgeLabel}
+                                      </Text>
+                                    </View>
+                                    {extraCount > 0 && (
+                                      <View
+                                        style={[
+                                          styles.heroDisruptionExtraPill,
+                                          {
+                                            backgroundColor: info.badgeBgColor,
+                                          },
+                                        ]}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.heroDisruptionExtraText,
+                                            { color: info.descColor },
+                                          ]}
+                                        >
+                                          +{extraCount}
+                                        </Text>
+                                      </View>
+                                    )}
+                                    <View
+                                      style={styles.heroDisruptionActionRow}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.heroDisruptionActionText,
+                                          { color: info.descColor },
+                                        ]}
+                                      >
+                                        Dettagli
+                                      </Text>
+                                      <Ionicons
+                                        name="chevron-forward"
+                                        size={12}
+                                        color={info.descColor}
+                                      />
+                                    </View>
+                                  </View>
+                                  <Text
+                                    style={[
+                                      styles.heroDisruptionDesc,
+                                      { color: info.descColor },
+                                    ]}
+                                    numberOfLines={2}
+                                  >
+                                    {info.description}
+                                  </Text>
+                                </View>
+                              );
+                            })()}
+                          {isTransitStep && (
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                                marginTop: 7,
+                              }}
+                            >
+                              <View
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 3.5,
+                                  borderRadius: 6,
+                                  backgroundColor: "#191f2e",
+                                  borderWidth: 1,
+                                  borderColor: "rgba(96, 165, 250, 0.45)",
+                                }}
+                              >
+                                <Ionicons
+                                  name="bus-outline"
+                                  size={11}
+                                  color="#60a5fa"
+                                  style={{ marginRight: 4 }}
+                                />
+                                <Text
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: "700",
+                                    color: "#93c5fd",
+                                  }}
+                                >
+                                  Consigliato{" "}
+                                  {leg.details?.busDepartureTime ||
+                                    leg.startTime}{" "}
+                                  →{" "}
+                                  {leg.details?.busAlightingTime ||
+                                    leg.endTime}
+                                </Text>
+                              </View>
+                            </View>
+                          )}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              </>
+            )}
+          </>
+        )}
       </View>
     );
   };
@@ -3988,6 +5566,16 @@ export default function ViaggioScreen() {
                               horizontal
                               nestedScrollEnabled={true}
                               showsHorizontalScrollIndicator={false}
+                              contentOffset={{
+                                x:
+                                  activeSelectedClassIndex >= 0
+                                    ? getLectureScrollOffset(
+                                        activeSelectedClassIndex,
+                                        screenWidth,
+                                      )
+                                    : 0,
+                                y: 0,
+                              }}
                               contentContainerStyle={
                                 styles.classesScrollContainer
                               }
@@ -5818,6 +7406,19 @@ export default function ViaggioScreen() {
                                         ref={trainChipsScrollRef}
                                         horizontal
                                         showsHorizontalScrollIndicator={false}
+                                        contentOffset={{
+                                          x: Math.max(
+                                            0,
+                                            (itinerary.selectedTrainIndex ??
+                                              0) *
+                                              124 -
+                                              Math.max(
+                                                0,
+                                                (screenWidth - 64) / 2 - 62,
+                                              ),
+                                          ),
+                                          y: 0,
+                                        }}
                                         contentContainerStyle={
                                           styles.trainChipsScroll
                                         }
@@ -5827,7 +7428,8 @@ export default function ViaggioScreen() {
                                           if (activeSliderTrainNumber) {
                                             scheduleCenterSelectedTrain(
                                               activeSliderTrainNumber,
-                                              60,
+                                              0,
+                                              false,
                                             );
                                           }
                                         }}
@@ -5836,7 +7438,8 @@ export default function ViaggioScreen() {
                                           if (activeSliderTrainNumber) {
                                             scheduleCenterSelectedTrain(
                                               activeSliderTrainNumber,
-                                              60,
+                                              0,
+                                              false,
                                             );
                                           }
                                         }}
@@ -5999,7 +7602,8 @@ export default function ViaggioScreen() {
                                                 if (isCurrent) {
                                                   scheduleCenterSelectedTrain(
                                                     at.trainNumber,
-                                                    60,
+                                                    0,
+                                                    false,
                                                   );
                                                 }
                                               }}
@@ -6949,6 +8553,18 @@ export default function ViaggioScreen() {
                                             (() => {
                                               const liveTr =
                                                 itinerary.liveTrain;
+                                              const trainPlanDepM =
+                                                parseTimeToMinutes(
+                                                  liveTr?.departureTimePlanned ||
+                                                    "",
+                                                );
+                                              const trainEffDepM = Math.max(
+                                                trainPlanDepM,
+                                                parseTimeToMinutes(
+                                                  liveTr?.departureTimeActual ||
+                                                    "",
+                                                ),
+                                              );
                                               const isPastReturnTrain = Boolean(
                                                 direction === "return" &&
                                                   isSelectedDayToday &&
@@ -6966,7 +8582,14 @@ export default function ViaggioScreen() {
                                                       ""
                                                     )
                                                       .toLowerCase()
-                                                      .includes("arrivato")),
+                                                      .includes("arrivato") ||
+                                                    (liveTr.isLive
+                                                      ? trainEffDepM > 0 &&
+                                                        currentNowMins >
+                                                          trainEffDepM + 5
+                                                      : trainPlanDepM > 0 &&
+                                                        currentNowMins >
+                                                          trainPlanDepM)),
                                               );
                                               const isOutboundPostLesson =
                                                 direction === "outbound" &&
@@ -6997,31 +8620,48 @@ export default function ViaggioScreen() {
                                                 );
 
                                               // In ritorno a lezioni terminate (con treno ancora da prendere) il tabellone è live da subito;
-                                              // in altri contesti con lezione attiva usa il contesto calcolato dall'itinerario
+                                              // se il treno o l'orario richiesto per i mezzi è già passato, usa rigorosamente l'orario passato e non il live.
                                               const transitLegStartM =
                                                 parseTimeToMinutes(
                                                   leg.startTime || "",
                                                 );
-                                              const isNearTransitNow =
-                                                Boolean(isSelectedDayToday) &&
-                                                transitLegStartM >= 0 &&
-                                                Math.abs(
-                                                  normalizeRelativeMinutes(
-                                                    transitLegStartM,
-                                                    currentNowMins,
-                                                  ) - currentNowMins,
-                                                ) <= 90;
-                                              const isTransitLiveContext =
+                                              const transitStartRel =
+                                                transitLegStartM >= 0
+                                                  ? normalizeRelativeMinutes(
+                                                      transitLegStartM,
+                                                      currentNowMins,
+                                                    )
+                                                  : -1;
+                                              const isPastReturnTransit =
                                                 direction === "return" &&
                                                 Boolean(isSelectedDayToday) &&
-                                                isTargetLectureFinished &&
-                                                !isPastReturnTrain
-                                                  ? true
-                                                  : isNearTransitNow ||
-                                                    (Boolean(
-                                                      isSelectedDayToday,
-                                                    ) &&
-                                                      !isLectureActiveOrFinished);
+                                                (isPastReturnTrain ||
+                                                  (transitStartRel >= 0 &&
+                                                    transitStartRel <
+                                                      currentNowMins - 5));
+                                              const isNearTransitNow =
+                                                Boolean(isSelectedDayToday) &&
+                                                !isPastReturnTransit &&
+                                                transitStartRel >= 0 &&
+                                                transitStartRel >=
+                                                  currentNowMins - 5 &&
+                                                transitStartRel <=
+                                                  currentNowMins + 90;
+                                              const isTransitLiveContext =
+                                                isPastReturnTransit
+                                                  ? false
+                                                  : direction === "return" &&
+                                                      Boolean(
+                                                        isSelectedDayToday,
+                                                      ) &&
+                                                      isTargetLectureFinished &&
+                                                      !isPastReturnTrain
+                                                    ? true
+                                                    : isNearTransitNow ||
+                                                      (Boolean(
+                                                        isSelectedDayToday,
+                                                      ) &&
+                                                        !isLectureActiveOrFinished);
 
                                               const constraintTimeForTransit =
                                                 direction === "return"
@@ -7105,15 +8745,18 @@ export default function ViaggioScreen() {
                                                     currentWeekday?.label
                                                   }
                                                   isLiveContext={
-                                                    direction === "return" &&
-                                                    Boolean(
-                                                      isSelectedDayToday,
-                                                    ) &&
-                                                    isTargetLectureFinished &&
-                                                    !isPastReturnTrain
-                                                      ? true
-                                                      : (itinerary.transitLiveContext ??
-                                                        isTransitLiveContext)
+                                                    isPastReturnTransit
+                                                      ? false
+                                                      : direction ===
+                                                            "return" &&
+                                                          Boolean(
+                                                            isSelectedDayToday,
+                                                          ) &&
+                                                          isTargetLectureFinished &&
+                                                          !isPastReturnTrain
+                                                        ? true
+                                                        : (itinerary.transitLiveContext ??
+                                                          isTransitLiveContext)
                                                   }
                                                   constraintTime={
                                                     isOutboundPostLesson
@@ -7124,6 +8767,7 @@ export default function ViaggioScreen() {
                                                   minDepartureTime={
                                                     direction === "return" &&
                                                     (isTargetLectureFinished ||
+                                                      isPastReturnTransit ||
                                                       itinerary.lectureTimeStatus
                                                         ?.type ===
                                                         "early_departure")
@@ -7141,10 +8785,14 @@ export default function ViaggioScreen() {
                                                   }
                                                   preferLatestBeforeDeadline={
                                                     direction === "return" &&
-                                                    !isTargetLectureFinished &&
-                                                    Boolean(
+                                                    (Boolean(
                                                       itinerary.transitPreferLatestBeforeDeadline,
-                                                    )
+                                                    ) ||
+                                                      isPastReturnTransit ||
+                                                      itinerary
+                                                        .lectureTimeStatus
+                                                        ?.type ===
+                                                        "early_departure")
                                                   }
                                                   prefetchedBoard={
                                                     itinerary.prefetchedTransitBoard

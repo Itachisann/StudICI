@@ -777,7 +777,7 @@ export async function fetchCloserCorridorItineraries(params: {
 
   const stopTimesLists = await runWithConcurrency(
     originCandidates,
-    5,
+    8,
     (c) => fetchTransitousStopTimes(c.stop.stopId, queryIso, 24)
   );
 
@@ -860,7 +860,7 @@ export async function fetchCloserCorridorItineraries(params: {
 
   const probeResults = await runWithConcurrency(
     probeCandidates,
-    5,
+    8,
     (c) => fetchTransitousTripDetails(c.tripId)
   );
 
@@ -891,7 +891,7 @@ export async function fetchCloserCorridorItineraries(params: {
   const selectedFollowups = confirmedFollowups.slice(0, followupBudget);
   const followupResults =
     selectedFollowups.length > 0
-      ? await runWithConcurrency(selectedFollowups, 5, (c) =>
+      ? await runWithConcurrency(selectedFollowups, 8, (c) =>
           fetchTransitousTripDetails(c.tripId)
         )
       : [];
@@ -1094,6 +1094,7 @@ export async function fetchCloserCorridorItineraries(params: {
     };
 
     syntheticItineraries.push({
+      _alreadyStopOptimized: true,
       duration: Math.round((alightMs + walkAfterSec * 1000 - (boardMs - walkBeforeSec * 1000)) / 1000),
       startTime: totalStartIso,
       endTime: totalEndIso,

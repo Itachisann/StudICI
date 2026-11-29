@@ -211,7 +211,7 @@ async function ensurePlatformStorageLoaded(): Promise<void> {
 
 async function persistPlatformEntry(key: string, platform: string): Promise<void> {
   try {
-    await ensurePlatformStorageLoaded();
+    await Promise.all([ensurePlatformStorageLoaded(), ensureFullDayStorageLoaded()]);
     plannedPlatformCache.set(key, { timestamp: Date.now(), platform });
     if (persistPlatformTimer) return;
     persistPlatformTimer = setTimeout(() => {
@@ -3155,7 +3155,6 @@ function isAndamentoAnomalousOrND(
   aData: any | null,
   train: LiveTrainInfo
 ): boolean {
-  if (!aData) return true;
   if (
     train.trainStatusType === 'cancelled' ||
     train.trainStatusType === 'diverted' ||
@@ -3164,33 +3163,55 @@ function isAndamentoAnomalousOrND(
     return false;
   }
 
+  const nowObj = new Date();
+  const nowM = nowObj.getHours() * 60 + nowObj.getMinutes();
+  const planDepM = parseTimeToMinutes(train.departureTimePlanned || '');
+  const estArrStr = train.arrivalTimeActual || train.arrivalTimePlanned || '';
+  const estArrM = parseTimeToMinutes(estArrStr);
+
+  // Se il treno deve ancora partire (orario di partenza futuro) e andamentoTreno non è ancora attivo:
+  // è un normale treno programmato "Non partito", non uno stato anomalo N.D.
+  if (!aData) {
+    if (
+      !train.isDeparted &&
+      !train.isDepartedFromStation &&
+      planDepM > 0 &&
+      signedMinutesDiff(planDepM, nowM) < 0
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   const compRitStr = Array.isArray(aData.compRitardo)
     ? String(aData.compRitardo[0] || '')
     : '';
   const hasNdText = /n\.?d\.?|non\s+disponibil/i.test(compRitStr);
-  const hasNullDelay = aData.ritardo === null || aData.ritardo === undefined;
-  const missingDetection =
-    !aData.stazioneUltimoRilevamento && typeof aData.oraUltimoRilevamento !== 'number';
-  if (hasNdText || (hasNullDelay && missingDetection)) {
+  if (hasNdText) {
     return true;
   }
 
-  const nowObj = new Date();
-  const nowM = nowObj.getHours() * 60 + nowObj.getMinutes();
-  const estArrStr = train.arrivalTimeActual || train.arrivalTimePlanned || '';
-  const estArrM = parseTimeToMinutes(estArrStr);
   if (estArrM > 0 && signedMinutesDiff(estArrM, nowM) >= 0 && !train.isArrivedAtDestination) {
     return true;
   }
 
-  const planDepM = parseTimeToMinutes(train.departureTimePlanned || '');
-  if (
-    !train.isDeparted &&
-    !train.isDepartedFromStation &&
-    planDepM > 0 &&
-    signedMinutesDiff(planDepM, nowM) >= 2 &&
-    hasNullDelay
-  ) {
+  // Per i treni non ancora partiti dall'origine (nonPartito === true o nessuna fermata ancora toccata),
+  // l'assenza di stazioneUltimoRilevamento/oraUltimoRilevamento è fisiologica ("Non partito"), non N.D.
+  const isNotYetDeparted =
+    aData.nonPartito === true || (!train.isDeparted && !train.isDepartedFromStation);
+  const hasNullDelay = aData.ritardo === null || aData.ritardo === undefined;
+  const missingDetection =
+    (!aData.stazioneUltimoRilevamento || aData.stazioneUltimoRilevamento === '--') &&
+    typeof aData.oraUltimoRilevamento !== 'number';
+
+  if (isNotYetDeparted) {
+    if (planDepM > 0 && signedMinutesDiff(planDepM, nowM) >= 2 && hasNullDelay) {
+      return true;
+    }
+    return false;
+  }
+
+  if (hasNullDelay && missingDetection) {
     return true;
   }
 
@@ -3214,19 +3235,39 @@ async function crossCheckStationBoardForTrain(
   const nowObj = new Date();
   const nowM = nowObj.getHours() * 60 + nowObj.getMinutes();
   const planDepM = parseTimeToMinutes(train.departureTimePlanned || '');
+  const estArrStr = train.arrivalTimeActual || train.arrivalTimePlanned || '';
+  const estArrM = parseTimeToMinutes(estArrStr);
+  const isArrivalPassed = estArrM > 0 && signedMinutesDiff(estArrM, nowM) >= 0;
+  const isBeforeScheduledDep = planDepM > 0 && signedMinutesDiff(planDepM, nowM) < 0;
   const isPreDeparture =
     !train.isDeparted &&
     !train.isDepartedFromStation &&
-    planDepM > 0 &&
-    signedMinutesDiff(planDepM, nowM) < 0;
+    !isArrivalPassed;
 
   const boardEndpoint = isPreDeparture ? 'partenze' : 'arrivi';
   const stationCode = isPreDeparture ? departureStation.code : arrivalStation.code;
-  const url = `${VIAGGIATRENO_BASE_URL}/${boardEndpoint}/${stationCode}/${encodeURIComponent(
-    formatViaggiaTrenoDate(targetDate)
-  )}`;
 
-  const list = await fetchViaggiaTrenoJson(url, 3500, 0);
+  if (isPreDeparture && isBeforeScheduledDep && planDepM > nowM + 75) {
+    train.isTelemetryUnavailable = false;
+    return;
+  }
+
+  let list: any[] | null = null;
+  if (isPreDeparture) {
+    const p = (n: number) => String(n).padStart(2, '0');
+    const depDateIso = `${targetDate.getFullYear()}-${p(targetDate.getMonth() + 1)}-${p(targetDate.getDate())}`;
+    const hourKey = `${stationCode}_${depDateIso}_${p(targetDate.getHours())}`;
+    const cachedHour = stationDeparturesCache.get(hourKey);
+    if (cachedHour && Date.now() - cachedHour.timestamp < 45000 && Array.isArray(cachedHour.list)) {
+      list = cachedHour.list;
+    }
+  }
+  if (!list) {
+    const url = `${VIAGGIATRENO_BASE_URL}/${boardEndpoint}/${stationCode}/${encodeURIComponent(
+      formatViaggiaTrenoDate(targetDate)
+    )}`;
+    list = await fetchViaggiaTrenoJson(url, 3000, 0);
+  }
   const entry = Array.isArray(list)
     ? list.find((t: any) => String(t?.numeroTreno || '').replace(/\D/g, '') === cleanNum)
     : undefined;
@@ -3247,6 +3288,12 @@ async function crossCheckStationBoardForTrain(
   };
 
   if (!entry) {
+    // Se il treno non deve ancora partire (orario di partenza futuro) non è ancora nella finestra del tabellone:
+    // resta regolarmente "Non partito" e non N.D.
+    if (isPreDeparture && isBeforeScheduledDep) {
+      train.isTelemetryUnavailable = false;
+      return;
+    }
     markUnavailable();
     return;
   }
@@ -3359,7 +3406,7 @@ async function crossCheckStationBoardForTrain(
     !entrySaysNd && typeof entry.ritardo === 'number' ? entry.ritardo : undefined;
   const planArrM = parseTimeToMinutes(train.arrivalTimePlanned || '');
 
-  if (!entrySaysNd && (boardDepDelay !== undefined || cleanEffDep || hasNotice)) {
+  if (!entrySaysNd) {
     const resolvedDelay =
       boardDepDelay !== undefined
         ? boardDepDelay
@@ -3749,7 +3796,7 @@ export async function resolvePlannedTrainPlatform(options: {
   const indexKey = `${depCode}_${cleanNum}_${dateIso}`;
 
   if (!options.forceRefresh) {
-    await ensurePlatformStorageLoaded();
+    await Promise.all([ensurePlatformStorageLoaded(), ensureFullDayStorageLoaded()]);
     const cached = plannedPlatformCache.get(platformKey);
     if (cached?.platform && Date.now() - cached.timestamp < PLATFORM_CACHE_TTL_MS) {
       return cached.platform;
@@ -3956,7 +4003,7 @@ export async function findOptimalCommuterTrain(options: OptimalTrainOptions): Pr
   let fullDayTrains: LiveTrainInfo[] = [];
   const preferScheduledFirst = scheduledOnly || !isToday;
 
-  await ensurePlatformStorageLoaded();
+  await Promise.all([ensurePlatformStorageLoaded(), ensureFullDayStorageLoaded()]);
 
   if (preferScheduledFirst) {
     fullDayTrains = await fetchDynamicFullDayRailTimetable(
@@ -4456,11 +4503,17 @@ export async function findOptimalCommuterTrain(options: OptimalTrainOptions): Pr
   // visualizzando e selezionando anche i treni con orario antecedente.
   const availableTrains: LiveTrainInfo[] = allTrains.length > 0 ? allTrains : [chosenTrain];
 
-  // Prefetch in background (non bloccante) di andamentoTreno per i 2 treni adiacenti nello slider,
+  // Prefetch in background (non bloccante) di andamentoTreno per i treni adiacenti nello slider (fino a +-2 posizioni),
   // applicando subito i dati al relativo LiveTrainInfo quando arrivano
   if (isToday && !scheduledOnly && availableTrains.length > 1) {
-    const adjIndices = [selectedIndexSafe - 1, selectedIndexSafe + 1].filter(
-      (idx) => idx >= 0 && idx < availableTrains.length && idx !== selectedIndexSafe
+    const adjIndices = [
+      selectedIndexSafe - 1,
+      selectedIndexSafe + 1,
+      selectedIndexSafe - 2,
+      selectedIndexSafe + 2,
+    ].filter(
+      (idx, pos, arr) =>
+        idx >= 0 && idx < availableTrains.length && idx !== selectedIndexSafe && arr.indexOf(idx) === pos
     );
     for (const idx of adjIndices) {
       const adjTrain = availableTrains[idx];

@@ -10,6 +10,7 @@
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { getCachedTrafficSignalsForRoute } from "./trafficSignals";
 import * as Location from "expo-location";
 import { Platform } from "react-native";
 import { resolveStationGeoCoordinates } from "./trenitaliaApi";
@@ -1913,6 +1914,8 @@ export function analyzeRouteFluency(options: {
   steps?: any[];
   mainRoadSummary?: string;
   intersectionsCount?: number;
+  /** Semafori reali lungo il percorso (OSM), se già in cache: aggiungono attesa al tempo base */
+  trafficSignalsCount?: number | null;
   targetTimeStr?: string;
   targetDate?: Date;
   stationName?: string;
@@ -1924,6 +1927,7 @@ export function analyzeRouteFluency(options: {
     steps,
     mainRoadSummary,
     intersectionsCount,
+    trafficSignalsCount,
     targetTimeStr,
     targetDate,
     stationName,
@@ -1987,6 +1991,7 @@ export function analyzeRouteFluency(options: {
     "scorrevole";
   let conditionDescription = "Viabilità attuale: traffico scorrevole";
   let isPeakHour = false;
+  let signalIntensity = 0;
 
   if (holidayProfile.isHoliday || isWeekend) {
     if (holidayProfile.extraDelayMinutes > 0) {
@@ -2031,6 +2036,7 @@ export function analyzeRouteFluency(options: {
       holidayProfile.commuterReductionFactor;
 
     isPeakHour = effectiveIntensity > 0.45;
+    signalIntensity = effectiveIntensity;
 
     const speedFactor = speedKmh > 65 ? 0.8 : 1.0;
     const urbanDensityFactor = intersectionsPerKm > 1.3 ? 1.2 : 1.0;
@@ -2071,8 +2077,21 @@ export function analyzeRouteFluency(options: {
     }
   }
 
+  // Attesa ai semafori reali lungo il percorso (~15-25 s l'uno in punta, ridotta fuori punta).
+  // Fa parte del tempo base (non del traffico): non altera lo stato scorrevole/moderato/intenso.
+  let signalMinutes = 0;
+  if (typeof trafficSignalsCount === "number" && trafficSignalsCount > 0) {
+    const peakness = Math.min(1, signalIntensity / 0.45);
+    const perSignalSec = (15 + 10 * peakness) * (0.6 + 0.4 * peakness);
+    signalMinutes = Math.min(
+      Math.round((trafficSignalsCount * perSignalSec) / 60),
+      Math.floor(baseMinutes * 0.35),
+    );
+  }
+  const adjustedBaseMinutes = baseMinutes + signalMinutes;
+
   // Somma sempre i minuti di traffico alla tempistica base
-  const finalMinutes = Math.max(2, baseMinutes + delayMinutes);
+  const finalMinutes = Math.max(2, adjustedBaseMinutes + delayMinutes);
 
   const destName = stationName || "Stazione FS";
   const startName = originName || "Partenza";
@@ -2084,7 +2103,7 @@ export function analyzeRouteFluency(options: {
 
   return {
     finalMinutes,
-    baseMinutes,
+    baseMinutes: adjustedBaseMinutes,
     delayMinutes,
     status,
     conditionDescription,
@@ -2244,6 +2263,8 @@ export function analyzeTransitRouteFluency(params: {
   baseRideMinutes: number;
   intersectionsCount: number;
   stopsCount: number;
+  /** Semafori reali lungo la tratta (OSM), se già in cache: sostituiscono la stima tipica di 1,35 per km */
+  trafficSignalsCount?: number | null;
   isOriginTerminus: boolean;
   targetTimeStr?: string;
   targetDate?: Date;
@@ -2257,8 +2278,9 @@ export function analyzeTransitRouteFluency(params: {
     mode,
     distanceKm,
     baseRideMinutes,
-    intersectionsCount,
+    intersectionsCount: rawIntersectionsCount,
     stopsCount,
+    trafficSignalsCount = null,
     isOriginTerminus,
     targetTimeStr,
     targetDate,
@@ -2270,6 +2292,14 @@ export function analyzeTransitRouteFluency(params: {
   } = params;
 
   const cleanKm = Math.max(0.25, +distanceKm.toFixed(1));
+  // Con i semafori reali (OSM) in cache, sostituisce la quota tipica stimata (1,35 per km) con il conteggio effettivo
+  const intersectionsCount =
+    typeof trafficSignalsCount === "number"
+      ? Math.max(
+          1,
+          rawIntersectionsCount - Math.round(cleanKm * 1.35) + trafficSignalsCount,
+        )
+      : rawIntersectionsCount;
 
   // Metro e ferrovie urbane viaggiano su sede propria esclusiva: zero ritardo da traffico stradale
   if (mode === "metro" || mode === "rail") {
@@ -2607,6 +2637,12 @@ export async function calculateDrivingEstimate(
           steps: routeData.steps,
           mainRoadSummary: routeData.mainRoadSummary,
           intersectionsCount: routeData.intersectionsCount,
+          trafficSignalsCount: getCachedTrafficSignalsForRoute(
+            coordsOrigin.lat,
+            coordsOrigin.lon,
+            coordsStation.lat,
+            coordsStation.lon,
+          ),
           targetTimeStr,
           targetDate,
           stationName: coordsStation.name,
