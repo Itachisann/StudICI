@@ -160,24 +160,28 @@ export const NativeActionButton: React.FC<NativeActionButtonProps> = ({
           ]}
           pointerEvents="none"
         >
-          {icon ? <View style={{ marginRight: 6 }}>{icon}</View> : null}
-          <Text
-            style={[
-              styles.labelText,
-              isFilled
-                ? styles.filledText
-                : variant === 'glass'
-                ? styles.glassText
-                : { color: accentColor },
-              disabled && { color: 'rgba(255, 255, 255, 0.45)' },
-              textStyle,
-            ]}
-            numberOfLines={1}
-            adjustsFontSizeToFit={true}
-            minimumFontScale={0.8}
-          >
-            {label}
-          </Text>
+          {icon ? (
+            <View style={label ? { marginRight: 6 } : undefined}>{icon}</View>
+          ) : null}
+          {label ? (
+            <Text
+              style={[
+                styles.labelText,
+                isFilled
+                  ? styles.filledText
+                  : variant === 'glass'
+                  ? styles.glassText
+                  : { color: accentColor },
+                disabled && { color: 'rgba(255, 255, 255, 0.45)' },
+                textStyle,
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit={true}
+              minimumFontScale={0.8}
+            >
+              {label}
+            </Text>
+          ) : null}
         </View>
       </TouchableOpacity>
     );
@@ -241,24 +245,28 @@ export const NativeActionButton: React.FC<NativeActionButtonProps> = ({
         ]}
         pointerEvents="none"
       >
-        {icon ? <View style={{ marginRight: 6 }}>{icon}</View> : null}
-        <Text
-          style={[
-            styles.labelText,
-            isFilled
-              ? styles.filledText
-              : variant === 'glass'
-              ? styles.glassText
-              : { color: accentColor },
-            disabled && { color: 'rgba(255, 255, 255, 0.45)' },
-            textStyle,
-          ]}
-          numberOfLines={1}
-          adjustsFontSizeToFit={true}
-          minimumFontScale={0.8}
-        >
-          {label}
-        </Text>
+        {icon ? (
+          <View style={label ? { marginRight: 6 } : undefined}>{icon}</View>
+        ) : null}
+        {label ? (
+          <Text
+            style={[
+              styles.labelText,
+              isFilled
+                ? styles.filledText
+                : variant === 'glass'
+                ? styles.glassText
+                : { color: accentColor },
+              disabled && { color: 'rgba(255, 255, 255, 0.45)' },
+              textStyle,
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit={true}
+            minimumFontScale={0.8}
+          >
+            {label}
+          </Text>
+        ) : null}
       </View>
     </TouchableOpacity>
   );

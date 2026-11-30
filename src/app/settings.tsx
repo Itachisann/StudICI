@@ -53,13 +53,23 @@ import { CommuterConfigModal } from "../components/CommuterConfigModal";
 import { CourseDownloadView } from "../components/CourseDownloadView";
 import { DefaultTabPicker } from "../components/DefaultTabPicker";
 import { DocumentContextMenu } from "../components/DocumentContextMenu";
+import { FriendsProfileModal } from "../components/FriendsProfileModal";
 import { NativeActionButton } from "../components/NativeActionButton";
 import { NativeSheetModal } from "../components/NativeSheetModal";
 import { NotesRegistryModal } from "../components/NotesRegistryModal";
 import { PastAttendanceModal } from "../components/PastAttendanceModal";
+import { StudentInfoModal } from "../components/StudentInfoModal";
 import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
 import { parseTabHierarchy } from "../components/YearChannelSelector";
 import { CommuterConfig } from "../types/commuter";
+import { FriendsSnapshot } from "../types/commuterRoom";
+import {
+  ensureMyFriendProfile,
+  getCachedFriendsSnapshotSync,
+  loadFriendsState,
+  refreshFriends,
+  subscribeToFriends,
+} from "../utils/commuterFriendsService";
 import {
   AlarmSettings,
   DEFAULT_ALARM_SETTINGS,
@@ -572,6 +582,34 @@ export default function ProfiloScreen() {
 
   // Stati Sincronizzazione, Calendario Apple ed Esportazione PDF
   const [cloudModalVisible, setCloudModalVisible] = useState(false);
+  const [friendsModalVisible, setFriendsModalVisible] = useState(false);
+  const [friendsSnap, setFriendsSnap] = useState<FriendsSnapshot>(() =>
+    getCachedFriendsSnapshotSync(),
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    loadFriendsState()
+      .then((snap) => {
+        if (!mounted) return;
+        setFriendsSnap(snap);
+        if (snap.identity) {
+          refreshFriends(false).catch(() => {});
+        }
+        ensureMyFriendProfile({
+          avatarColor: theme.primary,
+        }).catch(() => {});
+      })
+      .catch(() => {});
+    const unsub = subscribeToFriends((snap) => {
+      if (!mounted) return;
+      setFriendsSnap(snap);
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [theme.primary]);
   const [cloudSyncId, setCloudSyncId] = useState<string>("");
   const [lastCloudSyncTime, setLastCloudSyncTime] = useState<number | null>(
     null,
@@ -2448,6 +2486,7 @@ export default function ProfiloScreen() {
   const hasAnyCalendarEnabled = lessonsEnabled || trainsEnabled;
   const isCalendarSyncBtnDisabled =
     !hasAnyCalendarEnabled || isSyncingCalendar || isDeletingCalendar;
+  const isCloudSyncBtnDisabled = !pairedDevices?.isPaired || isSyncingCloud;
 
   const handleToggleCalendarEnabled = async (
     target: CalendarType,
@@ -3643,23 +3682,31 @@ export default function ProfiloScreen() {
             <NativeActionButton
               label={isSyncingCloud ? "In corso..." : "Sincronizza"}
               onPress={handleSyncCloud}
-              disabled={isSyncingCloud}
-              variant="filled"
-              glow={true}
+              disabled={isCloudSyncBtnDisabled}
+              variant={isCloudSyncBtnDisabled ? "glass" : "filled"}
+              glow={!isCloudSyncBtnDisabled}
               glowColor={theme.accent}
               accentColor={theme.primary}
               style={[
                 styles.inlineActionBtnCallstack,
-                {
-                  shadowColor: theme.accent,
-                  shadowOpacity: 0.35,
-                  shadowRadius: 5,
-                },
+                !isCloudSyncBtnDisabled
+                  ? {
+                      shadowColor: theme.accent,
+                      shadowOpacity: 0.35,
+                      shadowRadius: 5,
+                    }
+                  : undefined,
               ]}
               pillStyle={{
                 height: 32,
                 borderRadius: 16,
                 paddingHorizontal: 13,
+                ...(isCloudSyncBtnDisabled
+                  ? {
+                      backgroundColor: "#2c2c2e",
+                      borderColor: "rgba(255, 255, 255, 0.12)",
+                    }
+                  : {}),
               }}
               textStyle={styles.inlineActionBtnText}
             />
@@ -3777,6 +3824,51 @@ export default function ProfiloScreen() {
                     }`}
               </Text>
             </View>
+            <Ionicons
+              name="chevron-forward"
+              size={15}
+              color="#48484a"
+              style={{ marginLeft: 6 }}
+            />
+          </TouchableOpacity>
+
+          <View style={styles.separator} />
+
+          {/* Riga Amici di viaggio */}
+          <TouchableOpacity
+            style={styles.tableRow}
+            activeOpacity={0.7}
+            onPress={() => setFriendsModalVisible(true)}
+          >
+            <View
+              style={[
+                styles.iconBox,
+                { backgroundColor: theme.subtle, borderColor: theme.border },
+              ]}
+            >
+              <Ionicons name="people-outline" size={17} color={theme.accent} />
+            </View>
+            <Text style={styles.rowTitle}>Amici di viaggio</Text>
+            {friendsSnap.incoming.length > 0 && (
+              <View
+                style={{
+                  minWidth: 20,
+                  height: 20,
+                  borderRadius: 10,
+                  backgroundColor: "#0a84ff",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  paddingHorizontal: 6,
+                  marginRight: 4,
+                }}
+              >
+                <Text
+                  style={{ color: "#ffffff", fontSize: 12, fontWeight: "800" }}
+                >
+                  !
+                </Text>
+              </View>
+            )}
             <Ionicons
               name="chevron-forward"
               size={15}
@@ -4432,7 +4524,9 @@ export default function ProfiloScreen() {
             style={styles.modalScroll}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingBottom: 40 }}
+            contentContainerStyle={{
+              paddingBottom: Math.max(insets.bottom + 84, 110),
+            }}
           >
             {/* Box 1: Hero Card Sincronizzazione Unificata */}
             <View style={styles.cloudHeroCard}>
@@ -4545,9 +4639,9 @@ export default function ProfiloScreen() {
                 <NativeActionButton
                   label={isSyncingCloud ? "In corso..." : "Sincronizza"}
                   onPress={handleSyncCloud}
-                  disabled={isSyncingCloud}
-                  variant="filled"
-                  glow={true}
+                  disabled={isCloudSyncBtnDisabled}
+                  variant={isCloudSyncBtnDisabled ? "glass" : "filled"}
+                  glow={!isCloudSyncBtnDisabled}
                   glowColor={theme.accent}
                   accentColor={theme.primary}
                   icon={
@@ -4562,14 +4656,24 @@ export default function ProfiloScreen() {
                     width: "100%",
                     height: 44,
                     borderRadius: 22,
-                    shadowColor: theme.accent,
-                    shadowOpacity: 0.45,
-                    shadowRadius: 8,
+                    ...(!isCloudSyncBtnDisabled
+                      ? {
+                          shadowColor: theme.accent,
+                          shadowOpacity: 0.45,
+                          shadowRadius: 8,
+                        }
+                      : {}),
                   }}
                   pillStyle={{
                     height: 44,
                     borderRadius: 22,
                     paddingHorizontal: 14,
+                    ...(isCloudSyncBtnDisabled
+                      ? {
+                          backgroundColor: "#2c2c2e",
+                          borderColor: "rgba(255, 255, 255, 0.12)",
+                        }
+                      : {}),
                   }}
                   textStyle={styles.cloudPrimaryBtnPillText}
                 />
@@ -4749,114 +4853,82 @@ export default function ProfiloScreen() {
                   </View>
                 </View>
               ) : (
-                <View style={styles.cloudRestoreBox}>
-                  <View style={styles.cloudRestoreHeaderRow}>
-                    <View
-                      style={[
-                        styles.cloudRestoreIconBadge,
-                        {
-                          backgroundColor: theme.subtle,
-                          borderColor: theme.border,
-                        },
-                      ]}
+                <View style={styles.cloudLinkCodeBarRow}>
+                  <TextInput
+                    style={styles.cloudRestoreInput}
+                    placeholder="Codice dispositivo (es. ST1234A o NOME)"
+                    placeholderTextColor="#71717a"
+                    value={restoreCodeInput}
+                    onChangeText={setRestoreCodeInput}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    returnKeyType="done"
+                    onSubmitEditing={handleRestoreFromCloud}
+                  />
+                  {restoreCodeInput.length > 0 && (
+                    <TouchableOpacity
+                      onPress={() => setRestoreCodeInput("")}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      style={{ marginRight: 8 }}
                     >
                       <Ionicons
-                        name="link-outline"
-                        size={17}
-                        color={theme.primary}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.cloudRestoreTitle}>
-                        Collega un altro dispositivo
-                      </Text>
-                      <Text style={styles.cloudRestoreSub}>
-                        Inserisci il codice di un altro dispositivo per
-                        sincronizzare corso, canale, presenze e impostazioni di
-                        viaggio.
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.cloudRestoreInputRow}>
-                    <View style={styles.cloudRestoreInputWrap}>
-                      <Ionicons
-                        name="keypad-outline"
+                        name="close-circle"
                         size={16}
                         color="#71717a"
-                        style={{ marginRight: 8 }}
                       />
-                      <TextInput
-                        style={styles.cloudRestoreInput}
-                        placeholder="es. ST1234A o NOME"
-                        placeholderTextColor="#71717a"
-                        value={restoreCodeInput}
-                        onChangeText={setRestoreCodeInput}
-                        autoCapitalize="characters"
-                        autoCorrect={false}
-                        returnKeyType="done"
+                    </TouchableOpacity>
+                  )}
+                  <NativeActionButton
+                    label=""
+                    onPress={handleRestoreFromCloud}
+                    disabled={!restoreCodeInput.trim() || isSyncingCloud}
+                    variant={
+                      !restoreCodeInput.trim() || isSyncingCloud
+                        ? "glass"
+                        : "filled"
+                    }
+                    glow={Boolean(restoreCodeInput.trim() && !isSyncingCloud)}
+                    glowColor={theme.accent}
+                    accentColor={theme.primary}
+                    icon={
+                      <Ionicons
+                        name="link"
+                        size={18}
+                        color={
+                          restoreCodeInput.trim() && !isSyncingCloud
+                            ? "#ffffff"
+                            : "#8e8e93"
+                        }
                       />
-                      {restoreCodeInput.length > 0 && (
-                        <TouchableOpacity
-                          onPress={() => setRestoreCodeInput("")}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                          style={{ padding: 4 }}
-                        >
-                          <Ionicons
-                            name="close-circle"
-                            size={16}
-                            color="#71717a"
-                          />
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                    <NativeActionButton
-                      label="Collega"
-                      onPress={handleRestoreFromCloud}
-                      disabled={!restoreCodeInput.trim() || isSyncingCloud}
-                      variant={
-                        !restoreCodeInput.trim() || isSyncingCloud
-                          ? "glass"
-                          : "filled"
-                      }
-                      glow={Boolean(restoreCodeInput.trim() && !isSyncingCloud)}
-                      glowColor={theme.accent}
-                      accentColor={theme.primary}
-                      style={{
-                        height: 44,
-                        borderRadius: 22,
-                        minWidth: 104,
-                        flexShrink: 0,
-                        ...(restoreCodeInput.trim() && !isSyncingCloud
-                          ? {
-                              shadowColor: theme.accent,
-                              shadowOpacity: 0.45,
-                              shadowRadius: 8,
-                            }
-                          : {}),
-                      }}
-                      pillStyle={{
-                        height: 44,
-                        borderRadius: 22,
-                        paddingHorizontal: 16,
-                        ...(!restoreCodeInput.trim() || isSyncingCloud
-                          ? {
-                              backgroundColor: "#2c2c2e",
-                              borderColor: "rgba(255, 255, 255, 0.12)",
-                            }
-                          : {}),
-                      }}
-                      textStyle={{
-                        color: "#ffffff",
-                        fontSize: 14,
-                        fontWeight: "600",
-                        letterSpacing: -0.2,
-                      }}
-                    />
-                  </View>
+                    }
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 19,
+                      flexShrink: 0,
+                    }}
+                    pillStyle={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 19,
+                      paddingHorizontal: 0,
+                      ...(!restoreCodeInput.trim() || isSyncingCloud
+                        ? {
+                            backgroundColor: "#2c2c2e",
+                            borderColor: "rgba(255, 255, 255, 0.12)",
+                          }
+                        : {}),
+                    }}
+                  />
                 </View>
               )}
             </View>
+            {!pairedDevices?.isSlave && (
+              <Text style={styles.sectionFooter}>
+                Inserisci il codice di un altro dispositivo per sincronizzare
+                corso, canale, presenze e impostazioni di viaggio.
+              </Text>
+            )}
           </ScrollView>
         </View>
       </NativeSheetModal>
@@ -6059,80 +6131,19 @@ export default function ProfiloScreen() {
       </NativeSheetModal>
       )}
       {studentModalVisible && (
-      <NativeSheetModal
-        visible={studentModalVisible}
-        onClose={() => setStudentModalVisible(false)}
-        title="Dati studenti"
-        backgroundColor={UNIFORM_MODAL_BG}
-        rightActions={[
-          {
-            label: "Salva modifiche",
-            sfSymbol: "checkmark",
-            prominent: true,
-            tintColor: theme.primary,
-            onPress: async () => {
-              await saveStudentInfo({
-                matricola: tempMatricola,
-                email: tempEmail,
-              });
-              const fresh = await getStudentInfo();
-              setStudentInfo(fresh);
-              setStudentModalVisible(false);
-            },
-          },
-        ]}
-      >
-        <ScrollView
-          style={{ flex: 1, backgroundColor: UNIFORM_MODAL_BG }}
-          contentContainerStyle={{ padding: 16 }}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.modalCardGroup}>
-            <View style={styles.modalInputRow}>
-              <View style={styles.modalInputIconBox}>
-                <Ionicons name="card-outline" size={18} color={theme.accent} />
-              </View>
-              <TextInput
-                style={styles.modalTextInput}
-                placeholder="Matricola (es. 2012345)"
-                placeholderTextColor="#71717a"
-                value={tempMatricola}
-                onChangeText={setTempMatricola}
-                keyboardType="number-pad"
-              />
-              {tempMatricola.length > 0 && (
-                <TouchableOpacity onPress={() => setTempMatricola("")}>
-                  <Ionicons name="close-circle" size={17} color="#71717a" />
-                </TouchableOpacity>
-              )}
-            </View>
-
-            <View style={styles.separator} />
-
-            <View style={styles.modalInputRow}>
-              <View style={styles.modalInputIconBox}>
-                <Ionicons name="mail-outline" size={18} color={theme.accent} />
-              </View>
-              <TextInput
-                style={styles.modalTextInput}
-                placeholder="Email (es. cognome.1234567@studenti.uniroma1.it)"
-                placeholderTextColor="#71717a"
-                value={tempEmail}
-                onChangeText={setTempEmail}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="done"
-              />
-              {tempEmail.length > 0 && (
-                <TouchableOpacity onPress={() => setTempEmail("")}>
-                  <Ionicons name="close-circle" size={17} color="#71717a" />
-                </TouchableOpacity>
-              )}
-            </View>
-          </View>
-        </ScrollView>
-      </NativeSheetModal>
+        <StudentInfoModal
+          visible={studentModalVisible}
+          onClose={() => setStudentModalVisible(false)}
+          initialMatricola={tempMatricola}
+          initialEmail={tempEmail}
+          themePrimary={theme.primary}
+          themeAccent={theme.accent}
+          onSave={async ({ matricola, email }) => {
+            await saveStudentInfo({ matricola, email });
+            const fresh = await getStudentInfo();
+            setStudentInfo(fresh);
+          }}
+        />
       )}
 
       {/* Modal 1: Lista Documenti e link salvati con Context Menu e Swipe-to-Delete */}
@@ -6904,6 +6915,17 @@ export default function ProfiloScreen() {
               .catch(() => {});
             refreshAppleCalendarIfConfigured().catch(() => {});
           }}
+        />
+      )}
+
+      {/* Modal Amici di viaggio (Profilo & Richieste) */}
+      {friendsModalVisible && (
+        <FriendsProfileModal
+          visible={friendsModalVisible}
+          onClose={() => setFriendsModalVisible(false)}
+          snapshot={friendsSnap}
+          themeColor={theme.primary}
+          config={commuterConfig}
         />
       )}
 
@@ -8314,12 +8336,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255, 255, 255, 0.1)",
   },
+  cloudLinkCodeBarRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingLeft: 16,
+    paddingRight: 8,
+    paddingVertical: 7,
+    minHeight: 52,
+  },
   cloudRestoreInput: {
     flex: 1,
     color: "#ffffff",
-    fontSize: 13,
-    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
-    padding: 0,
+    fontSize: 15,
+    paddingVertical: 4,
+    marginRight: 6,
   },
   cloudRestoreBtn: {
     height: 44,

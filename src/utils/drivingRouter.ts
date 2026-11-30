@@ -10,6 +10,10 @@
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  DrivingTrafficETAResult,
+  StudICIAlarms,
+} from "../../modules/studici-alarms/src";
 import { getCachedTrafficSignalsForRoute } from "./trafficSignals";
 import * as Location from "expo-location";
 import { Platform } from "react-native";
@@ -26,6 +30,8 @@ export interface DrivingEstimate {
   isPeakHour?: boolean;
   mainRoads?: string;
   fluencyStatus?: "scorrevole" | "moderato" | "rallentamenti" | "intenso";
+  trafficSource?: "apple_mapkit_live" | "apple_mapkit_forecast" | "model";
+  weatherLabel?: string;
 }
 
 export interface StationLocationInfo {
@@ -1903,10 +1909,367 @@ export function getItalianHolidayProfile(
   };
 }
 
+export interface RouteDrivingWeather {
+  condition:
+    | "sereno"
+    | "pioggia_debole"
+    | "pioggia_forte"
+    | "temporale"
+    | "nebbia"
+    | "neve_ghiaccio"
+    | "vento_forte";
+  precipitationMm: number;
+  windSpeedKmh: number;
+  visibilityMeters: number | null;
+  baseSpeedMultiplier: number;
+  congestionMultiplier: number;
+  label: string;
+  isForecast: boolean;
+}
+
+const routeDrivingWeatherCache = new Map<
+  string,
+  { timestamp: number; data: RouteDrivingWeather }
+>();
+const routeDrivingWeatherInFlight = new Map<
+  string,
+  Promise<RouteDrivingWeather | null>
+>();
+const ROUTE_WEATHER_LIVE_TTL_MS = 15 * 60 * 1000;
+const ROUTE_WEATHER_FORECAST_TTL_MS = 60 * 60 * 1000;
+
+function classifyDrivingWeather(
+  code: number,
+  precipMm: number,
+  windSpeedKmh: number,
+  visibilityMeters: number | null,
+  isForecast: boolean,
+): RouteDrivingWeather {
+  const suffix = isForecast ? "prevista" : "in corso";
+  const suffixM = isForecast ? "previsto" : "in corso";
+
+  // Neve, pioggia congelantesi o grandine (WMO 56-57, 66-67, 71-77, 85-86)
+  if (
+    code === 56 ||
+    code === 57 ||
+    code === 66 ||
+    code === 67 ||
+    (code >= 71 && code <= 77) ||
+    code === 85 ||
+    code === 86
+  ) {
+    return {
+      condition: "neve_ghiaccio",
+      precipitationMm: precipMm,
+      windSpeedKmh,
+      visibilityMeters,
+      baseSpeedMultiplier: 1.32,
+      congestionMultiplier: 1.35,
+      label: isForecast ? "neve o ghiaccio previsti" : "neve o ghiaccio",
+      isForecast,
+    };
+  }
+
+  // Temporale (WMO 95-99)
+  if (code >= 95 && code <= 99) {
+    return {
+      condition: "temporale",
+      precipitationMm: precipMm,
+      windSpeedKmh,
+      visibilityMeters,
+      baseSpeedMultiplier: 1.26,
+      congestionMultiplier: 1.35,
+      label: `temporale ${suffixM}`,
+      isForecast,
+    };
+  }
+
+  // Pioggia intensa / rovesci forti
+  if (
+    precipMm >= 4.0 ||
+    code === 65 ||
+    code === 81 ||
+    code === 82 ||
+    code === 63
+  ) {
+    return {
+      condition: "pioggia_forte",
+      precipitationMm: precipMm,
+      windSpeedKmh,
+      visibilityMeters,
+      baseSpeedMultiplier: 1.18,
+      congestionMultiplier: 1.28,
+      label: `pioggia intensa ${suffix}`,
+      isForecast,
+    };
+  }
+
+  // Nebbia fitta / visibilità ridotta (WMO 45, 48 o < 900m)
+  if (
+    code === 45 ||
+    code === 48 ||
+    (visibilityMeters !== null && visibilityMeters > 0 && visibilityMeters < 900)
+  ) {
+    return {
+      condition: "nebbia",
+      precipitationMm: precipMm,
+      windSpeedKmh,
+      visibilityMeters,
+      baseSpeedMultiplier: 1.15,
+      congestionMultiplier: 1.18,
+      label: isForecast ? "nebbia prevista" : "nebbia / scarsa visibilità",
+      isForecast,
+    };
+  }
+
+  // Pioggia leggera / pioviggine
+  if (
+    precipMm >= 0.2 ||
+    (code >= 51 && code <= 62) ||
+    code === 80
+  ) {
+    return {
+      condition: "pioggia_debole",
+      precipitationMm: precipMm,
+      windSpeedKmh,
+      visibilityMeters,
+      baseSpeedMultiplier: 1.1,
+      congestionMultiplier: 1.2,
+      label: `pioggia ${suffix}`,
+      isForecast,
+    };
+  }
+
+  // Vento forte (>= 50 km/h)
+  if (windSpeedKmh >= 50) {
+    return {
+      condition: "vento_forte",
+      precipitationMm: 0,
+      windSpeedKmh,
+      visibilityMeters,
+      baseSpeedMultiplier: 1.06,
+      congestionMultiplier: 1.05,
+      label: isForecast ? "vento forte previsto" : "vento forte",
+      isForecast,
+    };
+  }
+
+  return {
+    condition: "sereno",
+    precipitationMm: 0,
+    windSpeedKmh,
+    visibilityMeters,
+    baseSpeedMultiplier: 1.0,
+    congestionMultiplier: 1.0,
+    label: "",
+    isForecast,
+  };
+}
+
+function buildTargetDepartureDate(
+  targetDate?: Date,
+  targetTimeStr?: string,
+): Date | null {
+  if (!targetDate && !targetTimeStr) return null;
+  const base = targetDate ? new Date(targetDate.getTime()) : new Date();
+  if (targetTimeStr && targetTimeStr.includes(":")) {
+    const [h, m] = targetTimeStr.split(":").map(Number);
+    if (!Number.isNaN(h) && !Number.isNaN(m)) {
+      base.setHours(h, m, 0, 0);
+    }
+  }
+  return base;
+}
+
+function formatLocalYMD(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Rileva il meteo stradale reale (live) o previsionale orario (Open-Meteo, 0 API key)
+ * per l'esatta ora di partenza della tratta in auto.
+ */
+export async function fetchRouteDrivingWeather(
+  lat: number,
+  lon: number,
+  targetDate?: Date,
+  targetTimeStr?: string,
+): Promise<RouteDrivingWeather | null> {
+  const now = new Date();
+  const depDate = buildTargetDepartureDate(targetDate, targetTimeStr) || now;
+  const diffMs = depDate.getTime() - now.getTime();
+  // Usa il meteo live se la partenza è entro ±45 minuti da adesso
+  const useLive = Math.abs(diffMs) <= 45 * 60 * 1000;
+  // Open-Meteo forecast copre fino a 14 giorni avanti; se fuori range non chiamare
+  if (!useLive && (diffMs < -45 * 60 * 1000 || diffMs > 13 * 24 * 60 * 60 * 1000)) {
+    return null;
+  }
+
+  const dateKey = useLive
+    ? "live"
+    : `${formatLocalYMD(depDate)}_${String(depDate.getHours()).padStart(2, "0")}`;
+  const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)}|${dateKey}`;
+  const ttl = useLive ? ROUTE_WEATHER_LIVE_TTL_MS : ROUTE_WEATHER_FORECAST_TTL_MS;
+
+  const cached = routeDrivingWeatherCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < ttl) {
+    return cached.data;
+  }
+  const inflight = routeDrivingWeatherInFlight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const p = (async (): Promise<RouteDrivingWeather | null> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    try {
+      if (useLive) {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=precipitation,rain,showers,weather_code,wind_speed_10m,visibility&timezone=auto`;
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (!res.ok) return null;
+        const json = await res.json();
+        const cur = json?.current;
+        if (!cur) return null;
+        const precip = Math.max(
+          Number(cur.precipitation ?? 0),
+          Number(cur.rain ?? 0),
+          Number(cur.showers ?? 0),
+        );
+        const code = Number(cur.weather_code ?? 0);
+        const wind = Number(cur.wind_speed_10m ?? 0);
+        const vis =
+          typeof cur.visibility === "number" ? Number(cur.visibility) : null;
+        const result = classifyDrivingWeather(code, precip, wind, vis, false);
+        routeDrivingWeatherCache.set(cacheKey, {
+          timestamp: Date.now(),
+          data: result,
+        });
+        return result;
+      }
+
+      const ymd = formatLocalYMD(depDate);
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=precipitation,weather_code,wind_speed_10m,visibility&start_date=${ymd}&end_date=${ymd}&timezone=auto`;
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeoutId);
+      if (!res.ok) return null;
+      const json = await res.json();
+      const hourly = json?.hourly;
+      if (!hourly || !Array.isArray(hourly.time) || hourly.time.length === 0) {
+        return null;
+      }
+      const targetHour = Math.max(
+        0,
+        Math.min(hourly.time.length - 1, depDate.getHours()),
+      );
+      const precip = Number(hourly.precipitation?.[targetHour] ?? 0);
+      const code = Number(hourly.weather_code?.[targetHour] ?? 0);
+      const wind = Number(hourly.wind_speed_10m?.[targetHour] ?? 0);
+      const rawVis = hourly.visibility?.[targetHour];
+      const vis = typeof rawVis === "number" ? rawVis : null;
+      const result = classifyDrivingWeather(code, precip, wind, vis, true);
+      routeDrivingWeatherCache.set(cacheKey, {
+        timestamp: Date.now(),
+        data: result,
+      });
+      return result;
+    } catch {
+      clearTimeout(timeoutId);
+      return null;
+    } finally {
+      routeDrivingWeatherInFlight.delete(cacheKey);
+    }
+  })();
+
+  routeDrivingWeatherInFlight.set(cacheKey, p);
+  return p;
+}
+
+const mapKitEtaCache = new Map<
+  string,
+  { timestamp: number; data: DrivingTrafficETAResult }
+>();
+const mapKitEtaInFlight = new Map<
+  string,
+  Promise<DrivingTrafficETAResult | null>
+>();
+const MAPKIT_LIVE_TTL_MS = 5 * 60 * 1000; // 5 minuti per traffico live
+const MAPKIT_FORECAST_TTL_MS = 60 * 60 * 1000; // 60 minuti per traffico previsionale
+
+/**
+ * Interroga nativamente Apple MapKit (MKDirections.calculateETA) su iOS
+ * per ottenere il tempo reale con traffico live (incidenti, deviazioni, code)
+ * o il profilo traffico storico di Apple Maps per i giorni futuri.
+ * Zero API key e zero quote condivise lato server.
+ */
+async function fetchAppleMapKitTrafficETA(
+  originLat: number,
+  originLon: number,
+  destLat: number,
+  destLon: number,
+  targetDate?: Date,
+  targetTimeStr?: string,
+): Promise<DrivingTrafficETAResult | null> {
+  if (Platform.OS !== "ios" || !StudICIAlarms?.getDrivingTrafficETA) {
+    return null;
+  }
+
+  const nowMs = Date.now();
+  const depDate = buildTargetDepartureDate(targetDate, targetTimeStr);
+  const depMs = depDate ? depDate.getTime() : null;
+  // Passa departureDateMs solo se la partenza è > 3 min nel futuro; altrimenti traffico LIVE ora
+  const isFutureDeparture = Boolean(depMs && depMs > nowMs + 180_000);
+  // Bucket a 15 min per future departure così la cache riutilizza richieste molto vicine
+  const timeBucket =
+    isFutureDeparture && depMs
+      ? `f:${Math.round(depMs / (15 * 60 * 1000))}`
+      : "live";
+  const cacheKey = `${originLat.toFixed(4)},${originLon.toFixed(4)}->${destLat.toFixed(4)},${destLon.toFixed(4)}|${timeBucket}`;
+  const ttl = isFutureDeparture ? MAPKIT_FORECAST_TTL_MS : MAPKIT_LIVE_TTL_MS;
+
+  const cached = mapKitEtaCache.get(cacheKey);
+  if (cached && nowMs - cached.timestamp < ttl) {
+    return cached.data;
+  }
+  const inflight = mapKitEtaInFlight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const p = (async (): Promise<DrivingTrafficETAResult | null> => {
+    try {
+      const res = await StudICIAlarms.getDrivingTrafficETA!(
+        originLat,
+        originLon,
+        destLat,
+        destLon,
+        isFutureDeparture ? depMs : null,
+      );
+      if (
+        res &&
+        typeof res.expectedTravelTimeSeconds === "number" &&
+        res.expectedTravelTimeSeconds > 0
+      ) {
+        mapKitEtaCache.set(cacheKey, { timestamp: Date.now(), data: res });
+        return res;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      mapKitEtaInFlight.delete(cacheKey);
+    }
+  })();
+
+  mapKitEtaInFlight.set(cacheKey, p);
+  return p;
+}
+
 /**
  * Analizzatore delle condizioni di scorrevolezza e traffico:
- * Considera fasce orarie, festività italiane, vacanze accademiche ed esodi,
- * calcolando la reale viabilità attuale.
+ * Combina (quando disponibile su iOS) il traffico reale Apple MapKit,
+ * il meteo reale/orario Open-Meteo, fasce orarie, festività italiane ed esodi,
+ * senza tetti artificiali sui minuti di coda.
  */
 export function analyzeRouteFluency(options: {
   distanceKm: number;
@@ -1920,7 +2283,12 @@ export function analyzeRouteFluency(options: {
   targetDate?: Date;
   stationName?: string;
   originName?: string;
-}): RouteFluencyResult {
+  weather?: RouteDrivingWeather | null;
+  appleMapKitEta?: DrivingTrafficETAResult | null;
+}): RouteFluencyResult & {
+  trafficSource: "apple_mapkit_live" | "apple_mapkit_forecast" | "model";
+  weatherLabel?: string;
+} {
   const {
     distanceKm,
     durationSec,
@@ -1932,6 +2300,8 @@ export function analyzeRouteFluency(options: {
     targetDate,
     stationName,
     originName,
+    weather = null,
+    appleMapKitEta = null,
   } = options;
 
   let totalMins = 0;
@@ -1986,95 +2356,36 @@ export function analyzeRouteFluency(options: {
     distanceKm,
   );
 
-  let delayMinutes = 0;
-  let status: "scorrevole" | "moderato" | "rallentamenti" | "intenso" =
-    "scorrevole";
-  let conditionDescription = "Viabilità attuale: traffico scorrevole";
-  let isPeakHour = false;
+  // Calcolo intensità oraria (usato sia per i semafori sia per il modello fallback)
   let signalIntensity = 0;
-
-  if (holidayProfile.isHoliday || isWeekend) {
-    if (holidayProfile.extraDelayMinutes > 0) {
-      delayMinutes = holidayProfile.extraDelayMinutes;
-      status = delayMinutes > 4 ? "rallentamenti" : "moderato";
-      conditionDescription = `Viabilità attuale: ${holidayProfile.description} (+${delayMinutes} min)`;
-      isPeakHour = true;
-    } else {
-      delayMinutes = 0;
-      status = "scorrevole";
-      conditionDescription = holidayProfile.isHoliday
-        ? `Viabilità attuale: ${holidayProfile.description}`
-        : "Viabilità attuale: traffico scorrevole";
-      isPeakHour = false;
-    }
-  } else {
-    // Picco mattutino pendolari centrato alle 07:50 (470 min)
-    const morningDiff = totalMins - 470;
+  let isPeakHour = false;
+  if (!holidayProfile.isHoliday && !isWeekend) {
+    // Picco mattutino pendolari 07:15–09:00 centrato alle 07:55 (475 min)
+    const morningDiff = totalMins - 475;
     const morningIntensity = Math.exp(
-      -(morningDiff * morningDiff) / (2 * 28 * 28),
+      -(morningDiff * morningDiff) / (2 * 38 * 38),
     );
-
-    // Fascia uscita scuole / pranzo centrata alle 13:35 (815 min)
-    const middayDiff = totalMins - 815;
+    // Fascia uscita scuole / pranzo centrata alle 13:30 (810 min)
+    const middayDiff = totalMins - 810;
     const middayIntensity =
-      0.45 * Math.exp(-(middayDiff * middayDiff) / (2 * 25 * 25));
-
-    // Picco serale rientro pendolare centrato alle 18:00 (1080 min)
-    const eveningDiff = totalMins - 1080;
+      0.48 * Math.exp(-(middayDiff * middayDiff) / (2 * 30 * 30));
+    // Picco serale rientro pendolare 16:45–19:15 centrato alle 17:50 (1070 min)
+    const eveningDiff = totalMins - 1070;
     const eveningIntensity = Math.exp(
-      -(eveningDiff * eveningDiff) / (2 * 32 * 32),
+      -(eveningDiff * eveningDiff) / (2 * 48 * 48),
     );
 
+    // Lunedì ha carico pieno; venerdì pomeriggio/sera più intenso per rientri weekend
     let dayWeight = 1.0;
-    if (dayOfWeek === 1) dayWeight = 0.9;
-    else if (dayOfWeek === 5) dayWeight = 0.85;
+    if (dayOfWeek === 5) {
+      dayWeight = totalMins >= 930 ? 1.12 : 0.95;
+    }
 
-    // Modula con festività/ponti/vacanze
-    const effectiveIntensity =
+    signalIntensity =
       Math.max(morningIntensity, middayIntensity, eveningIntensity) *
       dayWeight *
       holidayProfile.commuterReductionFactor;
-
-    isPeakHour = effectiveIntensity > 0.45;
-    signalIntensity = effectiveIntensity;
-
-    const speedFactor = speedKmh > 65 ? 0.8 : 1.0;
-    const urbanDensityFactor = intersectionsPerKm > 1.3 ? 1.2 : 1.0;
-    const maxCongestionDelay = Math.min(
-      6,
-      Math.max(
-        2,
-        Math.round(baseMinutes * 0.2 * speedFactor * urbanDensityFactor),
-      ),
-    );
-
-    delayMinutes =
-      Math.round(maxCongestionDelay * effectiveIntensity) +
-      holidayProfile.extraDelayMinutes;
-
-    if (delayMinutes <= 1) {
-      status = "scorrevole";
-      conditionDescription = holidayProfile.description
-        ? `Viabilità attuale: ${holidayProfile.description}`
-        : isPeakHour
-          ? "Viabilità attuale: traffico scorrevole (ora di punta regolare)"
-          : "Viabilità attuale: traffico scorrevole";
-    } else if (delayMinutes === 2) {
-      status = "moderato";
-      conditionDescription = holidayProfile.description
-        ? `Viabilità attuale: ${holidayProfile.description} (+2 min)`
-        : "Viabilità attuale: traffico moderato (+2 min rispetto al tempo base)";
-    } else if (delayMinutes <= 4) {
-      status = "rallentamenti";
-      conditionDescription = holidayProfile.description
-        ? `Viabilità attuale: ${holidayProfile.description} (+${delayMinutes} min)`
-        : `Viabilità attuale: rallentamenti verso la stazione (+${delayMinutes} min rispetto al tempo base)`;
-    } else {
-      status = "intenso";
-      conditionDescription = holidayProfile.description
-        ? `Viabilità attuale: ${holidayProfile.description} (+${delayMinutes} min)`
-        : `Viabilità attuale: traffico intenso (+${delayMinutes} min rispetto al tempo base)`;
-    }
+    isPeakHour = signalIntensity > 0.45;
   }
 
   // Attesa ai semafori reali lungo il percorso (~15-25 s l'uno in punta, ridotta fuori punta).
@@ -2089,6 +2400,137 @@ export function analyzeRouteFluency(options: {
     );
   }
   const adjustedBaseMinutes = baseMinutes + signalMinutes;
+
+  const weatherTag = weather?.label ? ` • ${weather.label}` : "";
+  const classifyTrafficStatus = (
+    delayMins: number,
+  ): "scorrevole" | "moderato" | "rallentamenti" | "intenso" => {
+    const ratio = adjustedBaseMinutes > 0 ? delayMins / adjustedBaseMinutes : 0;
+    if (delayMins <= 1) return "scorrevole";
+    if (delayMins <= 4 && ratio < 0.18) return "moderato";
+    if (delayMins <= 8 && ratio < 0.32) return "rallentamenti";
+    return "intenso";
+  };
+
+  let delayMinutes = 0;
+  let status: "scorrevole" | "moderato" | "rallentamenti" | "intenso" =
+    "scorrevole";
+  let conditionDescription = "Viabilità attuale: traffico scorrevole";
+  let trafficSource: "apple_mapkit_live" | "apple_mapkit_forecast" | "model" =
+    "model";
+
+  // ── 1. PRIORITÀ: Apple MapKit nativo su iOS (traffico LIVE con incidenti/deviazioni o storico Apple Maps) ──
+  if (appleMapKitEta && appleMapKitEta.expectedTravelTimeSeconds > 0) {
+    trafficSource = appleMapKitEta.isLive
+      ? "apple_mapkit_live"
+      : "apple_mapkit_forecast";
+    const mapKitRawMinutes = Math.max(
+      2,
+      Math.ceil(appleMapKitEta.expectedTravelTimeSeconds / 60),
+    );
+    // Su giorni futuri MapKit usa solo profili storici e non conosce la pioggia/nebbia prevista:
+    // sommiamo un margine meteo realistico se Open-Meteo prevede maltempo a quell'ora.
+    const forecastWeatherExtra =
+      !appleMapKitEta.isLive && weather && weather.baseSpeedMultiplier > 1.0
+        ? Math.round(
+            adjustedBaseMinutes * (weather.baseSpeedMultiplier - 1.0) * 0.75,
+          )
+        : 0;
+    const effectiveTotalMinutes = mapKitRawMinutes + forecastWeatherExtra;
+    delayMinutes = Math.max(0, effectiveTotalMinutes - adjustedBaseMinutes);
+    status = classifyTrafficStatus(delayMinutes);
+    if (delayMinutes >= 5) isPeakHour = true;
+
+    const livePrefix = appleMapKitEta.isLive
+      ? "Traffico live"
+      : "Viabilità prevista";
+    if (status === "scorrevole") {
+      conditionDescription = `${livePrefix}: scorrevole${weatherTag}`;
+    } else if (status === "moderato") {
+      conditionDescription = `${livePrefix}: moderato (+${delayMinutes} min${weatherTag})`;
+    } else if (status === "rallentamenti") {
+      conditionDescription = `${livePrefix}: rallentamenti (+${delayMinutes} min${weatherTag})`;
+    } else {
+      conditionDescription = `${livePrefix}: intenso (+${delayMinutes} min${weatherTag})`;
+    }
+  } else {
+    // ── 2. FALLBACK POTENZIATO: Modello dinamico + Meteo Open-Meteo + curve realistiche (nessun tetto a 6 min) ──
+    const month = dateObj.getMonth() + 1;
+    const isWinterSeason = month <= 3 || month >= 10;
+    const isDarkHour = isWinterSeason
+      ? totalMins < 420 || totalMins >= 1020 // < 07:00 o >= 17:00
+      : totalMins < 345 || totalMins >= 1230; // < 05:45 o >= 20:30
+    const hasAdverseWeather = Boolean(
+      weather && weather.baseSpeedMultiplier > 1.0,
+    );
+    const darkWeatherBoost = isDarkHour && hasAdverseWeather ? 0.08 : 0;
+
+    const weatherBaseDelay = hasAdverseWeather
+      ? Math.max(
+          1,
+          Math.round(
+            baseMinutes *
+              (weather!.baseSpeedMultiplier - 1.0 + darkWeatherBoost),
+          ),
+        )
+      : 0;
+
+    if (holidayProfile.isHoliday || isWeekend) {
+      delayMinutes = holidayProfile.extraDelayMinutes + weatherBaseDelay;
+      status = classifyTrafficStatus(delayMinutes);
+      if (delayMinutes > 1) {
+        conditionDescription = holidayProfile.description
+          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
+          : `Viabilità: rallentamenti (+${delayMinutes} min${weatherTag})`;
+        isPeakHour = delayMinutes >= 4;
+      } else {
+        conditionDescription = holidayProfile.isHoliday
+          ? `Viabilità: ${holidayProfile.description}${weatherTag}`
+          : `Viabilità: traffico scorrevole${weatherTag}`;
+        isPeakHour = false;
+      }
+    } else {
+      const speedFactor = speedKmh > 75 ? 0.85 : 1.0;
+      const urbanDensityFactor = intersectionsPerKm > 1.25 ? 1.2 : 1.0;
+      // Nessun tetto artificiale a 6 min: scala in proporzione alla durata della tratta (fino al ~60%)
+      const maxCongestionDelay = Math.min(
+        Math.max(12, Math.round(baseMinutes * 0.6)),
+        Math.max(
+          4,
+          Math.round(baseMinutes * 0.42 * speedFactor * urbanDensityFactor),
+        ),
+      );
+      const weatherCongestionMult = weather?.congestionMultiplier ?? 1.0;
+      const congestionDelay = Math.round(
+        maxCongestionDelay * signalIntensity * weatherCongestionMult,
+      );
+
+      delayMinutes =
+        congestionDelay + weatherBaseDelay + holidayProfile.extraDelayMinutes;
+      status = classifyTrafficStatus(delayMinutes);
+      if (delayMinutes >= 5) isPeakHour = true;
+
+      if (status === "scorrevole") {
+        conditionDescription = holidayProfile.description
+          ? `Viabilità: ${holidayProfile.description}${weatherTag}`
+          : isPeakHour
+            ? `Viabilità: traffico scorrevole (ora di punta regolare${weatherTag})`
+            : `Viabilità: traffico scorrevole${weatherTag}`;
+      } else if (status === "moderato") {
+        conditionDescription = holidayProfile.description
+          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
+          : `Viabilità: traffico moderato (+${delayMinutes} min${weatherTag})`;
+      } else if (status === "rallentamenti") {
+        conditionDescription = holidayProfile.description
+          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
+          : `Viabilità: rallentamenti verso la stazione (+${delayMinutes} min${weatherTag})`;
+      } else {
+        conditionDescription = holidayProfile.description
+          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
+          : `Viabilità: traffico intenso (+${delayMinutes} min${weatherTag})`;
+      }
+    }
+  }
 
   // Somma sempre i minuti di traffico alla tempistica base
   const finalMinutes = Math.max(2, adjustedBaseMinutes + delayMinutes);
@@ -2111,6 +2553,8 @@ export function analyzeRouteFluency(options: {
     isPeakHour,
     mainRoads: resolvedMainRoads,
     speedKmh,
+    trafficSource,
+    weatherLabel: weather?.label || undefined,
   };
 }
 
@@ -2622,13 +3066,27 @@ export async function calculateDrivingEstimate(
 
     if (coordsOrigin && coordsStation) {
       const isKnownFrontPlaza = Boolean(findKnownStationInfo(station));
-      const routeData = await fetchRealRoadRoute(
-        coordsOrigin.lat,
-        coordsOrigin.lon,
-        coordsStation.lat,
-        coordsStation.lon,
-        isKnownFrontPlaza,
-      );
+      const midLat = (coordsOrigin.lat + coordsStation.lat) / 2;
+      const midLon = (coordsOrigin.lon + coordsStation.lon) / 2;
+
+      const [routeData, routeWeather, appleMapKitEta] = await Promise.all([
+        fetchRealRoadRoute(
+          coordsOrigin.lat,
+          coordsOrigin.lon,
+          coordsStation.lat,
+          coordsStation.lon,
+          isKnownFrontPlaza,
+        ),
+        fetchRouteDrivingWeather(midLat, midLon, targetDate, targetTimeStr),
+        fetchAppleMapKitTrafficETA(
+          coordsOrigin.lat,
+          coordsOrigin.lon,
+          coordsStation.lat,
+          coordsStation.lon,
+          targetDate,
+          targetTimeStr,
+        ),
+      ]);
 
       if (routeData) {
         const fluency = analyzeRouteFluency({
@@ -2647,6 +3105,8 @@ export async function calculateDrivingEstimate(
           targetDate,
           stationName: coordsStation.name,
           originName: origin,
+          weather: routeWeather,
+          appleMapKitEta,
         });
 
         return {
@@ -2660,6 +3120,8 @@ export async function calculateDrivingEstimate(
           isPeakHour: fluency.isPeakHour,
           mainRoads: fluency.mainRoads,
           fluencyStatus: fluency.status,
+          trafficSource: fluency.trafficSource,
+          weatherLabel: fluency.weatherLabel,
         };
       }
 
@@ -2680,6 +3142,8 @@ export async function calculateDrivingEstimate(
         targetDate,
         stationName: coordsStation.name,
         originName: origin,
+        weather: routeWeather,
+        appleMapKitEta,
       });
 
       return {
@@ -2692,6 +3156,8 @@ export async function calculateDrivingEstimate(
         trafficCondition: fluency.conditionDescription,
         isPeakHour: fluency.isPeakHour,
         fluencyStatus: fluency.status,
+        trafficSource: fluency.trafficSource,
+        weatherLabel: fluency.weatherLabel,
       };
     }
   } catch {}

@@ -1411,7 +1411,28 @@ async function computeOutboundItinerary(
             },
           ];
           let prelimLectureStatus: CommuterItinerary['lectureTimeStatus'] | undefined;
-          if (!prelimIsFinished) {
+          const isPrelimWeekday = targetDate.getDay() !== 0 && targetDate.getDay() !== 6;
+          if (prelimIsFinished && isPrelimWeekday) {
+            const roomSub = targetLecture.buildingName
+              ? `${targetLecture.room} • ${targetLecture.buildingName}`
+              : targetLecture.room;
+            const arrTimeStr = minutesToTime(prelimClassArrM);
+            prelimLegs.push({
+              id: 'lecture-leg',
+              type: 'destination',
+              title: `Arrivo in aula: ${targetLecture.subject}`,
+              subtitle: roomSub,
+              startTime: arrTimeStr,
+              endTime: arrTimeStr,
+              durationMinutes: 0,
+              details: {
+                notes: 'Lezione terminata',
+                badgeText: 'Lezione terminata',
+                badgeColor: '#94a3b8',
+                badgeBg: 'rgba(148, 163, 184, 0.16)',
+              },
+            });
+          } else if (!prelimIsFinished) {
             if (prelimIsLate) {
               const remM = Math.max(1, preLectureEndM - prelimClassArrM);
               const remBadge = `${formatMinutesToHours(remM)} rimanenti`;
@@ -1595,9 +1616,31 @@ async function computeOutboundItinerary(
       },
     });
 
+    const isOutboundWeekday = targetDate.getDay() !== 0 && targetDate.getDay() !== 6;
     if (isLectureFinished) {
-      // Se la lezione è già finita al momento in cui l'utente arriva in aula o al momento attuale,
-      // all'andata la card dell'aula NON deve uscire tra le tappe del viaggio
+      // Nei giorni feriali a lezione terminata mostra comunque la tappa finale di arrivo in aula
+      // con l'orario di arrivo stimato (non quello di lezione) e il badge "Lezione terminata"
+      if (isOutboundWeekday) {
+        const roomSub = targetLecture.buildingName
+          ? `${targetLecture.room} • ${targetLecture.buildingName}`
+          : targetLecture.room;
+        const arrTimeStr = minutesToTime(resolvedClassroomArrivalMins);
+        legs.push({
+          id: 'lecture-leg',
+          type: 'destination',
+          title: `Arrivo in aula: ${targetLecture.subject}`,
+          subtitle: roomSub,
+          startTime: arrTimeStr,
+          endTime: arrTimeStr,
+          durationMinutes: 0,
+          details: {
+            notes: 'Lezione terminata',
+            badgeText: 'Lezione terminata',
+            badgeColor: '#94a3b8',
+            badgeBg: 'rgba(148, 163, 184, 0.16)',
+          },
+        });
+      }
     } else if (isLateArrival) {
       // Arrivo a lezione già in corso: la tappa diventa "Arrivo a lezione" con badge dei minuti rimanenti
       const remainingMins = Math.max(1, lectureEndMins - resolvedClassroomArrivalMins);
@@ -1730,11 +1773,14 @@ async function computeOutboundItinerary(
       : selectedIndex;
   const standardOutboundTrain = availableTrains[recommendedStdIdx] || train;
 
+  const hasDayOutboundPreference =
+    Boolean(forcedPreferredTrain) || dayOutboundPrefs.length > 0;
   let smartOutboundRecommendation: SmartOutboundRecommendation | undefined = undefined;
   if (
     targetLecture &&
     activeTransitSolution &&
     smartOutboundEnabled &&
+    !hasDayOutboundPreference &&
     maxLateArrivalMinutes > 0 &&
     availableTrains.length > 1
   ) {
@@ -2852,6 +2898,28 @@ async function computeReturnItinerary(
         : activeTransitMins;
       initialStartMins = startTransitMins;
 
+      const isReturnWeekday = targetDate.getDay() !== 0 && targetDate.getDay() !== 6;
+      if (isReturnWeekday) {
+        const lectureRoomSubtitle = targetLecture.buildingName
+          ? `${targetLecture.room} • ${targetLecture.buildingName}`
+          : targetLecture.room;
+        legs.push({
+          id: 'leave-lecture-leg',
+          type: 'destination',
+          title: `Partenza da aula: ${targetLecture.subject}`,
+          subtitle: lectureRoomSubtitle,
+          startTime: minutesToTime(startTransitMins),
+          endTime: minutesToTime(startTransitMins),
+          durationMinutes: 0,
+          details: {
+            notes: 'Lezione terminata',
+            badgeText: 'Lezione terminata',
+            badgeColor: '#94a3b8',
+            badgeBg: 'rgba(148, 163, 184, 0.16)',
+          },
+        });
+      }
+
       legs.push({
         id: 'return-transit-leg',
         type: isWalkLeg ? 'walk' : 'transit',
@@ -3263,12 +3331,15 @@ async function computeReturnItinerary(
     : 0;
   const standardTrain = availableTrains[resolvedStandardIdx] || train;
 
+  const hasDayReturnPreference =
+    Boolean(forcedPreferredTrain) || dayReturnPrefs.length > 0;
   let smartReturnRecommendation: SmartReturnRecommendation | undefined = undefined;
 
   if (
     targetLecture &&
     activeTransitSolution &&
     smartReturnEnabled &&
+    !hasDayReturnPreference &&
     maxEarlyLeaveMinutes > 0 &&
     availableTrains.length > 1
   ) {
@@ -3827,7 +3898,12 @@ let warmViaggioSnapshot: ViaggioStartupSnapshot | null = null;
 let inFlightStartupPrefetch: Promise<ViaggioStartupSnapshot | null> | null = null;
 
 const PERSISTED_ITINERARIES_CACHE_KEY = 'studici_itineraries_cache_v6';
-const PERSISTED_ITINERARY_TTL_MS = 24 * 60 * 60 * 1000; // 24 ore
+const PERSISTED_ITINERARY_TTL_MS = 24 * 60 * 60 * 1000; // 24 ore (giorni futuri: orari programmati)
+/**
+ * Oltre questa soglia i dati "live" (ritardi, treno in corsa, tabellone mezzi) non sono più affidabili:
+ * la cache del giorno corrente non viene mostrata e la UI mostra "Calcolo tempi..." fino al ricalcolo.
+ */
+export const VIAGGIO_STALE_DATA_MS = 3 * 60 * 60 * 1000; // 3 ore
 let persistedItinerariesMemory: Record<
   string,
   { timestamp: number; itinerary: CommuterItinerary }
@@ -3914,9 +3990,16 @@ export async function loadPersistedItinerariesCache(): Promise<
       persistedItinerariesMemory = raw ? JSON.parse(raw) : {};
     }
     const now = Date.now();
+    const todayIdx = new Date().getDay();
     const valid: Record<string, CommuterItinerary> = {};
     for (const [k, entry] of Object.entries(persistedItinerariesMemory || {})) {
-      if (entry && entry.itinerary && now - (entry.timestamp || 0) < PERSISTED_ITINERARY_TTL_MS) {
+      if (!entry || !entry.itinerary) continue;
+      // Chiave: `${direzione}_${giorno}_...`. Per il giorno corrente la cache vale poche ore
+      // (ritardi e stato treni); per gli altri giorni restano validi gli orari programmati.
+      const keyDay = parseInt(k.split('_')[1] || '', 10);
+      const ttl =
+        keyDay === todayIdx ? VIAGGIO_STALE_DATA_MS : PERSISTED_ITINERARY_TTL_MS;
+      if (now - (entry.timestamp || 0) < ttl) {
         valid[k] = entry.itinerary;
       }
     }

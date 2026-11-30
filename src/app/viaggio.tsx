@@ -6,6 +6,7 @@ import Constants, { ExecutionEnvironment } from "expo-constants";
 import { useFocusEffect } from "expo-router";
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -18,7 +19,6 @@ import {
   Alert,
   Animated,
   AppState,
-  LayoutChangeEvent,
   Linking,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -53,15 +53,32 @@ import {
 } from "@/constants/theme";
 import { useTheme } from "@/context/ThemeContext";
 import { CommuterConfigModal } from "../components/CommuterConfigModal";
+import { FriendsSheet } from "../components/FriendsSheet";
 import { DisruptionsRegistryModal } from "../components/DisruptionsRegistryModal";
 import { NativeActionButton } from "../components/NativeActionButton";
 import { TrainRouteProgress } from "../components/TrainRouteProgress";
 import {
+  clearTransitCardMemoryCache,
   OptimalTransitTimingUpdate,
   TransitBoardCard,
 } from "../components/TransitBoardCard";
+import { clearTransitBoardMemoryCache } from "../utils/transitBoardService";
 import { CommuterConfig, CommuterItinerary, TripLeg } from "../types/commuter";
+import { FriendsSnapshot } from "../types/commuterRoom";
 import { DisruptionCategory, DisruptionEvent } from "../types/disruptions";
+import {
+  buildMyRoomCampusWindow,
+  cleanTrainDigits,
+  computeRoomMatchesForDay,
+  ensureMyFriendProfile,
+  formatBoardingRelationLabel,
+  getCachedFriendsSnapshotSync,
+  getFriendsShareKey,
+  loadFriendsState,
+  publishMyDayPlan,
+  refreshFriends,
+  subscribeToFriends,
+} from "../utils/commuterFriendsService";
 import { refreshAppleCalendarIfConfigured } from "../utils/appleCalendar";
 import {
   clearPersistedItinerariesCache,
@@ -77,6 +94,7 @@ import {
   resolveAutoTargetClass as getAutoTargetClass,
   resolveViaggioTargetContext,
   savePersistedItineraryEntry,
+  VIAGGIO_STALE_DATA_MS,
 } from "../utils/commuterOptimizer";
 import {
   getCommuterConfig,
@@ -464,6 +482,33 @@ function LectureCard({
 
 const getDayClasses = getDayClassesForWeekday;
 
+interface AdjacentDayMemoProps {
+  dayIdx: number;
+  direction: "outbound" | "return";
+  cachedItin: CommuterItinerary | null | undefined;
+  classesSig: string;
+  themePrimary: string;
+  disruptionsSig: number;
+  scheduleHydrated: boolean;
+  excludedSize: number;
+  renderContent: () => React.ReactNode;
+}
+
+const MemoizedAdjacentDayPage = memo(
+  function MemoizedAdjacentDayPage({ renderContent }: AdjacentDayMemoProps) {
+    return <>{renderContent()}</>;
+  },
+  (prev, next) =>
+    prev.dayIdx === next.dayIdx &&
+    prev.direction === next.direction &&
+    prev.cachedItin === next.cachedItin &&
+    prev.classesSig === next.classesSig &&
+    prev.themePrimary === next.themePrimary &&
+    prev.disruptionsSig === next.disruptionsSig &&
+    prev.scheduleHydrated === next.scheduleHydrated &&
+    prev.excludedSize === next.excludedSize,
+);
+
 export default function ViaggioScreen() {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
@@ -564,6 +609,45 @@ export default function ViaggioScreen() {
     activeClassIdxRef.current = selectedClassIndex;
   }, [selectedClassIndex]);
   const [configModalVisible, setConfigModalVisible] = useState(false);
+
+  // Amici di viaggio (richiesta/accettazione, match su stesso treno e pause in sede)
+  const [friendsSnap, setFriendsSnap] = useState<FriendsSnapshot>(() =>
+    getCachedFriendsSnapshotSync(),
+  );
+  const roomSession = friendsSnap.identity;
+  const roomDoc = friendsSnap.room;
+  const [roomModalVisible, setRoomModalVisible] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    loadFriendsState()
+      .then((snap) => {
+        if (!mounted) return;
+        setFriendsSnap(snap);
+        if (snap.identity) {
+          refreshFriends(false).catch(() => {});
+        }
+        ensureMyFriendProfile({
+          avatarColor: theme.primary,
+          config: configCacheRef.current,
+        }).catch(() => {});
+      })
+      .catch(() => {});
+    const unsub = subscribeToFriends((snap) => {
+      if (!mounted) return;
+      setFriendsSnap(snap);
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [theme.primary]);
+
+  const friendsShareKey = useMemo(
+    () => getFriendsShareKey(friendsSnap),
+    [friendsSnap],
+  );
+
   const [lastUpdated, setLastUpdated] = useState<Date | null>(() =>
     initialStartupSeed ? new Date(initialStartupSeed.timestamp) : new Date(),
   );
@@ -844,114 +928,69 @@ export default function ViaggioScreen() {
     };
   }, [initialTodayDayIdx]);
 
-  // Animazione fluida a scorrimento dello slider dei giorni della settimana (sincronizzato al pager)
-  const segmentLayouts = useRef<{
-    [key: number]: { x: number; width: number };
-  }>({});
-  const [sliderPillAnim] = useState(() => new Animated.Value(0));
-  const [sliderWidthAnim] = useState(() => new Animated.Value(44));
-  const initialIsWeekend = initialWeekdayIndex >= 5;
-  const [weekendPillAnim] = useState(
-    () => new Animated.Value(initialIsWeekend ? 1 : 0),
+  // Animazione nativa (useNativeDriver: true) dello slider giorni sincronizzata al pager orizzontale
+  const [sliderBarWidth, setSliderBarWidth] = useState(0);
+  const [pendingTargetPageIdx, setPendingTargetPageIdx] = useState<
+    number | null
+  >(null);
+  const dayPressCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
   );
   const [pagerScrollAnim] = useState(
     () => new Animated.Value(initialWeekdayIndex * 390),
   );
-  const [sliderReady, setSliderReady] = useState(false);
-  const initialSliderPositioned = useRef(false);
 
-  const handleSegmentLayout = useCallback(
-    (idx: number, e: LayoutChangeEvent) => {
-      const { x, width } = e.nativeEvent.layout;
-      segmentLayouts.current[idx] = { x, width };
-
-      if (idx === activeWeekdayIndexRef.current) {
-        sliderPillAnim.setValue(x);
-        sliderWidthAnim.setValue(width);
-        if (!initialSliderPositioned.current) {
-          weekendPillAnim.setValue(idx >= 5 ? 1 : 0);
-          initialSliderPositioned.current = true;
-          setSliderReady(true);
-        }
-      }
-    },
-    [sliderPillAnim, sliderWidthAnim, weekendPillAnim],
+  const handlePagerScroll = useMemo(
+    () =>
+      Animated.event(
+        [{ nativeEvent: { contentOffset: { x: pagerScrollAnim } } }],
+        { useNativeDriver: true },
+      ),
+    [pagerScrollAnim],
   );
 
-  const handlePagerScroll = useCallback(
-    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const offsetX = e.nativeEvent.contentOffset.x;
-      if (screenWidth <= 0) return;
-      pagerScrollAnim.setValue(offsetX);
-      const progress = Math.max(0, Math.min(6, offsetX / screenWidth));
-      const baseIdx = Math.floor(progress);
-      const nextIdx = Math.min(baseIdx + 1, 6);
-      const frac = progress - baseIdx;
-
-      const baseLayout = segmentLayouts.current[baseIdx];
-      const nextLayout = segmentLayouts.current[nextIdx];
-
-      if (baseLayout && nextLayout) {
-        const currentX = baseLayout.x + (nextLayout.x - baseLayout.x) * frac;
-        const currentW =
-          baseLayout.width + (nextLayout.width - baseLayout.width) * frac;
-        sliderPillAnim.setValue(currentX);
-        sliderWidthAnim.setValue(currentW);
-      }
-
-      // Transizione cromatica continua in live tra feriali e weekend
-      const weekendFactor = Math.max(0, Math.min(1, (progress - 4.2) / 0.6));
-      weekendPillAnim.setValue(weekendFactor);
-    },
-    [
-      screenWidth,
-      sliderPillAnim,
-      sliderWidthAnim,
-      weekendPillAnim,
-      pagerScrollAnim,
-    ],
-  );
+  const commitSelectedPage = useCallback((pageIndex: number) => {
+    if (dayPressCommitTimerRef.current) {
+      clearTimeout(dayPressCommitTimerRef.current);
+      dayPressCommitTimerRef.current = null;
+    }
+    if (pageIndex < 0 || pageIndex >= WEEKDAYS.length) return;
+    const targetDayIdx = WEEKDAYS[pageIndex].dayIdx;
+    setPendingTargetPageIdx(null);
+    if (targetDayIdx !== activeDayIdxRef.current) {
+      activeDayIdxRef.current = targetDayIdx;
+      activeWeekdayIndexRef.current = pageIndex;
+      setSelectedDayIdx(targetDayIdx);
+      handleDayChangeRef.current(targetDayIdx);
+    }
+  }, []);
 
   const handleMomentumScrollEnd = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (screenWidth <= 0) return;
       const offsetX = e.nativeEvent.contentOffset.x;
       const pageIndex = Math.round(offsetX / screenWidth);
-      if (pageIndex >= 0 && pageIndex < WEEKDAYS.length) {
-        const targetDayIdx = WEEKDAYS[pageIndex].dayIdx;
-
-        pagerScrollAnim.setValue(pageIndex * screenWidth);
-        const target = segmentLayouts.current[pageIndex];
-        if (target) {
-          sliderPillAnim.setValue(target.x);
-          sliderWidthAnim.setValue(target.width);
-        }
-        weekendPillAnim.setValue(pageIndex >= 5 ? 1 : 0);
-
-        if (targetDayIdx !== activeDayIdxRef.current) {
-          activeDayIdxRef.current = targetDayIdx;
-          activeWeekdayIndexRef.current = pageIndex;
-          setSelectedDayIdx(targetDayIdx);
-          handleDayChangeRef.current(targetDayIdx);
-        }
-      }
+      commitSelectedPage(pageIndex);
     },
-    [
-      screenWidth,
-      sliderPillAnim,
-      sliderWidthAnim,
-      weekendPillAnim,
-      pagerScrollAnim,
-    ],
+    [screenWidth, commitSelectedPage],
   );
 
   useEffect(() => {
+    return () => {
+      if (dayPressCommitTimerRef.current) {
+        clearTimeout(dayPressCommitTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!initialPagerPositioned.current && screenWidth > 0) {
+      pagerScrollAnim.setValue(initialWeekdayIndex * screenWidth);
       if (initialWeekdayIndex > 0) {
         horizontalPagerRef.current?.scrollTo({
           x: initialWeekdayIndex * screenWidth,
           animated: false,
         });
-        pagerScrollAnim.setValue(initialWeekdayIndex * screenWidth);
       }
       initialPagerPositioned.current = true;
     }
@@ -1047,9 +1086,41 @@ export default function ViaggioScreen() {
     [centerSelectedTrain, sliderLayoutContextKey],
   );
 
+  const [trainSlideAnim] = useState(() => new Animated.Value(0));
+  const [trainOpacityAnim] = useState(() => new Animated.Value(1));
+
+  const triggerTrainSlideTransition = useCallback(
+    (dir: -1 | 1) => {
+      trainSlideAnim.stopAnimation();
+      trainOpacityAnim.stopAnimation();
+      // dir = -1 (Treno prima): entra da sinistra (-22 -> 0)
+      // dir = +1 (Treno dopo): entra da destra (+22 -> 0)
+      trainSlideAnim.setValue(dir * 22);
+      trainOpacityAnim.setValue(0.35);
+      Animated.parallel([
+        Animated.timing(trainSlideAnim, {
+          toValue: 0,
+          duration: 190,
+          useNativeDriver: true,
+        }),
+        Animated.timing(trainOpacityAnim, {
+          toValue: 1,
+          duration: 190,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    },
+    [trainSlideAnim, trainOpacityAnim],
+  );
+
+  const hasCenteredSliderContextRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (activeSliderTrainNumber) {
-      scheduleCenterSelectedTrain(activeSliderTrainNumber, 0, false);
+      const shouldAnimate =
+        hasCenteredSliderContextRef.current === sliderLayoutContextKey;
+      hasCenteredSliderContextRef.current = sliderLayoutContextKey;
+      scheduleCenterSelectedTrain(activeSliderTrainNumber, 0, shouldAnimate);
     }
     return () => {
       if (centerTrainTimerRef.current) {
@@ -1062,6 +1133,7 @@ export default function ViaggioScreen() {
     direction,
     selectedDayIdx,
     availableTrainsKey,
+    sliderLayoutContextKey,
     scheduleCenterSelectedTrain,
   ]);
 
@@ -1185,6 +1257,116 @@ export default function ViaggioScreen() {
     const d = getWeekdayDate(selectedDayIdx);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }, [selectedDayIdx]);
+
+  // Helper lezioni attive (non escluse) per un giorno specifico — usato per Stanza Pendolari
+  const getActiveClassesForDay = useCallback(
+    (dayIdx: number): ClassEvent[] => {
+      const classes = getDayClasses(dayIdx, schedule, manualEvents, defaultTabUrl);
+      const schedDayIdx = jsDayToScheduleDayIndex(dayIdx);
+      return classes.filter((c) => !isLessonExcluded(schedDayIdx, c, excludedSet));
+    },
+    [schedule, manualEvents, defaultTabUrl, excludedSet],
+  );
+
+  const activeDayClassesForRoom = useMemo(
+    () => getActiveClassesForDay(selectedDayIdx),
+    [getActiveClassesForDay, selectedDayIdx],
+  );
+
+  const myRoomCampusWindow = useMemo(
+    () => buildMyRoomCampusWindow(activeDayClassesForRoom),
+    [activeDayClassesForRoom],
+  );
+
+  const syncMyRoomPlanNow = useCallback(() => {
+    if (!roomSession || !config) return;
+    publishMyDayPlan({
+      dayIdx: selectedDayIdx,
+      dateIso: selectedDateIso,
+      direction,
+      itinerary,
+      activeClasses: activeDayClassesForRoom,
+      config,
+    }).catch(() => {});
+
+    // Se in cache abbiamo già anche la direzione opposta per lo stesso giorno, pubblichiamola
+    // così i compagni vedono subito sia Andata che Ritorno
+    const oppDir: "outbound" | "return" =
+      direction === "outbound" ? "return" : "outbound";
+    const oppItin =
+      itinerariesCacheRef.current[`${oppDir}_${selectedDayIdx}_auto`] ||
+      itinerariesByDay[`${oppDir}_${selectedDayIdx}`] ||
+      null;
+    if (oppItin?.liveTrain) {
+      publishMyDayPlan({
+        dayIdx: selectedDayIdx,
+        dateIso: selectedDateIso,
+        direction: oppDir,
+        itinerary: oppItin,
+        activeClasses: activeDayClassesForRoom,
+        config,
+      }).catch(() => {});
+    }
+  }, [
+    roomSession,
+    config,
+    selectedDayIdx,
+    selectedDateIso,
+    direction,
+    itinerary,
+    activeDayClassesForRoom,
+    itinerariesByDay,
+  ]);
+
+  // Pubblicazione automatica debounced del proprio treno e fascia in sede nella stanza pendolari
+  useEffect(() => {
+    if (!roomSession || !config) return;
+    const timer = setTimeout(() => {
+      syncMyRoomPlanNow();
+    }, 1100);
+    return () => clearTimeout(timer);
+  }, [
+    roomSession,
+    config,
+    selectedDayIdx,
+    selectedDateIso,
+    direction,
+    itinerary?.liveTrain?.trainNumber,
+    itinerary?.liveTrain?.departureTimePlanned,
+    config?.trainPreferences,
+    activeDayClassesForRoom,
+    friendsShareKey,
+    syncMyRoomPlanNow,
+  ]);
+
+  const roomDayMatches = useMemo(
+    () =>
+      computeRoomMatchesForDay({
+        room: roomDoc,
+        myMemberId: roomSession?.code || null,
+        dayIdx: selectedDayIdx,
+        activeDirection: direction,
+        myActiveItinerary: itinerary,
+        myConfig: config,
+        myCampusWindow: myRoomCampusWindow,
+      }),
+    [
+      roomDoc,
+      roomSession?.code,
+      selectedDayIdx,
+      direction,
+      itinerary,
+      config,
+      myRoomCampusWindow,
+    ],
+  );
+
+  const activeExactTrainMatches =
+    direction === "outbound"
+      ? roomDayMatches.exactOutboundMatches
+      : roomDayMatches.exactReturnMatches;
+
+  const pendingFriendRequestsCount = friendsSnap.incoming.length;
 
   // Eventi e scioperi previsti per la data selezionata e filtrati per reale sovrapposizione con orari/durata del viaggio
   const currentDayDisruptions = useMemo(() => {
@@ -1993,12 +2175,51 @@ export default function ViaggioScreen() {
       }
 
       invalidateViaggioStartupSnapshot();
+      const coreRouteChanged =
+        !prevCfg ||
+        prevCfg.departureStation?.code !== nextCfg.departureStation?.code ||
+        prevCfg.arrivalStation?.code !== nextCfg.arrivalStation?.code ||
+        prevCfg.originAddress !== nextCfg.originAddress ||
+        Boolean(prevCfg.carLeg?.enabled) !== Boolean(nextCfg.carLeg?.enabled) ||
+        prevCfg.carLeg?.durationMinutes !== nextCfg.carLeg?.durationMinutes ||
+        prevCfg.carLeg?.parkingBufferMinutes !==
+          nextCfg.carLeg?.parkingBufferMinutes ||
+        prevCfg.bufferMinutes !== nextCfg.bufferMinutes ||
+        Boolean(prevCfg.includeIntercity) !==
+          Boolean(nextCfg.includeIntercity) ||
+        (prevCfg.transitLeg?.preferredMode || "auto") !==
+          (nextCfg.transitLeg?.preferredMode || "auto") ||
+        Boolean(prevCfg.enabled) !== Boolean(nextCfg.enabled);
+
       const prevPrefsJson = JSON.stringify(prevCfg?.trainPreferences || {});
       const nextPrefsJson = JSON.stringify(nextCfg.trainPreferences || {});
       const prefsChanged = prevPrefsJson !== nextPrefsJson;
 
       configCacheRef.current = nextCfg;
       setConfig(nextCfg);
+
+      if (coreRouteChanged) {
+        clearPersistedItinerariesCache();
+        clearTransitBoardMemoryCache();
+        clearTransitCardMemoryCache();
+        refreshLiveTrenitaliaCache();
+        itinerariesCacheRef.current = {};
+        setItinerariesByDay({});
+        pendingTrainRef.current = null;
+        setPendingTrainNumber(null);
+        selectedTrainOffsetRef.current = 0;
+        selectedTrainNumberRef.current = null;
+        setSelectedTrainOffset(0);
+        setSelectedTrainNumber(null);
+        hasCenteredSliderContextRef.current = null;
+        setItinerary(null);
+        setLoading(true);
+        loadData(false, false, {
+          selectedTrainOffset: 0,
+          selectedTrainNumber: null,
+        });
+        return;
+      }
 
       if (prefsChanged) {
         const diffSlots = getPreferredTrainDiffSlotKeys(
@@ -2036,20 +2257,67 @@ export default function ViaggioScreen() {
     return () => unsub();
   }, [loadData]);
 
+  // Dati "vecchi": se l'app (o la tab) resta ferma oltre la soglia, la cache in memoria non viene più
+  // mostrata (treni/ritardi di ore prima): si azzera tutto e compare "Calcolo tempi..." fino al ricalcolo.
+  const lastDataAtRef = useRef<number>(0);
+  useEffect(() => {
+    lastDataAtRef.current = lastUpdated ? lastUpdated.getTime() : Date.now();
+  }, [lastUpdated]);
+
+  const resetStaleViaggioData = useCallback(() => {
+    invalidateViaggioStartupSnapshot();
+    clearPersistedItinerariesCache();
+    itinerariesCacheRef.current = {};
+    setItinerariesByDay({});
+    pendingTrainRef.current = null;
+    setPendingTrainNumber(null);
+    selectedTrainOffsetRef.current = 0;
+    selectedTrainNumberRef.current = null;
+    setSelectedTrainOffset(0);
+    setSelectedTrainNumber(null);
+    activeClassIdxRef.current = null;
+    setSelectedClassIndex(null);
+    setItinerary(null);
+    setLoading(true);
+    lastDataAtRef.current = Date.now();
+    const today = new Date().getDay();
+    if (activeDayIdxRef.current !== today) {
+      handleDayPressRef.current(today);
+    }
+    loadData(false, false);
+  }, [loadData]);
+
+  const isViaggioDataStale = useCallback(
+    () => Date.now() - lastDataAtRef.current > VIAGGIO_STALE_DATA_MS,
+    [],
+  );
+
   useFocusEffect(
     useCallback(() => {
-      loadData();
+      if (isViaggioDataStale()) {
+        resetStaleViaggioData();
+      } else {
+        loadData();
+      }
+      refreshFriends(false).catch(() => {});
       // Aggiornamento automatico sincronizzato di treni, ritardi e mezzi ogni minuto (60 secondi)
       // Eseguito solo quando è visualizzato il giorno odierno (i giorni futuri sono programmati statici)
       const id = setInterval(() => {
         // Non interrompere il caricamento di un treno appena selezionato dall'utente
         if (pendingTrainRef.current) return;
+        refreshFriends(false).catch(() => {});
         if (activeDayIdxRef.current !== new Date().getDay()) return;
         loadData(true, true);
       }, 60000);
       const appStateSub = AppState.addEventListener("change", (nextState) => {
         if (nextState === "active") {
-          if (!pendingTrainRef.current && activeDayIdxRef.current === new Date().getDay()) {
+          refreshFriends(false).catch(() => {});
+          if (isViaggioDataStale()) {
+            resetStaleViaggioData();
+          } else if (
+            !pendingTrainRef.current &&
+            activeDayIdxRef.current === new Date().getDay()
+          ) {
             loadData(true, true);
           }
           refreshAppleCalendarIfConfigured().catch(() => {});
@@ -2059,7 +2327,7 @@ export default function ViaggioScreen() {
         clearInterval(id);
         appStateSub.remove();
       };
-    }, [loadData]),
+    }, [loadData, isViaggioDataStale, resetStaleViaggioData]),
   );
 
   const findCachedItineraryForContext = useCallback(
@@ -2152,40 +2420,31 @@ export default function ViaggioScreen() {
 
   const handleDayPress = (dayIdx: number) => {
     const pageIdx = WEEKDAYS.findIndex((w) => w.dayIdx === dayIdx);
-    if (pageIdx >= 0) {
-      activeWeekdayIndexRef.current = pageIdx;
-      setSelectedDayIdx(dayIdx);
-      const target = segmentLayouts.current[pageIdx];
-      if (target) {
-        Animated.parallel([
-          Animated.spring(sliderPillAnim, {
-            toValue: target.x,
-            useNativeDriver: false,
-            bounciness: 0,
-          }),
-          Animated.spring(sliderWidthAnim, {
-            toValue: target.width,
-            useNativeDriver: false,
-            bounciness: 0,
-          }),
-          Animated.timing(weekendPillAnim, {
-            toValue: pageIdx >= 5 ? 1 : 0,
-            duration: 200,
-            useNativeDriver: false,
-          }),
-          Animated.spring(pagerScrollAnim, {
-            toValue: pageIdx * screenWidth,
-            useNativeDriver: false,
-            bounciness: 0,
-          }),
-        ]).start();
-      }
+    if (pageIdx < 0) return;
+
+    if (dayIdx === activeDayIdxRef.current) {
       horizontalPagerRef.current?.scrollTo({
         x: pageIdx * screenWidth,
         animated: true,
       });
-      handleDayChange(dayIdx);
+      return;
     }
+
+    // Monta subito la pagina di destinazione (se fuori finestra ±1), avvia lo scroll nativo fluido
+    // e rimanda il re-render/ricalcolo pesante a fine animazione (zero frame droppati).
+    setPendingTargetPageIdx(pageIdx);
+    horizontalPagerRef.current?.scrollTo({
+      x: pageIdx * screenWidth,
+      animated: true,
+    });
+
+    if (dayPressCommitTimerRef.current) {
+      clearTimeout(dayPressCommitTimerRef.current);
+    }
+    dayPressCommitTimerRef.current = setTimeout(() => {
+      dayPressCommitTimerRef.current = null;
+      commitSelectedPage(pageIdx);
+    }, 320);
   };
 
   useEffect(() => {
@@ -2226,6 +2485,64 @@ export default function ViaggioScreen() {
     });
   };
 
+  const handleSelectRoomTrainMatch = (
+    trainNumber: string,
+    targetDir: "outbound" | "return",
+    targetDayIdx: number,
+  ) => {
+    const sameDay = targetDayIdx === selectedDayIdx;
+    const sameDir = targetDir === direction;
+
+    if (sameDay && sameDir) {
+      handleSelectTrainChip(trainNumber);
+      return;
+    }
+
+    if (!sameDay) {
+      const pageIdx = WEEKDAYS.findIndex((w) => w.dayIdx === targetDayIdx);
+      if (pageIdx >= 0) {
+        activeWeekdayIndexRef.current = pageIdx;
+        activeDayIdxRef.current = targetDayIdx;
+        setSelectedDayIdx(targetDayIdx);
+        horizontalPagerRef.current?.scrollTo({
+          x: pageIdx * screenWidth,
+          animated: true,
+        });
+      }
+    }
+
+    directionRef.current = targetDir;
+    setDirection(targetDir);
+    selectedTrainOffsetRef.current = 0;
+    selectedTrainNumberRef.current = trainNumber;
+    setSelectedTrainOffset(0);
+    setSelectedTrainNumber(trainNumber);
+    activeClassIdxRef.current = null;
+    setSelectedClassIndex(null);
+
+    const cached = findCachedItineraryForContext(
+      targetDir,
+      targetDayIdx,
+      null,
+      trainNumber,
+    );
+    if (cached) {
+      setItinerary(cached);
+      setLoading(false);
+    } else {
+      setItinerary(null);
+      setLoading(true);
+    }
+
+    loadData(false, Boolean(cached), {
+      selectedDayIdx: targetDayIdx,
+      direction: targetDir,
+      selectedClassIndex: null,
+      selectedTrainOffset: 0,
+      selectedTrainNumber: trainNumber,
+    });
+  };
+
   const handleSelectClass = (idx: number) => {
     activeClassIdxRef.current = idx;
     selectedTrainOffsetRef.current = 0;
@@ -2262,10 +2579,11 @@ export default function ViaggioScreen() {
       );
       if (idx > 0) {
         const prevTrain = itinerary.availableTrains[idx - 1];
-        handleSelectTrainChip(prevTrain.trainNumber);
+        handleSelectTrainChip(prevTrain.trainNumber, -1);
         return;
       }
     }
+    triggerTrainSlideTransition(-1);
     const nextOffset = selectedTrainOffset - 1;
     selectedTrainOffsetRef.current = nextOffset;
     selectedTrainNumberRef.current = null;
@@ -2285,10 +2603,11 @@ export default function ViaggioScreen() {
       );
       if (idx !== -1 && idx < itinerary.availableTrains.length - 1) {
         const nextTrain = itinerary.availableTrains[idx + 1];
-        handleSelectTrainChip(nextTrain.trainNumber);
+        handleSelectTrainChip(nextTrain.trainNumber, 1);
         return;
       }
     }
+    triggerTrainSlideTransition(1);
     const nextOffset = selectedTrainOffset + 1;
     selectedTrainOffsetRef.current = nextOffset;
     selectedTrainNumberRef.current = null;
@@ -2300,15 +2619,25 @@ export default function ViaggioScreen() {
     });
   };
 
-  const handleSelectTrainChip = (trainNum: string) => {
+  const handleSelectTrainChip = (trainNum: string, explicitDir?: -1 | 1) => {
     const clean = trainNum.replace(/\D/g, "");
     if (pendingTrainRef.current === clean) return;
 
     const isToday = selectedDayIdx === new Date().getDay();
     const avail = itinerary?.availableTrains || [];
+    const currentClean = itinerary?.liveTrain?.trainNumber.replace(/\D/g, "");
+    const currentIdx = currentClean
+      ? avail.findIndex((t) => t.trainNumber.replace(/\D/g, "") === currentClean)
+      : -1;
     const targetIdx = avail.findIndex(
       (t) => t.trainNumber.replace(/\D/g, "") === clean,
     );
+    const slideDir: -1 | 1 =
+      explicitDir ??
+      (currentIdx >= 0 && targetIdx >= 0 && targetIdx < currentIdx ? -1 : 1);
+    if (clean !== currentClean) {
+      triggerTrainSlideTransition(slideDir);
+    }
     const targetTrain = targetIdx >= 0 ? avail[targetIdx] : undefined;
     const enrichedTarget = targetTrain ? { ...targetTrain } : undefined;
     const effConfig = configCacheRef.current || config;
@@ -2665,11 +2994,23 @@ export default function ViaggioScreen() {
         (optimisticConfig.transitLeg?.preferredMode || "auto");
 
     if (coreRouteChanged) {
+      invalidateViaggioStartupSnapshot();
+      clearPersistedItinerariesCache();
+      clearTransitBoardMemoryCache();
+      clearTransitCardMemoryCache();
+      refreshLiveTrenitaliaCache();
       itinerariesCacheRef.current = {};
       setItinerariesByDay({});
+      pendingTrainRef.current = null;
+      setPendingTrainNumber(null);
+      selectedTrainOffsetRef.current = 0;
+      selectedTrainNumberRef.current = null;
       setSelectedTrainOffset(0);
       setSelectedTrainNumber(null);
-      loadData(true, Boolean(itinerary), {
+      hasCenteredSliderContextRef.current = null;
+      setItinerary(null);
+      setLoading(true);
+      loadData(false, false, {
         selectedTrainOffset: 0,
         selectedTrainNumber: null,
       });
@@ -3014,6 +3355,97 @@ export default function ViaggioScreen() {
         parseTimeToMinutes(itinerary.targetLecture.endTime || "18:00")),
   );
 
+  const transitOriginContextKey = `${direction}|${selectedDayIdx}`;
+  const [transitOriginOverride, setTransitOriginOverride] = useState<{
+    contextKey: string;
+    mode: "station_or_campus" | "current_location";
+  } | null>(null);
+  const transitOriginMode: "station_or_campus" | "current_location" =
+    transitOriginOverride &&
+    transitOriginOverride.contextKey === transitOriginContextKey
+      ? transitOriginOverride.mode
+      : "station_or_campus";
+
+  const handleTransitOriginModeChange = useCallback(
+    (mode: "station_or_campus" | "current_location") => {
+      setTransitOriginOverride((prev) =>
+        prev &&
+        prev.contextKey === transitOriginContextKey &&
+        prev.mode === mode
+          ? prev
+          : { contextKey: transitOriginContextKey, mode },
+      );
+      setItinerary((prev) => {
+        if (!prev || prev.direction !== "return" || !prev.targetLecture) {
+          return prev;
+        }
+        const dayIdx = activeDayIdxRef.current;
+        if (dayIdx === 0 || dayIdx === 6) return prev;
+        const nowD = new Date();
+        const isTodayTarget = dayIdx === nowD.getDay();
+        const nowM = nowD.getHours() * 60 + nowD.getMinutes();
+        const lecEndM = parseTimeToMinutes(
+          prev.targetLecture.endTime || "18:00",
+        );
+        const isFinished =
+          isTodayTarget &&
+          (prev.targetLecture.subject === "Lezioni di oggi terminate" ||
+            (lecEndM > 0 && nowM >= lecEndM));
+        if (!isFinished) return prev;
+
+        const transitIdx = prev.legs.findIndex((l) => l.type === "transit");
+        if (transitIdx === -1) return prev;
+        const transitLeg = prev.legs[transitIdx];
+        const hasLeaveLeg = prev.legs[0]?.id === "leave-lecture-leg";
+
+        if (mode === "current_location") {
+          if (!hasLeaveLeg) return prev;
+          const nextLegs = prev.legs.slice(1);
+          return {
+            ...prev,
+            departureTime: transitLeg.startTime,
+            legs: nextLegs,
+          };
+        }
+
+        const lectureRoomSubtitle = prev.targetLecture.buildingName
+          ? `${prev.targetLecture.room} • ${prev.targetLecture.buildingName}`
+          : prev.targetLecture.room;
+        const leaveLeg: TripLeg = {
+          id: "leave-lecture-leg",
+          type: "destination",
+          title: `Partenza da aula: ${prev.targetLecture.subject}`,
+          subtitle: lectureRoomSubtitle,
+          startTime: transitLeg.startTime,
+          endTime: transitLeg.startTime,
+          durationMinutes: 0,
+          details: {
+            notes: "Lezione terminata",
+            badgeText: "Lezione terminata",
+            badgeColor: "#94a3b8",
+            badgeBg: "rgba(148, 163, 184, 0.16)",
+          },
+        };
+        if (
+          hasLeaveLeg &&
+          prev.legs[0].startTime === leaveLeg.startTime &&
+          prev.legs[0].details?.badgeText === "Lezione terminata"
+        ) {
+          return prev;
+        }
+        const nextLegs = hasLeaveLeg
+          ? [leaveLeg, ...prev.legs.slice(1)]
+          : [leaveLeg, ...prev.legs];
+        return {
+          ...prev,
+          departureTime: transitLeg.startTime,
+          legs: nextLegs,
+        };
+      });
+    },
+    [transitOriginContextKey],
+  );
+
   // Ricalcola dinamicamente l'orario e la durata sulla card esterna della tappa del viaggio
   // affinché corrisponda al mezzo più efficiente e aggiorni l'eventuale ultima corsa utile
   const handleOptimalTransitResolved = useCallback(
@@ -3047,8 +3479,37 @@ export default function ViaggioScreen() {
 
         const prevLeaveLeg =
           prev.legs[0]?.id === "leave-lecture-leg" ? prev.legs[0] : null;
+        const nowCheck = new Date();
+        const dayIdxCheck = activeDayIdxRef.current;
+        const isWeekdayCheck = dayIdxCheck !== 0 && dayIdxCheck !== 6;
+        const isTodayCheck = dayIdxCheck === nowCheck.getDay();
+        const nowMinsCheck = nowCheck.getHours() * 60 + nowCheck.getMinutes();
+        const targetEndMinsCheck = prev.targetLecture?.endTime
+          ? parseTimeToMinutes(prev.targetLecture.endTime)
+          : -1;
+        const isReturnFinishedCheck = Boolean(
+          prev.direction === "return" &&
+            isWeekdayCheck &&
+            isTodayCheck &&
+            prev.targetLecture &&
+            (prev.targetLecture.subject === "Lezioni di oggi terminate" ||
+              (targetEndMinsCheck > 0 && nowMinsCheck >= targetEndMinsCheck)),
+        );
+        const returnOriginNeedsSync = Boolean(
+          isReturnFinishedCheck &&
+            ((update.originMode === "current_location" && Boolean(prevLeaveLeg)) ||
+              (update.originMode === "station_or_campus" && !prevLeaveLeg)),
+        );
+        const outboundFinishedMissingLeg = Boolean(
+          prev.direction === "outbound" &&
+            isWeekdayCheck &&
+            prev.targetLecture &&
+            !prev.legs.some((l) => l.id === "lecture-leg"),
+        );
         const leaveLegNeedsSync = Boolean(
-          prevLeaveLeg && prevLeaveLeg.durationMinutes !== 0,
+          (prevLeaveLeg && prevLeaveLeg.durationMinutes !== 0) ||
+            returnOriginNeedsSync ||
+            outboundFinishedMissingLeg,
         );
         const curDet = currentLeg.details;
         const segDetailsChanged =
@@ -3182,7 +3643,31 @@ export default function ViaggioScreen() {
           );
 
           if (isLectureFinished) {
-            if (existingLectureIdx !== -1) {
+            if (isWeekdayCheck) {
+              const roomSub = prev.targetLecture.buildingName
+                ? `${prev.targetLecture.room} • ${prev.targetLecture.buildingName}`
+                : prev.targetLecture.room;
+              const finishedLectureLeg: TripLeg = {
+                id: "lecture-leg",
+                type: "destination",
+                title: `Arrivo in aula: ${prev.targetLecture.subject}`,
+                subtitle: roomSub,
+                startTime: update.endTime,
+                endTime: update.endTime,
+                durationMinutes: 0,
+                details: {
+                  notes: "Lezione terminata",
+                  badgeText: "Lezione terminata",
+                  badgeColor: "#94a3b8",
+                  badgeBg: "rgba(148, 163, 184, 0.16)",
+                },
+              };
+              if (existingLectureIdx !== -1) {
+                updatedLegs[existingLectureIdx] = finishedLectureLeg;
+              } else {
+                updatedLegs.splice(transitIdx + 1, 0, finishedLectureLeg);
+              }
+            } else if (existingLectureIdx !== -1) {
               updatedLegs.splice(existingLectureIdx, 1);
             }
             nextLectureTimeStatus = undefined;
@@ -3247,6 +3732,42 @@ export default function ViaggioScreen() {
         if (prev.direction === "outbound") {
           // In andata l'arrivo complessivo del viaggio coincide con l'arrivo reale (mezzo + camminata) in aula
           newArrTime = update.endTime;
+        } else if (isReturnFinishedCheck && prev.targetLecture) {
+          // Ritorno feriale live a lezioni terminate:
+          // - con GPS (default): nessuna card aula, partenza dal mezzo/posizione
+          // - se l'utente passa ad aula: card partenza da aula con orario ideale e badge "Lezione terminata"
+          nextLectureTimeStatus = undefined;
+          const lectureRoomSubtitle = prev.targetLecture.buildingName
+            ? `${prev.targetLecture.room} • ${prev.targetLecture.buildingName}`
+            : prev.targetLecture.room;
+          if (update.originMode === "current_location") {
+            if (updatedLegs[0]?.id === "leave-lecture-leg") {
+              updatedLegs.splice(0, 1);
+            }
+            newDepTime = update.startTime;
+          } else {
+            const finishedLeaveLeg: TripLeg = {
+              id: "leave-lecture-leg",
+              type: "destination",
+              title: `Partenza da aula: ${prev.targetLecture.subject}`,
+              subtitle: lectureRoomSubtitle,
+              startTime: update.startTime,
+              endTime: update.startTime,
+              durationMinutes: 0,
+              details: {
+                notes: "Lezione terminata",
+                badgeText: "Lezione terminata",
+                badgeColor: "#94a3b8",
+                badgeBg: "rgba(148, 163, 184, 0.16)",
+              },
+            };
+            if (updatedLegs[0]?.id === "leave-lecture-leg") {
+              updatedLegs[0] = finishedLeaveLeg;
+            } else {
+              updatedLegs.unshift(finishedLeaveLeg);
+            }
+            newDepTime = update.startTime;
+          }
         } else if (transitIdx === 0) {
           // Nel ritorno, se la prima tappa è il mezzo urbano, la partenza coincide con il mezzo consigliato
           newDepTime = update.startTime;
@@ -5080,6 +5601,52 @@ export default function ViaggioScreen() {
             {config?.enabled !== false && (
               <View style={styles.headerActions}>
                 <View style={styles.headerAlertBtnWrapper}>
+                  <TouchableOpacity
+                    style={styles.headerIconBtn}
+                    activeOpacity={0.7}
+                    onPress={() => setRoomModalVisible(true)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Amici di viaggio"
+                  >
+                    {isNativeIos && CallstackLiquidGlass?.LiquidGlassView ? (
+                      <CallstackLiquidGlass.LiquidGlassView
+                        effect="regular"
+                        colorScheme="dark"
+                        tintColor="rgba(255, 255, 255, 0.12)"
+                        style={[StyleSheet.absoluteFill, { borderRadius: 18 }]}
+                      />
+                    ) : null}
+                    <Ionicons
+                      name="people-outline"
+                      size={18}
+                      color="#fff"
+                    />
+                  </TouchableOpacity>
+                  {pendingFriendRequestsCount > 0 ? (
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.headerAlertBadge,
+                        { backgroundColor: "#0a84ff" },
+                      ]}
+                    >
+                      <Text style={styles.headerAlertBadgeText}>!</Text>
+                    </View>
+                  ) : activeExactTrainMatches.length > 0 ? (
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.headerAlertBadge,
+                        { backgroundColor: "#10b981" },
+                      ]}
+                    >
+                      <Text style={styles.headerAlertBadgeText}>
+                        {String(activeExactTrainMatches.length)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <View style={styles.headerAlertBtnWrapper}>
                   {hasSelectedDayStrike && (
                     <Animated.View
                       pointerEvents="none"
@@ -5173,7 +5740,7 @@ export default function ViaggioScreen() {
                   )}
                 </View>
                 <TouchableOpacity
-                  style={[styles.headerIconBtn, { marginLeft: 8 }]}
+                  style={styles.headerIconBtn}
                   activeOpacity={0.7}
                   onPress={() => setConfigModalVisible(true)}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -5286,37 +5853,84 @@ export default function ViaggioScreen() {
                 )}
               </View>
 
-              {/* Selettore Giorno della settimana - Liquid Glass Week Bar */}
+              {/* Selettore Giorno della settimana - Liquid Glass Week Bar (100% native driver) */}
               <View style={styles.daySelectorContainer}>
                 <View style={styles.daySegmentedBar}>
-                  <View style={styles.daySegmentInnerContainer}>
-                    {sliderReady && (
-                      <Animated.View
-                        pointerEvents="none"
-                        style={[
-                          styles.slidingActivePill,
-                          {
-                            left: sliderPillAnim,
-                            width: sliderWidthAnim,
-                            backgroundColor: weekendPillAnim.interpolate({
-                              inputRange: [0, 1],
-                              outputRange: [theme.bg, theme.weekend.bg],
-                            }),
-                            borderColor: weekendPillAnim.interpolate({
-                              inputRange: [0, 1],
-                              outputRange: [theme.primary, theme.weekend.color],
-                            }),
-                            shadowColor: weekendPillAnim.interpolate({
-                              inputRange: [0, 1],
-                              outputRange: [theme.primary, theme.weekend.color],
-                            }),
-                          },
-                        ]}
-                      />
-                    )}
+                  <View
+                    style={styles.daySegmentInnerContainer}
+                    onLayout={(e) => {
+                      const w = e.nativeEvent.layout.width;
+                      if (w > 0 && Math.abs(w - sliderBarWidth) > 0.5) {
+                        setSliderBarWidth(w);
+                      }
+                    }}
+                  >
+                    {sliderBarWidth > 0 &&
+                      screenWidth > 0 &&
+                      (() => {
+                        const dividerW = 3; // width: 1 + marginHorizontal: 1 * 2
+                        const segW = (sliderBarWidth - dividerW) / 7;
+                        const pillTranslateX = pagerScrollAnim.interpolate({
+                          inputRange: [
+                            0,
+                            screenWidth,
+                            2 * screenWidth,
+                            3 * screenWidth,
+                            4 * screenWidth,
+                            5 * screenWidth,
+                            6 * screenWidth,
+                          ],
+                          outputRange: [
+                            0,
+                            segW,
+                            2 * segW,
+                            3 * segW,
+                            4 * segW,
+                            5 * segW + dividerW,
+                            6 * segW + dividerW,
+                          ],
+                          extrapolate: "clamp",
+                        });
+                        const weekendOverlayOpacity =
+                          pagerScrollAnim.interpolate({
+                            inputRange: [4.2 * screenWidth, 4.8 * screenWidth],
+                            outputRange: [0, 1],
+                            extrapolate: "clamp",
+                          });
+                        return (
+                          <Animated.View
+                            pointerEvents="none"
+                            style={[
+                              styles.slidingActivePill,
+                              {
+                                left: 0,
+                                width: segW,
+                                backgroundColor: theme.bg,
+                                borderColor: theme.primary,
+                                shadowColor: theme.primary,
+                                transform: [{ translateX: pillTranslateX }],
+                              },
+                            ]}
+                          >
+                            <Animated.View
+                              pointerEvents="none"
+                              style={[
+                                StyleSheet.absoluteFill,
+                                {
+                                  borderRadius: CARD_RADIUS.cardInner - 1.5,
+                                  backgroundColor: theme.weekend.bg,
+                                  borderWidth: 1.5,
+                                  borderColor: theme.weekend.color,
+                                  margin: -1.5,
+                                  opacity: weekendOverlayOpacity,
+                                },
+                              ]}
+                            />
+                          </Animated.View>
+                        );
+                      })()}
 
                     {WEEKDAYS.map((w, idx) => {
-                      const isSelected = selectedDayIdx === w.dayIdx;
                       const isItemToday = todayDayIdx === w.dayIdx;
                       const isItemWeekend = Boolean(w.isWeekend);
 
@@ -5333,7 +5947,7 @@ export default function ViaggioScreen() {
                             })
                           : 1;
 
-                      const textColor =
+                      const activeTextOpacity =
                         screenWidth > 0
                           ? pagerScrollAnim.interpolate({
                               inputRange: [
@@ -5341,18 +5955,12 @@ export default function ViaggioScreen() {
                                 idx * screenWidth,
                                 (idx + 1) * screenWidth,
                               ],
-                              outputRange: [
-                                isItemWeekend ? "#d4d4d8" : "#a1a1aa",
-                                "#ffffff",
-                                isItemWeekend ? "#d4d4d8" : "#a1a1aa",
-                              ],
+                              outputRange: [0, 1, 0],
                               extrapolate: "clamp",
                             })
-                          : isSelected
-                            ? "#ffffff"
-                            : isItemWeekend
-                              ? "#d4d4d8"
-                              : "#a1a1aa";
+                          : selectedDayIdx === w.dayIdx
+                            ? 1
+                            : 0;
 
                       return (
                         <Fragment key={w.dayIdx}>
@@ -5360,24 +5968,44 @@ export default function ViaggioScreen() {
                             <View style={styles.dayWeekendDivider} />
                           )}
                           <TouchableOpacity
-                            onLayout={(e) => handleSegmentLayout(idx, e)}
                             onPress={() => handleDayPress(w.dayIdx)}
                             activeOpacity={0.7}
                             style={styles.daySegmentItem}
                           >
-                            <Animated.Text
-                              style={[
-                                styles.daySegmentLabel,
-                                {
-                                  transform: [{ scale: textScale }],
-                                  color: textColor,
-                                },
-                              ]}
+                            <Animated.View
+                              style={{
+                                transform: [{ scale: textScale }],
+                                alignItems: "center",
+                                justifyContent: "center",
+                              }}
                             >
-                              {w.label}
-                            </Animated.Text>
+                              <Text
+                                style={[
+                                  styles.daySegmentLabel,
+                                  {
+                                    color: isItemWeekend
+                                      ? "#d4d4d8"
+                                      : "#a1a1aa",
+                                  },
+                                ]}
+                              >
+                                {w.label}
+                              </Text>
+                              <Animated.Text
+                                pointerEvents="none"
+                                style={[
+                                  styles.daySegmentLabel,
+                                  {
+                                    position: "absolute",
+                                    color: "#ffffff",
+                                    opacity: activeTextOpacity,
+                                  },
+                                ]}
+                              >
+                                {w.label}
+                              </Animated.Text>
+                            </Animated.View>
 
-                            {/* Pallino indicatore (Giorno selezionato bianco / Oggi se non selezionato) */}
                             {/* Mostra il pallino bianco esclusivamente per il giorno corrente (oggi) */}
                             {isItemToday ? (
                               <View
@@ -5439,8 +6067,8 @@ export default function ViaggioScreen() {
             </View>
           </View>
         ) : (
-          <ScrollView
-            ref={horizontalPagerRef}
+          <Animated.ScrollView
+            ref={horizontalPagerRef as any}
             horizontal
             pagingEnabled
             showsHorizontalScrollIndicator={false}
@@ -5455,6 +6083,20 @@ export default function ViaggioScreen() {
           >
             {WEEKDAYS.map((w, pageIdx) => {
               const isCurrentDayPage = pageIdx === currentWeekdayIndex;
+              const shouldRenderPage =
+                isCurrentDayPage ||
+                Math.abs(pageIdx - currentWeekdayIndex) <= 1 ||
+                pageIdx === pendingTargetPageIdx;
+
+              if (!shouldRenderPage) {
+                return (
+                  <View
+                    key={w.dayIdx}
+                    style={[styles.pagerPage, { width: screenWidth }]}
+                  />
+                );
+              }
+
               const pageClasses = getDayClasses(
                 w.dayIdx,
                 schedule,
@@ -6040,6 +6682,14 @@ export default function ViaggioScreen() {
                                   },
                                 ]}
                               >
+                                <Animated.View
+                                  style={{
+                                    opacity: trainOpacityAnim,
+                                    transform: [
+                                      { translateX: trainSlideAnim },
+                                    ],
+                                  }}
+                                >
                                 {(() => {
                                   const depM = parseTimeToMinutes(
                                     isSelectedDayToday
@@ -6998,8 +7648,88 @@ export default function ViaggioScreen() {
                                   theme={theme}
                                 />
 
-                                {/* Consiglio Treno Smart (Andata o Ritorno, quando conviene nettamente) */}
-                                {direction === "return" &&
+                                {/* Banner Compagni sul tuo stesso treno (anche da stazioni diverse) */}
+                                {roomSession &&
+                                  activeExactTrainMatches.length > 0 && (
+                                    <TouchableOpacity
+                                      activeOpacity={0.82}
+                                      style={styles.roomTrainMatchBanner}
+                    onPress={() => setRoomModalVisible(true)}
+                                    >
+                                      <View style={styles.roomMatchAvatarStack}>
+                                        {activeExactTrainMatches
+                                          .slice(0, 3)
+                                          .map((m, idx) => (
+                                            <View
+                                              key={m.member.id}
+                                              style={[
+                                                styles.roomMatchAvatar,
+                                                {
+                                                  backgroundColor:
+                                                    m.member.avatarColor,
+                                                  marginLeft: idx === 0 ? 0 : -7,
+                                                  zIndex: 10 - idx,
+                                                },
+                                              ]}
+                                            >
+                                              <Text
+                                                style={
+                                                  styles.roomMatchAvatarText
+                                                }
+                                              >
+                                                {m.member.avatarInitials}
+                                              </Text>
+                                            </View>
+                                          ))}
+                                      </View>
+                                      <View style={{ flex: 1 }}>
+                                        <View
+                                          style={styles.roomMatchTitleRow}
+                                        >
+                                          <Text
+                                            style={styles.roomMatchTitle}
+                                            numberOfLines={1}
+                                          >
+                                            {activeExactTrainMatches.length === 1
+                                              ? `Sul tuo treno con ${activeExactTrainMatches[0].member.displayName}`
+                                              : activeExactTrainMatches.length ===
+                                                  2
+                                                ? `Sul tuo treno con ${activeExactTrainMatches[0].member.displayName} e ${activeExactTrainMatches[1].member.displayName}`
+                                                : `Sul tuo treno con ${activeExactTrainMatches[0].member.displayName} e altri ${activeExactTrainMatches.length - 1}`}
+                                          </Text>
+                                        </View>
+                                        <Text
+                                          style={styles.roomMatchSubtitle}
+                                          numberOfLines={1}
+                                        >
+                                          {activeExactTrainMatches.length === 1
+                                            ? formatBoardingRelationLabel(
+                                                activeExactTrainMatches[0],
+                                              )
+                                            : activeExactTrainMatches
+                                                .slice(0, 2)
+                                                .map(
+                                                  (m) =>
+                                                    `${m.member.displayName} (${m.memberDepartureStation} ${m.memberDepartureTime})`,
+                                                )
+                                                .join(" · ") +
+                                              (activeExactTrainMatches.length >
+                                              2
+                                                ? ` +${activeExactTrainMatches.length - 2}`
+                                                : "")}
+                                        </Text>
+                                      </View>
+                                      <Ionicons
+                                        name="chevron-forward"
+                                        size={15}
+                                        color="#34d399"
+                                      />
+                                    </TouchableOpacity>
+                                  )}
+
+                                {/* Consiglio Treno Smart (Andata o Ritorno, quando conviene nettamente e non c'è preferenza) */}
+                                {dayPreferredTrains.length === 0 &&
+                                  direction === "return" &&
                                   itinerary.smartReturnRecommendation && (
                                     <View
                                       style={[
@@ -7135,7 +7865,8 @@ export default function ViaggioScreen() {
                                     </View>
                                   )}
 
-                                {direction === "outbound" &&
+                                {dayPreferredTrains.length === 0 &&
+                                  direction === "outbound" &&
                                   itinerary.smartOutboundRecommendation && (
                                     <View
                                       style={[
@@ -7272,6 +8003,8 @@ export default function ViaggioScreen() {
                                     </View>
                                   )}
 
+                                </Animated.View>
+
                                 {/* Selettore Alternative Treni (Treno prima / dopo & chips) */}
                                 <View style={styles.trainAlternativesDivider} />
                                 <View style={styles.trainNavButtonsRow}>
@@ -7406,26 +8139,19 @@ export default function ViaggioScreen() {
                                         ref={trainChipsScrollRef}
                                         horizontal
                                         showsHorizontalScrollIndicator={false}
-                                        contentOffset={{
-                                          x: Math.max(
-                                            0,
-                                            (itinerary.selectedTrainIndex ??
-                                              0) *
-                                              124 -
-                                              Math.max(
-                                                0,
-                                                (screenWidth - 64) / 2 - 62,
-                                              ),
-                                          ),
-                                          y: 0,
-                                        }}
                                         contentContainerStyle={
                                           styles.trainChipsScroll
                                         }
                                         onLayout={(e) => {
                                           trainScrollWidthRef.current =
                                             e.nativeEvent.layout.width;
-                                          if (activeSliderTrainNumber) {
+                                          if (
+                                            activeSliderTrainNumber &&
+                                            hasCenteredSliderContextRef.current !==
+                                              sliderLayoutContextKey
+                                          ) {
+                                            hasCenteredSliderContextRef.current =
+                                              sliderLayoutContextKey;
                                             scheduleCenterSelectedTrain(
                                               activeSliderTrainNumber,
                                               0,
@@ -7435,7 +8161,13 @@ export default function ViaggioScreen() {
                                         }}
                                         onContentSizeChange={(w) => {
                                           trainContentWidthRef.current = w;
-                                          if (activeSliderTrainNumber) {
+                                          if (
+                                            activeSliderTrainNumber &&
+                                            hasCenteredSliderContextRef.current !==
+                                              sliderLayoutContextKey
+                                          ) {
+                                            hasCenteredSliderContextRef.current =
+                                              sliderLayoutContextKey;
                                             scheduleCenterSelectedTrain(
                                               activeSliderTrainNumber,
                                               0,
@@ -7513,9 +8245,11 @@ export default function ViaggioScreen() {
                                           );
 
                                           const smartRec =
-                                            direction === "return"
-                                              ? itinerary.smartReturnRecommendation
-                                              : itinerary.smartOutboundRecommendation;
+                                            dayPreferredTrains.length > 0
+                                              ? undefined
+                                              : direction === "return"
+                                                ? itinerary.smartReturnRecommendation
+                                                : itinerary.smartOutboundRecommendation;
                                           const smartSavedBadge =
                                             direction === "return" &&
                                             itinerary.smartReturnRecommendation
@@ -7539,6 +8273,14 @@ export default function ViaggioScreen() {
                                                 at,
                                               ),
                                             );
+                                          const chipRoomMembers = roomSession
+                                            ? roomDayMatches
+                                                .sliderPrimaryMatchesByTrain[
+                                                cleanTrainDigits(at.trainNumber)
+                                              ] || []
+                                            : [];
+                                          const hasRoomCompanion =
+                                            chipRoomMembers.length > 0;
 
                                           return (
                                             <TouchableOpacity
@@ -7599,7 +8341,13 @@ export default function ViaggioScreen() {
                                                   width:
                                                     e.nativeEvent.layout.width,
                                                 };
-                                                if (isCurrent) {
+                                                if (
+                                                  isCurrent &&
+                                                  hasCenteredSliderContextRef.current !==
+                                                    sliderLayoutContextKey
+                                                ) {
+                                                  hasCenteredSliderContextRef.current =
+                                                    sliderLayoutContextKey;
                                                   scheduleCenterSelectedTrain(
                                                     at.trainNumber,
                                                     0,
@@ -7710,6 +8458,52 @@ export default function ViaggioScreen() {
                                                     </Text>
                                                   </View>
                                                 )}
+                                              {hasRoomCompanion && (
+                                                <View
+                                                  style={
+                                                    styles.trainChipRoomAvatars
+                                                  }
+                                                >
+                                                  {chipRoomMembers
+                                                    .slice(0, 2)
+                                                    .map((cm, cmIdx) => (
+                                                      <View
+                                                        key={cm.id}
+                                                        style={[
+                                                          styles.trainChipRoomAvatarDot,
+                                                          {
+                                                            backgroundColor:
+                                                              cm.avatarColor,
+                                                            marginLeft:
+                                                              cmIdx === 0
+                                                                ? 0
+                                                                : -5,
+                                                          },
+                                                        ]}
+                                                      >
+                                                        <Text
+                                                          style={
+                                                            styles.trainChipRoomAvatarText
+                                                          }
+                                                        >
+                                                          {cm.avatarInitials}
+                                                        </Text>
+                                                      </View>
+                                                    ))}
+                                                  {chipRoomMembers.length >
+                                                    2 && (
+                                                    <Text
+                                                      style={
+                                                        styles.trainChipRoomMoreText
+                                                      }
+                                                    >
+                                                      +
+                                                      {chipRoomMembers.length -
+                                                        2}
+                                                    </Text>
+                                                  )}
+                                                </View>
+                                              )}
                                             </TouchableOpacity>
                                           );
                                         })}
@@ -7837,8 +8631,13 @@ export default function ViaggioScreen() {
                                 const isVariableFollowUpStep =
                                   leg.id === "station-wait-leg" ||
                                   (leg.id === "lecture-leg" &&
-                                    itinerary.lectureTimeStatus?.type ===
-                                      "late_arrival");
+                                    (itinerary.lectureTimeStatus?.type ===
+                                      "late_arrival" ||
+                                      leg.details?.badgeText ===
+                                        "Lezione terminata")) ||
+                                  (leg.id === "leave-lecture-leg" &&
+                                    leg.details?.badgeText ===
+                                      "Lezione terminata");
 
                                 const renderWalkVerticalDashes = (
                                   count = 4,
@@ -8216,7 +9015,31 @@ export default function ViaggioScreen() {
                                             <Text
                                               style={styles.stepSubtitleText}
                                             >
-                                              {leg.subtitle}
+                                              {direction === "return" &&
+                                              (leg.type === "transit" ||
+                                                leg.id ===
+                                                  "return-transit-leg")
+                                                ? transitOriginMode ===
+                                                  "current_location"
+                                                  ? leg.subtitle.includes("➔")
+                                                    ? `Posizione ➔ ${leg.subtitle.split("➔")[1]?.trim() || ""}`
+                                                    : leg.subtitle.includes("→")
+                                                      ? `Posizione → ${leg.subtitle.split("→")[1]?.trim() || ""}`
+                                                      : leg.subtitle
+                                                  : itinerary.targetLecture
+                                                        ?.room &&
+                                                      leg.subtitle.startsWith(
+                                                        "Posizione",
+                                                      )
+                                                    ? leg.subtitle.includes("➔")
+                                                      ? `${itinerary.targetLecture.room} ➔ ${leg.subtitle.split("➔")[1]?.trim() || ""}`
+                                                      : leg.subtitle.includes(
+                                                            "→",
+                                                          )
+                                                        ? `${itinerary.targetLecture.room} → ${leg.subtitle.split("→")[1]?.trim() || ""}`
+                                                        : leg.subtitle
+                                                    : leg.subtitle
+                                                : leg.subtitle}
                                             </Text>
 
                                             {isTransitStep && (
@@ -8801,6 +9624,9 @@ export default function ViaggioScreen() {
                                                   onOptimalDepartureResolved={
                                                     handleOptimalTransitResolved
                                                   }
+                                                  onOriginModeChange={
+                                                    handleTransitOriginModeChange
+                                                  }
                                                   theme={theme}
                                                 />
                                               );
@@ -9119,13 +9945,30 @@ export default function ViaggioScreen() {
                         )}
                       </View>
                     ) : (
-                      renderAdjacentDayPreview(w, pageClasses)
+                      <MemoizedAdjacentDayPage
+                        dayIdx={w.dayIdx}
+                        direction={direction}
+                        cachedItin={
+                          itinerariesByDay[`${direction}_${w.dayIdx}`] ??
+                          (direction === "outbound"
+                            ? itinerariesByDay[w.dayIdx]
+                            : undefined)
+                        }
+                        classesSig={`${pageClasses.length}_${pageClasses[0]?.subject || ""}_${pageClasses[0]?.startTime || ""}`}
+                        themePrimary={theme.primary}
+                        disruptionsSig={disruptions.length}
+                        scheduleHydrated={scheduleHydrated}
+                        excludedSize={excludedSet.size}
+                        renderContent={() =>
+                          renderAdjacentDayPreview(w, pageClasses)
+                        }
+                      />
                     )}
                   </ScrollView>
                 </View>
               );
             })}
-          </ScrollView>
+          </Animated.ScrollView>
         )}
 
         {/* Modal Impostazioni Pendolare */}
@@ -9137,6 +9980,23 @@ export default function ViaggioScreen() {
             onSave={handleSaveConfig}
           />
         )}
+
+        {/* Modal Stanza Pendolari ("Compagni di Viaggio") */}
+        <FriendsSheet
+          visible={roomModalVisible}
+          onClose={() => setRoomModalVisible(false)}
+          snapshot={friendsSnap}
+          themeColor={theme.primary}
+          selectedDayIdx={selectedDayIdx}
+          selectedDayLabel={currentWeekday?.fullLabel || "Oggi"}
+          activeDirection={direction}
+          activeItinerary={itinerary}
+          config={config}
+          activeDayClasses={activeDayClassesForRoom}
+          getClassesForDay={getActiveClassesForDay}
+          onSelectTrainMatch={handleSelectRoomTrainMatch}
+          onSelectDay={handleDayPress}
+        />
 
         {/* Modal Registro Manifestazioni e Scioperi */}
         <DisruptionsRegistryModal
@@ -9225,6 +10085,7 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 8,
   },
   headerIconBtn: {
     width: 36,
@@ -10429,7 +11290,6 @@ const styles = StyleSheet.create({
     color: "#ffffff",
   },
   headerAlertBtnWrapper: {
-    marginLeft: 8,
     position: "relative",
     width: 36,
     height: 36,
@@ -10627,5 +11487,94 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     lineHeight: 17,
     marginTop: 5,
+  },
+
+  /* Stanza Pendolari ("Compagni di Viaggio") */
+  headerIconBtnRoomMatch: {
+    borderColor: "rgba(16, 185, 129, 0.55)",
+    backgroundColor: "rgba(16, 185, 129, 0.16)",
+  },
+  headerRoomActiveDot: {
+    position: "absolute",
+    top: -1,
+    right: -1,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: "#10b981",
+    borderWidth: 1.5,
+    borderColor: "#0d0e12",
+  },
+  roomTrainMatchBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: CARD_RADIUS.cardInner,
+    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(16, 185, 129, 0.32)",
+  },
+  roomMatchAvatarStack: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  roomMatchAvatar: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1.5,
+    borderColor: "#0f172a",
+  },
+  roomMatchAvatarText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#ffffff",
+    letterSpacing: 0.2,
+  },
+  roomMatchTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  roomMatchTitle: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#ecfdf5",
+  },
+  roomMatchSubtitle: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "#6ee7b7",
+    marginTop: 1,
+  },
+  trainChipRoomAvatars: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginLeft: 6,
+  },
+  trainChipRoomAvatarDot: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "#0f172a",
+  },
+  trainChipRoomAvatarText: {
+    fontSize: 7.5,
+    fontWeight: "800",
+    color: "#ffffff",
+  },
+  trainChipRoomMoreText: {
+    fontSize: 9.5,
+    fontWeight: "800",
+    color: "#6ee7b7",
+    marginLeft: 2,
   },
 });

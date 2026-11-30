@@ -43,6 +43,12 @@ export interface NativeStrikeReminder {
   alarmOffsetsMinutes: number[];
 }
 
+export interface DrivingTrafficETAResult {
+  expectedTravelTimeSeconds: number;
+  distanceMeters: number;
+  isLive: boolean;
+}
+
 export interface StudICIAlarmsNativeModule {
   isAlarmKitSupported(): Promise<boolean>;
   requestAuthorization(): Promise<boolean>;
@@ -65,6 +71,13 @@ export interface StudICIAlarmsNativeModule {
   getStrikeReminders?(): Promise<NativeStrikeReminder[]>;
   upsertStrikeReminder?(input: StrikeReminderInput): Promise<string | null>;
   deleteStrikeReminder?(reminderId: string): Promise<boolean>;
+  getDrivingTrafficETA?(
+    originLat: number,
+    originLon: number,
+    destLat: number,
+    destLon: number,
+    departureDateMs?: number | null
+  ): Promise<DrivingTrafficETAResult | null>;
 }
 
 export const StudICIAlarms =

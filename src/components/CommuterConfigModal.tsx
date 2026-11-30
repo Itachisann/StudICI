@@ -3422,30 +3422,30 @@ function StationPickerScreen({ navigation, route }: any) {
       collapsable={false}
       style={{ flex: 1, width: "100%", backgroundColor: UNIFORM_MODAL_BG }}
     >
-      <View
-        collapsable={false}
-        style={{
-          width: "100%",
-          paddingHorizontal: 16,
-          paddingTop: 8,
-          paddingBottom: 6,
-        }}
-      >
-        {searchingStations && (
-          <View style={{ paddingVertical: 4, alignItems: "center" }}>
-            <ActivityIndicator size="small" color={theme.primary} />
-          </View>
-        )}
-        <Text style={styles.sectionLabel}>
-          {stationSearchQuery.trim()
-            ? `RISULTATI RICERCA (${filteredStations.length})`
-            : `TUTTE LE STAZIONI ITALIANE (${filteredStations.length})`}
-        </Text>
-      </View>
-
       <FlatList
         data={filteredStations}
         keyExtractor={stationKeyExtractor}
+        ListHeaderComponent={
+          <View
+            collapsable={false}
+            style={{
+              width: "100%",
+              paddingTop: 8,
+              paddingBottom: 8,
+            }}
+          >
+            {searchingStations && (
+              <View style={{ paddingVertical: 4, alignItems: "center" }}>
+                <ActivityIndicator size="small" color={theme.primary} />
+              </View>
+            )}
+            <Text style={styles.sectionLabel}>
+              {stationSearchQuery.trim()
+                ? `RISULTATI RICERCA (${filteredStations.length})`
+                : `TUTTE LE STAZIONI ITALIANE (${filteredStations.length})`}
+            </Text>
+          </View>
+        }
         renderItem={({ item }) => (
           <StationRowItem
             station={item}

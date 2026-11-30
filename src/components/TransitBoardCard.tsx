@@ -48,6 +48,7 @@ export interface OptimalTransitTimingUpdate {
   directLines?: string[];
   lastUsefulDeparture?: TransitDepartureItem;
   isLiveContext?: boolean;
+  originMode?: "station_or_campus" | "current_location";
 }
 
 function getDepartureTransitSpanMinutes(dep: TransitDepartureItem): number {
@@ -248,6 +249,8 @@ interface TransitBoardCardProps {
   prefetchedBoard?: TransitBoardResult;
   /** Callback per aggiornare dinamicamente l'orario e la durata sulla card esterna della tappa */
   onOptimalDepartureResolved?: (update: OptimalTransitTimingUpdate) => void;
+  /** Callback notificata al cambio di origine tra sede/stazione e posizione GPS */
+  onOriginModeChange?: (mode: "station_or_campus" | "current_location") => void;
 }
 
 export type ExpansionLevel = "collapsed" | "half_hour" | "full";
@@ -258,6 +261,27 @@ const transitBoardMemoryCache = new Map<
   string,
   { data: TransitBoardResult; ts: number }
 >();
+
+// Cache breve (60s) dell'ultimo fix GPS valido per avvio istantaneo in modalità GPS
+let lastGpsFixCache: {
+  coords: { lat: number; lng: number };
+  city: string | null;
+  address: string | null;
+  ts: number;
+} | null = null;
+
+function getFreshLastGpsFix() {
+  if (!lastGpsFixCache) return null;
+  if (Date.now() - lastGpsFixCache.ts >= 60_000) {
+    lastGpsFixCache = null;
+    return null;
+  }
+  return lastGpsFixCache;
+}
+
+export function clearTransitCardMemoryCache(): void {
+  transitBoardMemoryCache.clear();
+}
 
 function getTransitCardMemoryCache(
   key: string,
@@ -310,6 +334,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   refreshTimestamp,
   prefetchedBoard,
   onOptimalDepartureResolved,
+  onOriginModeChange,
 }) => {
   const isFocused = useIsFocused();
   const effectiveArrivalBuffer = Math.max(
@@ -322,15 +347,26 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   );
   const [trafficColWidth, setTrafficColWidth] = useState<number>(92);
   const [rightMinutesWidth, setRightMinutesWidth] = useState<number>(42);
-  const [originMode, setOriginMode] = useState<
-    "station_or_campus" | "current_location"
-  >("station_or_campus");
+  const defaultOriginContextKey = `${direction}|${targetDate || ""}`;
+  const [manualOriginOverride, setManualOriginOverride] = useState<{
+    contextKey: string;
+    mode: "station_or_campus" | "current_location";
+  } | null>(null);
+  const originMode: "station_or_campus" | "current_location" =
+    manualOriginOverride &&
+    manualOriginOverride.contextKey === defaultOriginContextKey
+      ? manualOriginOverride.mode
+      : "station_or_campus";
   const [userCoords, setUserCoords] = useState<{
     lat: number;
     lng: number;
-  } | null>(null);
-  const [detectedCity, setDetectedCity] = useState<string | null>(null);
-  const [detectedAddress, setDetectedAddress] = useState<string | null>(null);
+  } | null>(() => getFreshLastGpsFix()?.coords ?? null);
+  const [detectedCity, setDetectedCity] = useState<string | null>(
+    () => getFreshLastGpsFix()?.city ?? null,
+  );
+  const [detectedAddress, setDetectedAddress] = useState<string | null>(
+    () => getFreshLastGpsFix()?.address ?? null,
+  );
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
@@ -629,6 +665,12 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
           lat: number;
           lng: number;
         }) => {
+          lastGpsFixCache = {
+            coords: nextCoords,
+            city: lastGpsFixCache?.city ?? null,
+            address: lastGpsFixCache?.address ?? null,
+            ts: Date.now(),
+          };
           const prev = userCoordsRef.current;
           if (
             !prev ||
@@ -715,11 +757,10 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       setExpansionLevel("collapsed");
       setSelectedLineFilter(null);
       setLocationError(null);
+      setManualOriginOverride({ contextKey: defaultOriginContextKey, mode });
       if (mode === "station_or_campus") {
-        setOriginMode("station_or_campus");
         setLoading(!prefetchedMatchesCurrent);
       } else {
-        setOriginMode("current_location");
         if (!userCoords) {
           setLoading(true);
         }
@@ -728,6 +769,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     },
     [
       originMode,
+      defaultOriginContextKey,
       userCoords,
       acquireOrRefreshGpsLocation,
       prefetchedMatchesCurrent,
@@ -735,6 +777,10 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       setSelectedLineFilter,
     ],
   );
+
+  useEffect(() => {
+    onOriginModeChange?.(originMode);
+  }, [originMode, onOriginModeChange]);
 
   // Click sull'icona circolare di refresh del pannello "Mezzi":
   // aggiorna i transiti e, se l'origine è su GPS, verifica/aggiorna anche la posizione
@@ -1169,10 +1215,11 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         update.lastUsefulDeparture?.scheduledTime ||
         "",
       String(Boolean(update.isLiveContext)),
+      originMode,
     ].join("|");
     if (lastNotifiedSignatureRef.current === sig) return;
     lastNotifiedSignatureRef.current = sig;
-    onOptimalDepartureResolved(update);
+    onOptimalDepartureResolved({ ...update, originMode });
   }, [
     boardData,
     prefetchedBoard,
@@ -1182,6 +1229,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     minDepartureTime,
     unfilteredDisplayedDepartures,
     onOptimalDepartureResolved,
+    originMode,
   ]);
 
   const handleToggleExpansion = useCallback(() => {
@@ -1469,6 +1517,10 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
 
           if (dep.mode === "metro" && headwayMins && diff > 6) {
             countdownText = `ogni ${headwayMins}m`;
+          } else if (diff >= 60) {
+            const h = Math.floor(diff / 60);
+            const m = diff % 60;
+            countdownText = m > 0 ? `tra ${h}h${m}m` : `tra ${h}h`;
           } else {
             countdownText = `tra ${diff}m`;
           }
@@ -2288,7 +2340,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       })()}
 
       {/* ── SEZIONE 4: Lista schematica dei mezzi senza alcun troncamento del testo ── */}
-      {loading && !boardData ? (
+      {(loading || (isCurrentLocOrigin && !userCoords && !locationError)) &&
+      !boardData ? (
         <View style={styles.loadingBox}>
           <ActivityIndicator size="small" color="#60a5fa" />
           <Text style={styles.loadingText}>
@@ -2664,10 +2717,14 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                                   />
                                 </View>
                                 <View
-                                  style={{
-                                    width: trafficColWidth,
-                                    flexShrink: 0,
-                                  }}
+                                  style={
+                                    countdown
+                                      ? {
+                                          width: trafficColWidth,
+                                          flexShrink: 0,
+                                        }
+                                      : { flex: 1 }
+                                  }
                                 >
                                   <Text
                                     style={[
@@ -2679,15 +2736,15 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                                     {dep.headsign}
                                   </Text>
                                 </View>
-                                {chevronNode}
-                                <View
-                                  style={{
-                                    minWidth: rightMinutesWidth,
-                                    alignItems: "flex-end",
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {countdown && (
+                                {countdown ? chevronNode : null}
+                                {countdown ? (
+                                  <View
+                                    style={{
+                                      minWidth: rightMinutesWidth,
+                                      alignItems: "flex-end",
+                                      flexShrink: 0,
+                                    }}
+                                  >
                                     <Text
                                       style={{
                                         fontSize: 10.5,
@@ -2699,8 +2756,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                                     >
                                       {countdown}
                                     </Text>
-                                  )}
-                                </View>
+                                  </View>
+                                ) : null}
                               </View>
 
                               {/* Riga traffico: pallino sotto la freccia, etichetta completa, chevron centrata nello spazio e +X min a destra */}

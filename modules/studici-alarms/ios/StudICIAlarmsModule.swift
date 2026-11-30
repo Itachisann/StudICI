@@ -700,6 +700,75 @@ public class StudICIAlarmsModule: Module {
         return false
       }
     }
+
+    AsyncFunction("getDrivingTrafficETA") { (
+      originLat: Double,
+      originLon: Double,
+      destLat: Double,
+      destLon: Double,
+      departureDateMs: Double?
+    ) -> [String: Any]? in
+      let request = MKDirections.Request()
+      let sourcePlacemark = MKPlacemark(
+        coordinate: CLLocationCoordinate2D(latitude: originLat, longitude: originLon)
+      )
+      let destPlacemark = MKPlacemark(
+        coordinate: CLLocationCoordinate2D(latitude: destLat, longitude: destLon)
+      )
+      request.source = MKMapItem(placemark: sourcePlacemark)
+      request.destination = MKMapItem(placemark: destPlacemark)
+      request.transportType = .automobile
+      request.requestsAlternateRoutes = false
+
+      var isLiveNow = true
+      if let depMs = departureDateMs {
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        // Se la partenza è nel futuro (> 3 minuti da adesso), passa departureDate per il profilo traffico storico Apple Maps;
+        // altrimenti lascia nil per ottenere il traffico LIVE reale con incidenti e deviazioni in corso.
+        if depMs > nowMs + 180_000.0 {
+          request.departureDate = Date(timeIntervalSince1970: depMs / 1000.0)
+          isLiveNow = false
+        }
+      }
+
+      let semaphore = DispatchSemaphore(value: 0)
+      let lock = NSLock()
+      var finished = false
+      var payload: [String: Any]? = nil
+
+      let directions = MKDirections(request: request)
+      directions.calculateETA { response, error in
+        lock.lock()
+        let alreadyDone = finished
+        finished = true
+        lock.unlock()
+        guard !alreadyDone else { return }
+
+        if let eta = response, eta.expectedTravelTime > 0 {
+          payload = [
+            "expectedTravelTimeSeconds": eta.expectedTravelTime,
+            "distanceMeters": eta.distance,
+            "isLive": isLiveNow
+          ]
+        } else if let err = error {
+          print("StudICIAlarms: getDrivingTrafficETA error: \(err.localizedDescription)")
+        }
+        semaphore.signal()
+      }
+
+      if semaphore.wait(timeout: .now() + 5.0) == .timedOut {
+        lock.lock()
+        let alreadyDone = finished
+        finished = true
+        lock.unlock()
+        if !alreadyDone {
+          directions.cancel()
+        }
+        return nil
+      }
+
+      return payload
+    }
   }
 
   private func isRemindersAuthorized(requireFull: Bool) -> Bool {

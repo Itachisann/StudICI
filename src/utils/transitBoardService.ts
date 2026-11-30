@@ -1707,6 +1707,36 @@ interface CachedTransitBoardEntry {
 const transitBoardMemoryCache = new Map<string, CachedTransitBoardEntry>();
 const inFlightBoardRequests = new Map<string, Promise<TransitBoardResult>>();
 
+/**
+ * Svuota le cache in memoria del tabellone mezzi (es. al cambio stazioni di riferimento).
+ */
+export function clearTransitBoardMemoryCache(): void {
+  transitBoardMemoryCache.clear();
+  inFlightBoardRequests.clear();
+}
+
+/**
+ * Identifica ed esclude corse Cotral (bus extraurbani / regionali del Lazio, es. codici "FG1...",
+ * agencyName "Cotral", ecc.) dal tabellone dei mezzi urbani.
+ */
+function isCotralTransitLeg(leg: any): boolean {
+  if (!leg) return false;
+  const agency = String(leg.agencyName || leg.agencyId || '').toLowerCase();
+  if (agency.includes('cotral')) return true;
+  const longName = String(leg.routeLongName || '').toLowerCase();
+  if (longName.includes('cotral')) return true;
+  const shortName = String(
+    leg.routeShortName || leg.displayName || leg.route || '',
+  )
+    .trim()
+    .toUpperCase();
+  if (!shortName) return false;
+  if (/^COTRAL/i.test(shortName)) return true;
+  // Codici linea regionali Cotral su GTFS MOTIS (es. FG1, FG10, FG1D, ecc.)
+  if (/^FG\d/i.test(shortName)) return true;
+  return false;
+}
+
 function buildBoardCacheEntry(
   data: TransitBoardResult,
   baseKey: string,
@@ -2231,6 +2261,7 @@ export async function getStationTransitBoard(options: {
         const trLegs = Array.isArray(it?.legs)
           ? it.legs.filter((l: any) => l?.mode && l.mode !== 'WALK')
           : [];
+        if (trLegs.some(isCotralTransitLeg)) continue;
         for (const tl of trLegs) {
           if (tl?.tripId) existingTripIds.add(tl.tripId);
           if (trLegs.length === 1 && tl?.routeShortName) {
@@ -2626,6 +2657,7 @@ export async function getStationTransitBoard(options: {
         }
 
         const transitLegs = legs.filter((l) => l.mode !== 'WALK');
+        if (transitLegs.some(isCotralTransitLeg)) continue;
         const primaryLeg = transitLegs[0];
         const lastTransitLeg = transitLegs[transitLegs.length - 1];
 

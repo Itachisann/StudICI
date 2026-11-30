@@ -2215,28 +2215,6 @@ function PostDownloadScreen() {
         }}
       >
         <View collapsable={false} style={{ flex: 1, width: "100%" }}>
-          <View
-            collapsable={false}
-            style={{
-              width: "100%",
-              paddingHorizontal: 16,
-              paddingTop: 8,
-              paddingBottom: 6,
-            }}
-          >
-            {searchingStations && (
-              <ActivityIndicator
-                size="small"
-                color={theme.primary}
-                style={{ marginVertical: 6 }}
-              />
-            )}
-            <Text style={styles.stationCountHeader}>
-              {stationSearchQuery.trim()
-                ? `RISULTATI RICERCA (${stationResults.length})`
-                : `TUTTE LE STAZIONI ITALIANE (${stationResults.length})`}
-            </Text>
-          </View>
           <FlatList
             data={stationResults}
             keyExtractor={(st) => `${st.code}_${st.name}`}
@@ -2246,6 +2224,29 @@ function PostDownloadScreen() {
               paddingHorizontal: 16,
               paddingBottom: 36,
             }}
+            ListHeaderComponent={
+              <View
+                collapsable={false}
+                style={{
+                  width: "100%",
+                  paddingTop: 8,
+                  paddingBottom: 8,
+                }}
+              >
+                {searchingStations && (
+                  <ActivityIndicator
+                    size="small"
+                    color={theme.primary}
+                    style={{ marginVertical: 6 }}
+                  />
+                )}
+                <Text style={styles.stationCountHeader}>
+                  {stationSearchQuery.trim()
+                    ? `RISULTATI RICERCA (${stationResults.length})`
+                    : `TUTTE LE STAZIONI ITALIANE (${stationResults.length})`}
+                </Text>
+              </View>
+            }
             keyboardShouldPersistTaps="always"
             keyboardDismissMode="on-drag"
             contentInsetAdjustmentBehavior="automatic"
