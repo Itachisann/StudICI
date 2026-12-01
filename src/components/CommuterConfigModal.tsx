@@ -38,6 +38,7 @@ import {
 import {
   calculateDrivingEstimate,
   DrivingEstimate,
+  EvaluatedCarRouteOption,
   getStationNavigationQuery,
   PlaceSuggestion,
   searchPlaces,
@@ -105,10 +106,14 @@ interface CommuterModalContextType {
   setInitUrbanMode: React.Dispatch<React.SetStateAction<"auto" | "walk">>;
   initDrivingEstimate: DrivingEstimate | null;
   initCalculatingDriving: boolean;
+  initRouteSelectionMode: "auto" | "fixed";
+  initSelectedRouteId: string | undefined;
+  handleSelectInitCarRoute: (mode: "auto" | "fixed", routeId?: string) => void;
   localConfig: CommuterConfig;
   setLocalConfig: React.Dispatch<React.SetStateAction<CommuterConfig>>;
   drivingEstimate: DrivingEstimate | null;
   calculatingDriving: boolean;
+  handleSelectCarRoute: (mode: "auto" | "fixed", routeId?: string) => void;
   placeSearchActive: boolean;
   setPlaceSearchActive: React.Dispatch<React.SetStateAction<boolean>>;
   placeSuggestions: PlaceSuggestion[];
@@ -638,6 +643,12 @@ function CommuterConfigModalContent({
   const [initDrivingEstimate, setInitDrivingEstimate] =
     useState<DrivingEstimate | null>(null);
   const [initCalculatingDriving, setInitCalculatingDriving] = useState(false);
+  const [initRouteSelectionMode, setInitRouteSelectionMode] = useState<
+    "auto" | "fixed"
+  >("auto");
+  const [initSelectedRouteId, setInitSelectedRouteId] = useState<
+    string | undefined
+  >(undefined);
 
   // Calcolo automatico della stima stradale in modalità inizializzazione
   useEffect(() => {
@@ -662,6 +673,11 @@ function CommuterConfigModalContent({
           initOriginCoords,
           undefined,
           controller.signal,
+          {
+            direction: "outbound",
+            routeSelectionMode: initRouteSelectionMode,
+            selectedRouteId: initSelectedRouteId,
+          },
         );
         if (!cancelled && !controller.signal.aborted) {
           const ceilDuration = Math.ceil(est.durationMinutes);
@@ -692,29 +708,23 @@ function CommuterConfigModalContent({
     initOriginAddress,
     initOriginCoords,
     initDepartureStation,
+    initRouteSelectionMode,
+    initSelectedRouteId,
   ]);
 
-  // Calcolo automatico della stima di guida in modalità modifica (salta se l'utente sta ancora digitando o se il valore salvato è già valido all'apertura)
+  // Calcolo automatico della stima di guida e scoperta percorsi (03:00 base + traffico attuale) in modalità modifica
   const originCoords = localConfig.originCoords;
-  const initialEditDrivingSigRef = useRef<string | null>(null);
-  const initialHasSavedDriveRef = useRef<boolean>(
-    Boolean(
-      config.carLeg.enabled &&
-        (config.carLeg.distanceKm ?? 0) > 0 &&
-        (config.carLeg.durationMinutes ?? 0) > 0,
-    ),
-  );
+  const prevOriginStationKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (isUnconfigured || !localConfig.carLeg.enabled || placeSearchActive) {
       return;
     }
-    const currentSig = `${localConfig.originAddress.trim()}|${originCoords?.lat?.toFixed(4) ?? ""}|${originCoords?.lon?.toFixed(4) ?? ""}|${localConfig.departureStation.shortName || localConfig.departureStation.name}`;
-    if (initialEditDrivingSigRef.current === null) {
-      initialEditDrivingSigRef.current = currentSig;
-      if (initialHasSavedDriveRef.current) {
-        return;
-      }
-    }
+    const pairKey = `${localConfig.originAddress.trim()}|${originCoords?.lat?.toFixed(4) ?? ""}|${originCoords?.lon?.toFixed(4) ?? ""}|${localConfig.departureStation.shortName || localConfig.departureStation.name}`;
+    const pairChanged =
+      prevOriginStationKeyRef.current !== null &&
+      prevOriginStationKeyRef.current !== pairKey;
+    prevOriginStationKeyRef.current = pairKey;
+
     let cancelled = false;
     const controller = new AbortController();
     const fetchDriveEstimate = async () => {
@@ -728,16 +738,29 @@ function CommuterConfigModalContent({
           originCoords,
           undefined,
           controller.signal,
+          {
+            direction: "outbound",
+            routeSelectionMode: pairChanged
+              ? "auto"
+              : localConfig.carLeg.routeSelectionMode || "auto",
+            selectedRouteId: pairChanged
+              ? undefined
+              : localConfig.carLeg.selectedRouteId,
+            savedRoutes: pairChanged
+              ? undefined
+              : localConfig.carLeg.savedRoutes,
+          },
         );
         if (!cancelled && !controller.signal.aborted) {
-          const baseDuration = Math.ceil(
-            est.baseDurationMinutes || est.durationMinutes,
+          const baseDuration = Math.max(
+            1,
+            Math.round(est.baseDurationMinutes || est.durationMinutes),
           );
           const trafficDelay = Math.max(
             0,
-            Math.ceil(est.trafficDelayMinutes || 0),
+            Math.round(est.trafficDelayMinutes || 0),
           );
-          const totalDuration = Math.max(2, baseDuration + trafficDelay);
+          const totalDuration = Math.max(1, baseDuration + trafficDelay);
           setDrivingEstimate({
             ...est,
             durationMinutes: totalDuration,
@@ -754,6 +777,13 @@ function CommuterConfigModalContent({
               trafficCondition: est.trafficCondition,
               trafficFluency: est.fluencyStatus,
               distanceKm: est.distanceKm,
+              routeSelectionMode: est.routeSelectionMode || "auto",
+              selectedRouteId:
+                est.routeSelectionMode === "fixed"
+                  ? est.activeRouteId
+                  : undefined,
+              activeRouteName: est.activeRouteName,
+              savedRoutes: est.savedBaseRoutes || prev.carLeg.savedRoutes,
               stationAddress: getStationNavigationQuery(
                 prev.departureStation.shortName || prev.departureStation.name,
               ),
@@ -769,7 +799,7 @@ function CommuterConfigModalContent({
       }
     };
 
-    const timer = setTimeout(fetchDriveEstimate, 400);
+    const timer = setTimeout(fetchDriveEstimate, 300);
     return () => {
       cancelled = true;
       controller.abort();
@@ -783,7 +813,114 @@ function CommuterConfigModalContent({
     localConfig.departureStation.shortName,
     localConfig.departureStation.name,
     localConfig.carLeg.enabled,
+    localConfig.carLeg.routeSelectionMode,
+    localConfig.carLeg.selectedRouteId,
+    localConfig.carLeg.savedRoutes,
   ]);
+
+  const handleSelectInitCarRoute = useCallback(
+    (mode: "auto" | "fixed", routeId?: string) => {
+      setInitRouteSelectionMode(mode);
+      setInitSelectedRouteId(mode === "fixed" ? routeId : undefined);
+      setInitDrivingEstimate((prev) => {
+        if (!prev || !prev.availableRoutes || prev.availableRoutes.length === 0) {
+          return prev;
+        }
+        const fastest =
+          prev.availableRoutes.find((r) => r.isRecommendedFastest) ||
+          prev.availableRoutes[0];
+        const chosen =
+          mode === "fixed" && routeId
+            ? prev.availableRoutes.find((r) => r.id === routeId) || fastest
+            : fastest;
+        const cond =
+          chosen.trafficDelayMinutes > 0
+            ? `Traffico su ${chosen.name} (+${chosen.trafficDelayMinutes} min rispetto al tempo base)`
+            : `Strada libera su ${chosen.name}`;
+        return {
+          ...prev,
+          durationMinutes: chosen.currentDurationMinutes,
+          baseDurationMinutes: chosen.baseDurationMinutes,
+          trafficDelayMinutes: chosen.trafficDelayMinutes,
+          distanceKm: chosen.distanceKm,
+          fluencyStatus: chosen.fluencyStatus,
+          trafficCondition: cond,
+          activeRouteId: chosen.id,
+          activeRouteName: chosen.name,
+          activeRouteRoadsDetail: chosen.roadsDetail,
+          routeSelectionMode: mode === "fixed" && routeId ? "fixed" : "auto",
+        };
+      });
+    },
+    [],
+  );
+
+  const handleSelectCarRoute = useCallback(
+    (mode: "auto" | "fixed", routeId?: string) => {
+      const routes = drivingEstimate?.availableRoutes || [];
+      if (routes.length === 0) {
+        setLocalConfig((prev) => ({
+          ...prev,
+          carLeg: {
+            ...prev.carLeg,
+            routeSelectionMode: mode,
+            selectedRouteId: mode === "fixed" ? routeId : undefined,
+          },
+        }));
+        return;
+      }
+
+      const fastest =
+        routes.find((r) => r.isRecommendedFastest) || routes[0];
+      const chosen =
+        mode === "fixed" && routeId
+          ? routes.find((r) => r.id === routeId) || fastest
+          : fastest;
+      const effectiveMode: "auto" | "fixed" =
+        mode === "fixed" && routeId ? "fixed" : "auto";
+      const cond =
+        chosen.trafficDelayMinutes > 0
+          ? `Traffico su ${chosen.name} (+${chosen.trafficDelayMinutes} min rispetto al tempo base)`
+          : `Strada libera su ${chosen.name}${routes.length > 1 ? (effectiveMode === "fixed" ? " • percorso fisso" : " • scelta automatica") : ""}`;
+
+      setDrivingEstimate((prev) =>
+        prev
+          ? {
+              ...prev,
+              durationMinutes: chosen.currentDurationMinutes,
+              baseDurationMinutes: chosen.baseDurationMinutes,
+              trafficDelayMinutes: chosen.trafficDelayMinutes,
+              distanceKm: chosen.distanceKm,
+              fluencyStatus: chosen.fluencyStatus,
+              trafficCondition: cond,
+              activeRouteId: chosen.id,
+              activeRouteName: chosen.name,
+              activeRouteRoadsDetail: chosen.roadsDetail,
+              routeSelectionMode: effectiveMode,
+            }
+          : prev,
+      );
+
+      setLocalConfig((prev) => ({
+        ...prev,
+        carLeg: {
+          ...prev.carLeg,
+          durationMinutes: chosen.currentDurationMinutes,
+          baseDurationMinutes: chosen.baseDurationMinutes,
+          trafficDelayMinutes: chosen.trafficDelayMinutes,
+          trafficCondition: cond,
+          trafficFluency: chosen.fluencyStatus,
+          distanceKm: chosen.distanceKm,
+          routeSelectionMode: effectiveMode,
+          selectedRouteId: effectiveMode === "fixed" ? chosen.id : undefined,
+          activeRouteName: chosen.name,
+          savedRoutes:
+            drivingEstimate?.savedBaseRoutes || prev.carLeg.savedRoutes,
+        },
+      }));
+    },
+    [drivingEstimate],
+  );
 
   // Ricerca luoghi in stile Mappe
   const searchAddress = isUnconfigured
@@ -998,6 +1135,14 @@ function CommuterConfigModalContent({
         trafficFluency: initDrivingEstimate?.fluencyStatus,
         distanceKm: initDrivingEstimate?.distanceKm || 6.2,
         parkingBufferMinutes: initParkingBufferMinutes ?? 7,
+        routeSelectionMode:
+          initRouteSelectionMode === "fixed" && initSelectedRouteId
+            ? "fixed"
+            : "auto",
+        selectedRouteId:
+          initRouteSelectionMode === "fixed" ? initSelectedRouteId : undefined,
+        activeRouteName: initDrivingEstimate?.activeRouteName,
+        savedRoutes: initDrivingEstimate?.savedBaseRoutes,
         stationAddress: getStationNavigationQuery(
           initDepartureStation.shortName || initDepartureStation.name,
         ),
@@ -1035,6 +1180,8 @@ function CommuterConfigModalContent({
     initIncludeIntercity,
     initTrainPreferences,
     initUrbanMode,
+    initRouteSelectionMode,
+    initSelectedRouteId,
     onSave,
     onClose,
   ]);
@@ -1138,10 +1285,14 @@ function CommuterConfigModalContent({
       setInitUrbanMode,
       initDrivingEstimate,
       initCalculatingDriving,
+      initRouteSelectionMode,
+      initSelectedRouteId,
+      handleSelectInitCarRoute,
       localConfig,
       setLocalConfig,
       drivingEstimate,
       calculatingDriving,
+      handleSelectCarRoute,
       placeSearchActive,
       setPlaceSearchActive,
       placeSuggestions,
@@ -1183,9 +1334,13 @@ function CommuterConfigModalContent({
       initUrbanMode,
       initDrivingEstimate,
       initCalculatingDriving,
+      initRouteSelectionMode,
+      initSelectedRouteId,
+      handleSelectInitCarRoute,
       localConfig,
       drivingEstimate,
       calculatingDriving,
+      handleSelectCarRoute,
       placeSearchActive,
       placeSuggestions,
       searchingPlaces,
@@ -1264,6 +1419,186 @@ function CommuterConfigModalContent({
   );
 }
 
+function CarRouteSelectorSection({
+  routes,
+  selectionMode,
+  selectedRouteId,
+  onSelectRoute,
+  theme,
+}: {
+  routes: EvaluatedCarRouteOption[];
+  selectionMode: "auto" | "fixed";
+  selectedRouteId?: string;
+  onSelectRoute: (mode: "auto" | "fixed", routeId?: string) => void;
+  theme: any;
+}) {
+  if (!routes || routes.length <= 1) return null;
+  const fastest =
+    routes.find((r) => r.isRecommendedFastest) || routes[0];
+  const isAutoSelected =
+    selectionMode !== "fixed" ||
+    !selectedRouteId ||
+    !routes.some((r) => r.id === selectedRouteId);
+
+  return (
+    <View style={styles.stepperContainer}>
+      <View style={{ marginBottom: 10 }}>
+        <Text style={styles.stepperLabel}>Percorso stradale</Text>
+        <Text style={styles.stepperHelp}>
+          Scegli se usare automaticamente la strada più veloce al momento o
+          fissare un percorso predefinito
+        </Text>
+      </View>
+
+      {/* Opzione Automatica */}
+      <TouchableOpacity
+        activeOpacity={0.78}
+        onPress={() => onSelectRoute("auto")}
+        style={[
+          styles.carRouteOptionCard,
+          isAutoSelected && {
+            borderColor: theme.primary,
+            backgroundColor: theme.cardTint,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.carRouteOptionIconBox,
+            {
+              backgroundColor: isAutoSelected
+                ? theme.subtle
+                : "rgba(255,255,255,0.06)",
+            },
+          ]}
+        >
+          <Ionicons
+            name="flash"
+            size={15}
+            color={isAutoSelected ? theme.accent : "#a1a1aa"}
+          />
+        </View>
+        <View style={{ flex: 1, paddingRight: 8 }}>
+          <View style={styles.carRouteOptionTitleRow}>
+            <Text style={styles.carRouteOptionTitle}>Automatico</Text>
+            <View
+              style={[
+                styles.carRouteModeMiniPill,
+                { backgroundColor: "rgba(16, 185, 129, 0.16)" },
+              ]}
+            >
+              <Text
+                style={[styles.carRouteModeMiniPillText, { color: "#34d399" }]}
+              >
+                DINAMICO
+              </Text>
+            </View>
+          </View>
+          <Text style={styles.carRouteOptionSub} numberOfLines={2}>
+            Ora considera:{" "}
+            <Text style={{ color: "#e4e4e7", fontWeight: "700" }}>
+              {fastest.name}
+            </Text>{" "}
+            (~{fastest.currentDurationMinutes} min • {fastest.distanceKm} km)
+          </Text>
+        </View>
+        <Ionicons
+          name={isAutoSelected ? "checkmark-circle" : "ellipse-outline"}
+          size={20}
+          color={isAutoSelected ? theme.accent : "#52525b"}
+        />
+      </TouchableOpacity>
+
+      {/* Lista Percorsi Fissi */}
+      {routes.map((r) => {
+        const isFixedSel = !isAutoSelected && selectedRouteId === r.id;
+        const delayColor =
+          r.fluencyStatus === "intenso"
+            ? "#ef4444"
+            : r.fluencyStatus === "rallentamenti"
+              ? "#f59e0b"
+              : r.fluencyStatus === "moderato"
+                ? "#60a5fa"
+                : "#22c55e";
+        return (
+          <TouchableOpacity
+            key={r.id}
+            activeOpacity={0.78}
+            onPress={() => onSelectRoute("fixed", r.id)}
+            style={[
+              styles.carRouteOptionCard,
+              isFixedSel && {
+                borderColor: theme.primary,
+                backgroundColor: theme.cardTint,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.carRouteOptionIconBox,
+                {
+                  backgroundColor: isFixedSel
+                    ? theme.subtle
+                    : "rgba(255,255,255,0.06)",
+                },
+              ]}
+            >
+              <Ionicons
+                name="trail-sign-outline"
+                size={15}
+                color={isFixedSel ? theme.accent : "#a1a1aa"}
+              />
+            </View>
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <View style={styles.carRouteOptionTitleRow}>
+                <Text style={styles.carRouteOptionTitle} numberOfLines={1}>
+                  {r.name}
+                </Text>
+                {r.isRecommendedFastest && (
+                  <View
+                    style={[
+                      styles.carRouteModeMiniPill,
+                      { backgroundColor: "rgba(52, 211, 153, 0.14)" },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.carRouteModeMiniPillText,
+                        { color: "#34d399" },
+                      ]}
+                    >
+                      PIÙ VELOCE
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text style={styles.carRouteOptionSub} numberOfLines={1}>
+                {r.distanceKm} km fissi • base {r.baseDurationMinutes} min
+                {r.roadsDetail ? ` • ${r.roadsDetail}` : ""}
+              </Text>
+            </View>
+            <View style={{ alignItems: "flex-end", marginRight: 8 }}>
+              <Text style={styles.carRouteOptionTimeText}>
+                ~{r.currentDurationMinutes} min
+              </Text>
+              <Text style={[styles.carRouteOptionDelayText, { color: delayColor }]}>
+                {r.trafficDelayMinutes > 0
+                  ? `+${r.trafficDelayMinutes} min`
+                  : "libera"}
+              </Text>
+            </View>
+            <Ionicons
+              name={isFixedSel ? "checkmark-circle" : "ellipse-outline"}
+              size={20}
+              color={isFixedSel ? theme.accent : "#52525b"}
+            />
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
 export function CommuterConfigModal(props: Props) {
   if (!props.visible) return null;
   return <CommuterConfigModalContent {...props} />;
@@ -1298,10 +1633,14 @@ function MainFormScreen() {
     setInitUrbanMode,
     initDrivingEstimate,
     initCalculatingDriving,
+    initRouteSelectionMode,
+    initSelectedRouteId,
+    handleSelectInitCarRoute,
     localConfig,
     setLocalConfig,
     drivingEstimate,
     calculatingDriving,
+    handleSelectCarRoute,
     placeSearchActive,
     setPlaceSearchActive,
     placeSuggestions,
@@ -1973,7 +2312,7 @@ function MainFormScreen() {
                         {initCalculatingDriving
                           ? "Calcolo distanza e tempi reali in corso..."
                           : initDrivingEstimate
-                            ? `${initDrivingEstimate.distanceKm} km stradali • ~${initDrivingEstimate.durationMinutes} min • ${initDrivingEstimate.trafficCondition || "Viabilità attuale: traffico scorrevole"}`
+                            ? `${initDrivingEstimate.distanceKm} km fissi${initDrivingEstimate.activeRouteName ? ` (${initDrivingEstimate.activeRouteName})` : ""} • ~${initDrivingEstimate.durationMinutes} min • ${initDrivingEstimate.trafficCondition || "Strada libera"}`
                             : "Percorso stradale pronto"}
                       </Text>
                     </View>
@@ -1981,6 +2320,17 @@ function MainFormScreen() {
                       <ActivityIndicator size="small" color={theme.accent} />
                     )}
                   </View>
+                )}
+              {initCarMode === "yes" &&
+                initDrivingEstimate?.availableRoutes &&
+                initDrivingEstimate.availableRoutes.length > 1 && (
+                  <CarRouteSelectorSection
+                    routes={initDrivingEstimate.availableRoutes}
+                    selectionMode={initRouteSelectionMode}
+                    selectedRouteId={initSelectedRouteId}
+                    onSelectRoute={handleSelectInitCarRoute}
+                    theme={theme}
+                  />
                 )}
 
               {/* Preferenze Treni */}
@@ -2453,6 +2803,50 @@ function MainFormScreen() {
                       )}
                     </View>
 
+                    {/* Pill Strada Considerata (Automatica o Fissa) */}
+                    {(drivingEstimate?.activeRouteName ||
+                      localConfig.carLeg.activeRouteName) && (
+                      <View
+                        style={[
+                          styles.activeCarRouteBanner,
+                          {
+                            backgroundColor: "rgba(255,255,255,0.04)",
+                            borderColor: theme.border,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name={
+                            (drivingEstimate?.availableRoutes?.length ??
+                              localConfig.carLeg.savedRoutes?.length ??
+                              1) > 1 &&
+                            localConfig.carLeg.routeSelectionMode !== "fixed"
+                              ? "flash"
+                              : "trail-sign-outline"
+                          }
+                          size={13}
+                          color={theme.accent}
+                          style={{ marginRight: 6 }}
+                        />
+                        <Text
+                          style={styles.activeCarRouteBannerText}
+                          numberOfLines={1}
+                        >
+                          {(drivingEstimate?.availableRoutes?.length ??
+                            localConfig.carLeg.savedRoutes?.length ??
+                            1) > 1
+                            ? localConfig.carLeg.routeSelectionMode === "fixed"
+                              ? "Percorso fisso: "
+                              : "Auto (più veloce): "
+                            : "Strada: "}
+                          <Text style={{ color: "#ffffff", fontWeight: "700" }}>
+                            {drivingEstimate?.activeRouteName ||
+                              localConfig.carLeg.activeRouteName}
+                          </Text>
+                        </Text>
+                      </View>
+                    )}
+
                     <View style={styles.autoCalcStatsRow}>
                       <View style={styles.autoCalcStat}>
                         <Text
@@ -2465,7 +2859,9 @@ function MainFormScreen() {
                           min
                         </Text>
                         <Text style={styles.autoCalcStatLabel}>
-                          Tempo guida stimato
+                          {localConfig.carLeg.baseDurationMinutes
+                            ? `Guida (base ${localConfig.carLeg.baseDurationMinutes}m)`
+                            : "Tempo guida stimato"}
                         </Text>
                       </View>
                       <View style={styles.autoCalcStatDivider} />
@@ -2480,7 +2876,9 @@ function MainFormScreen() {
                             ? `${localConfig.carLeg.distanceKm} km`
                             : "~6.2 km"}
                         </Text>
-                        <Text style={styles.autoCalcStatLabel}>Distanza</Text>
+                        <Text style={styles.autoCalcStatLabel}>
+                          Distanza fissa
+                        </Text>
                       </View>
                     </View>
 
@@ -2492,7 +2890,9 @@ function MainFormScreen() {
                             ? "alert-circle"
                             : drivingEstimate?.fluencyStatus === "rallentamenti"
                               ? "warning"
-                              : "checkmark-circle"
+                              : drivingEstimate?.fluencyStatus === "moderato"
+                                ? "speedometer-outline"
+                                : "checkmark-circle"
                         }
                         size={13}
                         color={
@@ -2500,19 +2900,33 @@ function MainFormScreen() {
                             ? "#ef4444"
                             : drivingEstimate?.fluencyStatus === "rallentamenti"
                               ? "#f59e0b"
-                              : "#22c55e"
+                              : drivingEstimate?.fluencyStatus === "moderato"
+                                ? "#60a5fa"
+                                : "#22c55e"
                         }
                         style={{ marginRight: 6 }}
                       />
                       <Text style={styles.fluencyBadgeText}>
-                        {drivingEstimate?.trafficCondition?.startsWith(
-                          "Viabilità attuale:",
-                        )
-                          ? drivingEstimate.trafficCondition
-                          : `Viabilità attuale: ${drivingEstimate?.trafficCondition || "traffico scorrevole"}`}
+                        {drivingEstimate?.trafficCondition ||
+                          localConfig.carLeg.trafficCondition ||
+                          "Strada libera"}
                       </Text>
                     </View>
                   </View>
+
+                  {/* Selettore Percorso Multiplo (visibile quando esistono più strade per la stazione) */}
+                  {drivingEstimate?.availableRoutes &&
+                    drivingEstimate.availableRoutes.length > 1 && (
+                      <CarRouteSelectorSection
+                        routes={drivingEstimate.availableRoutes}
+                        selectionMode={
+                          localConfig.carLeg.routeSelectionMode || "auto"
+                        }
+                        selectedRouteId={localConfig.carLeg.selectedRouteId}
+                        onSelectRoute={handleSelectCarRoute}
+                        theme={theme}
+                      />
+                    )}
 
                   {/* Margine Parcheggio & Accesso */}
                   <View style={styles.stepperContainer}>
@@ -4777,5 +5191,78 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
     color: "#cbd5e1",
+  },
+  activeCarRouteBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 10,
+  },
+  activeCarRouteBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#cbd5e1",
+  },
+  carRouteOptionCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#161618",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#2c2c2e",
+    paddingHorizontal: 11,
+    paddingVertical: 10,
+    marginTop: 7,
+  },
+  carRouteOptionIconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 10,
+  },
+  carRouteOptionTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  carRouteOptionTitle: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "#ffffff",
+    flexShrink: 1,
+  },
+  carRouteModeMiniPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  carRouteModeMiniPillText: {
+    fontSize: 9.5,
+    fontWeight: "800",
+    letterSpacing: 0.3,
+  },
+  carRouteOptionSub: {
+    fontSize: 11.5,
+    color: "#9ca3af",
+    marginTop: 2,
+  },
+  carRouteOptionTimeText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#ffffff",
+    fontVariant: ["tabular-nums"],
+  },
+  carRouteOptionDelayText: {
+    fontSize: 10.5,
+    fontWeight: "700",
+    marginTop: 1,
+    fontVariant: ["tabular-nums"],
   },
 });

@@ -95,6 +95,25 @@ export interface StrikeAlertPreferences {
   notify1DayBefore: boolean;
 }
 
+export interface CarRouteWaypoint {
+  latitude: number;
+  longitude: number;
+}
+
+export interface SavedCarRouteOption {
+  id: string;
+  name: string;
+  roadsDetail?: string;
+  distanceKm: number;
+  distanceMeters: number;
+  baseTravelTimeSeconds: number;
+  baseDurationMinutes: number;
+  waypoints: CarRouteWaypoint[];
+  returnDistanceMeters?: number;
+  returnBaseTravelTimeSeconds?: number;
+  returnWaypoints?: CarRouteWaypoint[];
+}
+
 export interface CommuterConfig {
   enabled: boolean;
   originAddress: string; // es. "Amelia"
@@ -109,6 +128,10 @@ export interface CommuterConfig {
     parkingBufferMinutes: number; // es. 7
     stationAddress?: string; // es. "Stazione di Orte, Piazza XXV Aprile, Orte"
     distanceKm?: number; // es. 17.2
+    routeSelectionMode?: 'auto' | 'fixed';
+    selectedRouteId?: string;
+    activeRouteName?: string;
+    savedRoutes?: SavedCarRouteOption[];
   };
   departureStation: StationInfo;
   arrivalStation: StationInfo;
@@ -213,6 +236,11 @@ export interface TripLeg {
     isTrafficPeak?: boolean;
     trafficBaselineMinutes?: number;
     trafficDelayMinutes?: number;
+    carRouteName?: string;
+    carRouteRoadsDetail?: string;
+    carRouteSelectionMode?: 'auto' | 'fixed';
+    carRoutesTotalCount?: number;
+    carAltRouteHint?: string;
     badgeText?: string;
     badgeColor?: string;
     badgeBg?: string;

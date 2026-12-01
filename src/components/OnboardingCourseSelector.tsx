@@ -2655,9 +2655,19 @@ export function OnboardingCourseSelector({
             parkingBufferMinutes:
               parkingBufferMinutes !== null ? parkingBufferMinutes : 7,
             durationMinutes: drivingEstimate?.durationMinutes || 0,
+            baseDurationMinutes: drivingEstimate?.baseDurationMinutes,
+            trafficDelayMinutes: Math.max(
+              0,
+              drivingEstimate?.trafficDelayMinutes ?? 0,
+            ),
+            trafficCondition: drivingEstimate?.trafficCondition,
+            trafficFluency: drivingEstimate?.fluencyStatus,
             distanceKm: drivingEstimate
               ? drivingEstimate.distanceKm
               : undefined,
+            routeSelectionMode: "auto",
+            activeRouteName: drivingEstimate?.activeRouteName,
+            savedRoutes: drivingEstimate?.savedBaseRoutes,
           },
           departureStation,
           arrivalStation,

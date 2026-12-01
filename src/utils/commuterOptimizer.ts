@@ -633,7 +633,14 @@ async function computeOutboundItinerary(
           config.departureStation.shortName || config.departureStation.name,
           approxCarDepartureTimeStr,
           config.originCoords,
-          targetDate
+          targetDate,
+          undefined,
+          {
+            direction: 'outbound',
+            routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
+            selectedRouteId: config.carLeg.selectedRouteId,
+            savedRoutes: config.carLeg.savedRoutes,
+          }
         )
       : Promise.resolve(null),
   ]);
@@ -672,34 +679,48 @@ async function computeOutboundItinerary(
     }
   }
 
-  // Tragitto auto con calcolo automatico percorso e profilo traffico Google Maps
+  // Tragitto auto con tempo base Apple MapKit (03:00), km fissi per percorso e ritardo max(0, expectedTravelTime - base)
   let carDuration = 0;
-  // La distanza chilometrica tra residenza e stazione di riferimento è fissa e costante;
-  // con il traffico varia solo il minutaggio di percorrenza (~X min), non i km.
   const baseSavedKm = config.carLeg.distanceKm && config.carLeg.distanceKm > 0 ? config.carLeg.distanceKm : 0;
-  let carDistanceKm = baseSavedKm || (drivingEst?.distanceKm ?? 17.2);
+  let carDistanceKm = drivingEst?.distanceKm || baseSavedKm || 17.2;
   let carTrafficNote: string | undefined = undefined;
   let carTrafficFluency: 'scorrevole' | 'moderato' | 'rallentamenti' | 'intenso' | undefined = undefined;
   let carTrafficPeak = false;
   let carTrafficBaseline = 0;
   let carTrafficDelay = 0;
+  let carRouteName: string | undefined = config.carLeg.activeRouteName;
+  let carRouteRoadsDetail: string | undefined = undefined;
+  let carRouteSelectionMode: 'auto' | 'fixed' = config.carLeg.routeSelectionMode || 'auto';
+  let carRoutesTotalCount: number = config.carLeg.savedRoutes?.length || 1;
+  let carAltRouteHint: string | undefined = undefined;
 
   if (drivingEst) {
-    if (!baseSavedKm && drivingEst.distanceKm) {
+    if (drivingEst.distanceKm && drivingEst.distanceKm > 0) {
       carDistanceKm = drivingEst.distanceKm;
     }
     carTrafficNote = drivingEst.trafficCondition || config.carLeg.trafficCondition;
     carTrafficFluency = drivingEst.fluencyStatus || config.carLeg.trafficFluency;
     carTrafficPeak = Boolean(drivingEst.isPeakHour);
-    carTrafficBaseline = Math.ceil(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24);
-    carTrafficDelay = Math.max(drivingEst.trafficDelayMinutes ?? 0, config.carLeg.trafficDelayMinutes ?? 0);
-    carDuration = Math.ceil(carTrafficBaseline + carTrafficDelay);
+    carTrafficBaseline = Math.max(
+      1,
+      Math.round(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
+    );
+    carTrafficDelay = Math.max(0, drivingEst.trafficDelayMinutes ?? 0);
+    carDuration = carTrafficBaseline + carTrafficDelay;
+    carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
+    carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
+    carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';
+    carRoutesTotalCount = drivingEst.availableRoutes?.length || config.carLeg.savedRoutes?.length || 1;
+    carAltRouteHint = drivingEst.altRouteComparisonHint;
   } else if (carEnabled) {
-    carTrafficBaseline = Math.ceil(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24);
+    carTrafficBaseline = Math.max(
+      1,
+      Math.round(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
+    );
     carTrafficDelay = Math.max(0, config.carLeg.trafficDelayMinutes ?? 0);
     carTrafficNote = config.carLeg.trafficCondition;
     carTrafficFluency = config.carLeg.trafficFluency;
-    carDuration = Math.ceil(carTrafficBaseline + carTrafficDelay);
+    carDuration = carTrafficBaseline + carTrafficDelay;
   }
 
   const parkDuration = carEnabled ? (config.carLeg.parkingBufferMinutes ?? 7) : 0;
@@ -1048,6 +1069,11 @@ async function computeOutboundItinerary(
         isTrafficPeak: carTrafficPeak,
         trafficBaselineMinutes: carTrafficBaseline,
         trafficDelayMinutes: carTrafficDelay,
+        carRouteName,
+        carRouteRoadsDetail,
+        carRouteSelectionMode,
+        carRoutesTotalCount,
+        carAltRouteHint,
       },
     });
 
@@ -2215,7 +2241,14 @@ async function computeReturnItinerary(
           config.departureStation.shortName || config.departureStation.name,
           approxReturnDrivingTimeStr,
           config.originCoords,
-          targetDate
+          targetDate,
+          undefined,
+          {
+            direction: 'return',
+            routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
+            selectedRouteId: config.carLeg.selectedRouteId,
+            savedRoutes: config.carLeg.savedRoutes,
+          }
         )
       : Promise.resolve(null);
 
@@ -2645,6 +2678,13 @@ async function computeReturnItinerary(
                   targetDate: targetDateStr,
                   targetTime: minutesToTime(trainArrMins + carWalkBuffer),
                   timeType: 'depart_at',
+                  trafficCondition: config.carLeg.trafficCondition,
+                  trafficFluency: config.carLeg.trafficFluency,
+                  trafficBaselineMinutes: config.carLeg.baseDurationMinutes,
+                  trafficDelayMinutes: Math.max(0, config.carLeg.trafficDelayMinutes ?? 0),
+                  carRouteName: config.carLeg.activeRouteName,
+                  carRouteSelectionMode: config.carLeg.routeSelectionMode || 'auto',
+                  carRoutesTotalCount: config.carLeg.savedRoutes?.length || 1,
                 },
               });
             }
@@ -3214,29 +3254,45 @@ async function computeReturnItinerary(
   const drivingEst = await drivingEstPromise;
   let carDuration = 0;
   const baseSavedReturnKm = config.carLeg.distanceKm && config.carLeg.distanceKm > 0 ? config.carLeg.distanceKm : 0;
-  let carDistanceKm = baseSavedReturnKm || (drivingEst?.distanceKm ?? 17.2);
+  let carDistanceKm = drivingEst?.distanceKm || baseSavedReturnKm || 17.2;
   let carTrafficNote: string | undefined = undefined;
   let carTrafficFluency: 'scorrevole' | 'moderato' | 'rallentamenti' | 'intenso' | undefined = undefined;
   let carTrafficPeak = false;
   let carTrafficBaseline = 0;
   let carTrafficDelay = 0;
+  let carRouteName: string | undefined = config.carLeg.activeRouteName;
+  let carRouteRoadsDetail: string | undefined = undefined;
+  let carRouteSelectionMode: 'auto' | 'fixed' = config.carLeg.routeSelectionMode || 'auto';
+  let carRoutesTotalCount: number = config.carLeg.savedRoutes?.length || 1;
+  let carAltRouteHint: string | undefined = undefined;
 
   if (drivingEst) {
-    if (!baseSavedReturnKm && drivingEst.distanceKm) {
+    if (drivingEst.distanceKm && drivingEst.distanceKm > 0) {
       carDistanceKm = drivingEst.distanceKm;
     }
     carTrafficNote = drivingEst.trafficCondition || config.carLeg.trafficCondition;
     carTrafficFluency = drivingEst.fluencyStatus || config.carLeg.trafficFluency;
     carTrafficPeak = Boolean(drivingEst.isPeakHour);
-    carTrafficBaseline = Math.ceil(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24);
-    carTrafficDelay = Math.max(drivingEst.trafficDelayMinutes ?? 0, config.carLeg.trafficDelayMinutes ?? 0);
-    carDuration = Math.ceil(carTrafficBaseline + carTrafficDelay);
+    carTrafficBaseline = Math.max(
+      1,
+      Math.round(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
+    );
+    carTrafficDelay = Math.max(0, drivingEst.trafficDelayMinutes ?? 0);
+    carDuration = carTrafficBaseline + carTrafficDelay;
+    carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
+    carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
+    carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';
+    carRoutesTotalCount = drivingEst.availableRoutes?.length || config.carLeg.savedRoutes?.length || 1;
+    carAltRouteHint = drivingEst.altRouteComparisonHint;
   } else if (carEnabled) {
-    carTrafficBaseline = Math.ceil(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24);
+    carTrafficBaseline = Math.max(
+      1,
+      Math.round(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
+    );
     carTrafficDelay = Math.max(0, config.carLeg.trafficDelayMinutes ?? 0);
     carTrafficNote = config.carLeg.trafficCondition;
     carTrafficFluency = config.carLeg.trafficFluency;
-    carDuration = Math.ceil(carTrafficBaseline + carTrafficDelay);
+    carDuration = carTrafficBaseline + carTrafficDelay;
   }
 
   const homeArrivalMins =
@@ -3264,6 +3320,11 @@ async function computeReturnItinerary(
         isTrafficPeak: carTrafficPeak,
         trafficBaselineMinutes: carTrafficBaseline,
         trafficDelayMinutes: carTrafficDelay,
+        carRouteName,
+        carRouteRoadsDetail,
+        carRouteSelectionMode,
+        carRoutesTotalCount,
+        carAltRouteHint,
       },
     });
   }

@@ -494,6 +494,175 @@ interface AdjacentDayMemoProps {
   renderContent: () => React.ReactNode;
 }
 
+function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
+  const details = leg.details;
+  if (
+    !details ||
+    (!details.trafficFluency &&
+      !details.trafficCondition &&
+      !details.carRouteName)
+  ) {
+    return null;
+  }
+
+  const fluency = details.trafficFluency || "scorrevole";
+  const delayMins = Math.max(0, details.trafficDelayMinutes ?? 0);
+  const baseMins = details.trafficBaselineMinutes;
+  const routeName = details.carRouteName;
+  const routeRoadsDetail = details.carRouteRoadsDetail;
+  const routeMode = details.carRouteSelectionMode || "auto";
+  const totalRoutes = details.carRoutesTotalCount ?? 1;
+  const altHint = details.carAltRouteHint;
+
+  const isIntense = fluency === "intenso";
+  const isSlow = fluency === "rallentamenti";
+  const isModerate = fluency === "moderato";
+
+  const boxStyle = isIntense
+    ? {
+        backgroundColor: "rgba(239, 68, 68, 0.12)",
+        borderColor: "rgba(239, 68, 68, 0.38)",
+      }
+    : isSlow
+      ? styles.trafficAlertBoxWarning
+      : isModerate
+        ? styles.trafficAlertBoxModerate
+        : styles.trafficAlertBoxSmooth;
+
+  const iconBg = isIntense
+    ? "rgba(239, 68, 68, 0.2)"
+    : isSlow
+      ? "rgba(245, 158, 11, 0.2)"
+      : isModerate
+        ? "rgba(59, 130, 246, 0.2)"
+        : "rgba(16, 185, 129, 0.2)";
+
+  const iconColor = isIntense
+    ? "#ef4444"
+    : isSlow
+      ? "#f59e0b"
+      : isModerate
+        ? "#60a5fa"
+        : "#10b981";
+
+  const titleColor = isIntense
+    ? "#fca5a5"
+    : isSlow
+      ? "#fcd34d"
+      : isModerate
+        ? "#93c5fd"
+        : "#6ee7b7";
+
+  const iconName: keyof typeof Ionicons.glyphMap = isIntense
+    ? "flame"
+    : isSlow
+      ? "warning"
+      : isModerate
+        ? "speedometer-outline"
+        : "checkmark-circle";
+
+  const titleText = isIntense
+    ? "TRAFFICO INTENSO"
+    : isSlow
+      ? "RALLENTAMENTI SU STRADA"
+      : isModerate
+        ? "TRAFFICO MODERATO"
+        : "TRAFFICO SCORREVOLE";
+
+  const summaryLine =
+    delayMins > 0
+      ? baseMins
+        ? `+${delayMins} min rispetto al tempo base di ${baseMins} min`
+        : `+${delayMins} min rispetto al tempo base`
+      : baseMins
+        ? `Strada libera • tempo base ${baseMins} min`
+        : details.trafficCondition || "Strada libera senza rallentamenti";
+
+  return (
+    <View style={[styles.trafficAlertBox, boxStyle]}>
+      <View style={styles.trafficAlertHeader}>
+        <View style={[styles.trafficAlertIconBox, { backgroundColor: iconBg }]}>
+          <Ionicons name={iconName} size={16} color={iconColor} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.trafficAlertTitle, { color: titleColor }]}>
+            {titleText}
+          </Text>
+          <Text style={styles.trafficAlertDescription}>{summaryLine}</Text>
+        </View>
+        {delayMins > 0 && (
+          <View
+            style={[
+              styles.carTrafficDelayBadge,
+              {
+                backgroundColor: iconBg,
+                borderColor: iconColor,
+              },
+            ]}
+          >
+            <Text style={[styles.carTrafficDelayBadgeText, { color: titleColor }]}>
+              +{delayMins} min
+            </Text>
+          </View>
+        )}
+      </View>
+
+      {routeName ? (
+        <View style={styles.carActiveRoadStrip}>
+          <View style={styles.carActiveRoadTopRow}>
+            <Ionicons
+              name={
+                totalRoutes > 1 && routeMode !== "fixed"
+                  ? "flash"
+                  : "trail-sign-outline"
+              }
+              size={13}
+              color={
+                totalRoutes > 1 && routeMode !== "fixed" ? "#34d399" : "#cbd5e1"
+              }
+              style={{ marginRight: 6 }}
+            />
+            <Text style={styles.carActiveRoadName} numberOfLines={1}>
+              {routeName}
+              {routeRoadsDetail ? (
+                <Text style={styles.carActiveRoadSecondary}>
+                  {` · ${routeRoadsDetail}`}
+                </Text>
+              ) : null}
+            </Text>
+            {totalRoutes > 1 && (
+              <View
+                style={[
+                  styles.carRouteModeTag,
+                  routeMode === "fixed"
+                    ? styles.carRouteModeTagFixed
+                    : styles.carRouteModeTagAuto,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.carRouteModeTagText,
+                    {
+                      color: routeMode === "fixed" ? "#cbd5e1" : "#6ee7b7",
+                    },
+                  ]}
+                >
+                  {routeMode === "fixed" ? "FISSO" : "AUTO"}
+                </Text>
+              </View>
+            )}
+          </View>
+          {altHint ? (
+            <Text style={styles.carAltRouteHintText} numberOfLines={2}>
+              {altHint}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 const MemoizedAdjacentDayPage = memo(
   function MemoizedAdjacentDayPage({ renderContent }: AdjacentDayMemoProps) {
     return <>{renderContent()}</>;
@@ -2184,6 +2353,10 @@ export default function ViaggioScreen() {
         prevCfg.carLeg?.durationMinutes !== nextCfg.carLeg?.durationMinutes ||
         prevCfg.carLeg?.parkingBufferMinutes !==
           nextCfg.carLeg?.parkingBufferMinutes ||
+        (prevCfg.carLeg?.routeSelectionMode || "auto") !==
+          (nextCfg.carLeg?.routeSelectionMode || "auto") ||
+        (prevCfg.carLeg?.selectedRouteId || "") !==
+          (nextCfg.carLeg?.selectedRouteId || "") ||
         prevCfg.bufferMinutes !== nextCfg.bufferMinutes ||
         Boolean(prevCfg.includeIntercity) !==
           Boolean(nextCfg.includeIntercity) ||
@@ -2987,6 +3160,10 @@ export default function ViaggioScreen() {
         optimisticConfig.carLeg?.durationMinutes ||
       prevCfg.carLeg?.parkingBufferMinutes !==
         optimisticConfig.carLeg?.parkingBufferMinutes ||
+      (prevCfg.carLeg?.routeSelectionMode || "auto") !==
+        (optimisticConfig.carLeg?.routeSelectionMode || "auto") ||
+      (prevCfg.carLeg?.selectedRouteId || "") !==
+        (optimisticConfig.carLeg?.selectedRouteId || "") ||
       prevCfg.bufferMinutes !== optimisticConfig.bufferMinutes ||
       Boolean(prevCfg.includeIntercity) !==
         Boolean(optimisticConfig.includeIntercity) ||
@@ -5412,6 +5589,9 @@ export default function ViaggioScreen() {
                           <Text style={styles.stepSubtitleText}>
                             {leg.subtitle}
                           </Text>
+                          {leg.type === "car" && (
+                            <CarTrafficStatusBox leg={leg} />
+                          )}
                           {(leg.type === "transit" || leg.type === "walk") &&
                             adjWalkDisruptions.length > 0 &&
                             (() => {
@@ -9678,172 +9858,10 @@ export default function ViaggioScreen() {
                                               </View>
                                             )}
 
-                                          {/* Avviso Evidente Traffico Stradale */}
-                                          {/* Avviso Dinamico Traffico Stradale */}
-                                          {leg.type === "car" &&
-                                            (leg.details?.trafficFluency ||
-                                              leg.details
-                                                ?.trafficCondition) && (
-                                              <View
-                                                style={[
-                                                  styles.trafficAlertBox,
-                                                  leg.details.trafficFluency ===
-                                                    "intenso" ||
-                                                  leg.details.trafficFluency ===
-                                                    "rallentamenti"
-                                                    ? styles.trafficAlertBoxWarning
-                                                    : leg.details
-                                                          .trafficFluency ===
-                                                        "moderato"
-                                                      ? styles.trafficAlertBoxModerate
-                                                      : styles.trafficAlertBoxSmooth,
-                                                ]}
-                                              >
-                                                <View
-                                                  style={
-                                                    styles.trafficAlertHeader
-                                                  }
-                                                >
-                                                  <View
-                                                    style={[
-                                                      styles.trafficAlertIconBox,
-                                                      {
-                                                        backgroundColor:
-                                                          leg.details
-                                                            .trafficFluency ===
-                                                          "intenso"
-                                                            ? "rgba(239, 68, 68, 0.2)"
-                                                            : leg.details
-                                                                  .trafficFluency ===
-                                                                "rallentamenti"
-                                                              ? "rgba(245, 158, 11, 0.2)"
-                                                              : leg.details
-                                                                    .trafficFluency ===
-                                                                  "moderato"
-                                                                ? "rgba(59, 130, 246, 0.2)"
-                                                                : "rgba(16, 185, 129, 0.2)",
-                                                      },
-                                                    ]}
-                                                  >
-                                                    <Ionicons
-                                                      name={
-                                                        leg.details
-                                                          .trafficFluency ===
-                                                        "intenso"
-                                                          ? "flame"
-                                                          : leg.details
-                                                                .trafficFluency ===
-                                                              "rallentamenti"
-                                                            ? "warning"
-                                                            : leg.details
-                                                                  .trafficFluency ===
-                                                                "moderato"
-                                                              ? "speedometer-outline"
-                                                              : "checkmark-circle"
-                                                      }
-                                                      size={16}
-                                                      color={
-                                                        leg.details
-                                                          .trafficFluency ===
-                                                        "intenso"
-                                                          ? "#ef4444"
-                                                          : leg.details
-                                                                .trafficFluency ===
-                                                              "rallentamenti"
-                                                            ? "#f59e0b"
-                                                            : leg.details
-                                                                  .trafficFluency ===
-                                                                "moderato"
-                                                              ? "#60a5fa"
-                                                              : "#10b981"
-                                                      }
-                                                    />
-                                                  </View>
-                                                  <View style={{ flex: 1 }}>
-                                                    <Text
-                                                      style={[
-                                                        styles.trafficAlertTitle,
-                                                        {
-                                                          color:
-                                                            leg.details
-                                                              .trafficFluency ===
-                                                            "intenso"
-                                                              ? "#fca5a5"
-                                                              : leg.details
-                                                                    .trafficFluency ===
-                                                                  "rallentamenti"
-                                                                ? "#fcd34d"
-                                                                : leg.details
-                                                                      .trafficFluency ===
-                                                                    "moderato"
-                                                                  ? "#93c5fd"
-                                                                  : "#6ee7b7",
-                                                        },
-                                                      ]}
-                                                    >
-                                                      {leg.details
-                                                        .trafficFluency ===
-                                                      "intenso"
-                                                        ? "TRAFFICO MOLTO INTENSO"
-                                                        : leg.details
-                                                              .trafficFluency ===
-                                                            "rallentamenti"
-                                                          ? "RALLENTAMENTI SU STRADA"
-                                                          : leg.details
-                                                                .trafficFluency ===
-                                                              "moderato"
-                                                            ? "TRAFFICO MODERATO"
-                                                            : "TRAFFICO SCORREVOLE"}
-                                                    </Text>
-                                                    <Text
-                                                      style={
-                                                        styles.trafficAlertDescription
-                                                      }
-                                                    >
-                                                      {(() => {
-                                                        let baseCondition = (
-                                                          leg.details
-                                                            .trafficCondition ||
-                                                          (leg.details
-                                                            .trafficFluency ===
-                                                          "scorrevole"
-                                                            ? "Tempo ottimale senza rallentamenti"
-                                                            : "Viabilità regolare")
-                                                        ).trim();
-
-                                                        // Rimuove eventuali duplicazioni di stringa di ritardo
-                                                        baseCondition =
-                                                          baseCondition.replace(
-                                                            /(\s*\(\+\d+\s*min(?:\s*rispetto\s*al\s*tempo\s*base)?\)){2,}/gi,
-                                                            "$1",
-                                                          );
-
-                                                        // Appende lo scostamento dal tempo base solo se non è già presente nella stringa
-                                                        const alreadyHasDelay =
-                                                          baseCondition.includes(
-                                                            "rispetto al tempo base",
-                                                          ) ||
-                                                          baseCondition.includes(
-                                                            "(+",
-                                                          );
-
-                                                        const delayInfo =
-                                                          !alreadyHasDelay &&
-                                                          leg.details
-                                                            .trafficDelayMinutes &&
-                                                          leg.details
-                                                            .trafficDelayMinutes >
-                                                            0
-                                                            ? ` (+${leg.details.trafficDelayMinutes} min rispetto al tempo base)`
-                                                            : "";
-
-                                                        return `${baseCondition}${delayInfo}`;
-                                                      })()}
-                                                    </Text>
-                                                  </View>
-                                                </View>
-                                              </View>
-                                            )}
+                                          {/* Avviso Dinamico Traffico Stradale e Strada Considerata */}
+                                          {leg.type === "car" && (
+                                            <CarTrafficStatusBox leg={leg} />
+                                          )}
 
                                           {/* Note della tratta (omesse per treno, arrivo destinazione, mezzi pubblici e camminata) */}
                                           {leg.details?.notes &&
@@ -11144,6 +11162,67 @@ const styles = StyleSheet.create({
     color: "#cbd5e1",
     marginTop: 2,
     lineHeight: 15,
+  },
+  carTrafficDelayBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginLeft: 8,
+  },
+  carTrafficDelayBadgeText: {
+    fontSize: 11,
+    fontWeight: "800",
+    fontVariant: ["tabular-nums"],
+  },
+  carActiveRoadStrip: {
+    marginTop: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 6.5,
+    borderRadius: 9,
+    backgroundColor: "rgba(0, 0, 0, 0.24)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(255, 255, 255, 0.08)",
+  },
+  carActiveRoadTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  carActiveRoadName: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#f8fafc",
+  },
+  carActiveRoadSecondary: {
+    fontSize: 11,
+    fontWeight: "500",
+    color: "#94a3b8",
+  },
+  carRouteModeTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    marginLeft: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  carRouteModeTagAuto: {
+    backgroundColor: "rgba(16, 185, 129, 0.16)",
+    borderColor: "rgba(52, 211, 153, 0.35)",
+  },
+  carRouteModeTagFixed: {
+    backgroundColor: "rgba(148, 163, 184, 0.14)",
+    borderColor: "rgba(148, 163, 184, 0.3)",
+  },
+  carRouteModeTagText: {
+    fontSize: 9.5,
+    fontWeight: "800",
+    letterSpacing: 0.35,
+  },
+  carAltRouteHintText: {
+    fontSize: 10.5,
+    color: "#94a3b8",
+    marginTop: 3,
   },
   trafficDelayPill: {
     flexDirection: "row",

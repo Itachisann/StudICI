@@ -26,6 +26,17 @@ struct StrikeReminderInput: Record {
   @Field var alarmRelativeOffsetsMinutes: [Int]?
 }
 
+struct CarRouteWaypointRecord: Record {
+  @Field var latitude: Double = 0
+  @Field var longitude: Double = 0
+}
+
+struct SavedCarRouteEvalInput: Record {
+  @Field var id: String = ""
+  @Field var distanceMeters: Double = 0
+  @Field var waypoints: [CarRouteWaypointRecord] = []
+}
+
 private final class MapSuggestionCompleter: NSObject, MKLocalSearchCompleterDelegate {
   private var completer: MKLocalSearchCompleter?
   private let lock = NSLock()
@@ -769,6 +780,194 @@ public class StudICIAlarmsModule: Module {
 
       return payload
     }
+
+    AsyncFunction("discoverBaseDrivingRoutes") { (
+      originLat: Double,
+      originLon: Double,
+      destLat: Double,
+      destLon: Double,
+      nightDepartureDateMs: Double
+    ) async -> [[String: Any]] in
+      let originCoord = CLLocationCoordinate2D(latitude: originLat, longitude: originLon)
+      let destCoord = CLLocationCoordinate2D(latitude: destLat, longitude: destLon)
+      let nightDate = Date(timeIntervalSince1970: nightDepartureDateMs / 1000.0)
+
+      async let outboundTask = self.calculateAutomobileRoutes(
+        source: originCoord,
+        dest: destCoord,
+        departureDate: nightDate,
+        alternates: true
+      )
+      async let returnTask = self.calculateAutomobileRoutes(
+        source: destCoord,
+        dest: originCoord,
+        departureDate: nightDate,
+        alternates: true
+      )
+
+      let outboundRoutes = await outboundTask
+      let returnRoutes = await returnTask
+      guard !outboundRoutes.isEmpty else { return [] }
+
+      var uniqueOutbound: [MKRoute] = []
+      for cand in outboundRoutes where cand.distance > 0 && cand.expectedTravelTime > 0 {
+        let candMid = self.samplePolylineAtFraction(cand.polyline, fraction: 0.5)
+        let isDuplicate = uniqueOutbound.contains { existing in
+          let sameDist = abs(existing.distance - cand.distance) < 160.0
+          let sameName = existing.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == cand.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          if sameDist && sameName { return true }
+          if let mid = candMid {
+            let distToExisting = self.minDistanceMetersToPolyline(coord: mid, polyline: existing.polyline)
+            if sameDist && distToExisting < 120.0 { return true }
+          }
+          return false
+        }
+        if !isDuplicate {
+          uniqueOutbound.append(cand)
+        }
+      }
+
+      var usedNamesCount: [String: Int] = [:]
+      for r in uniqueOutbound {
+        let baseName = self.cleanPrimaryRouteName(r)
+        usedNamesCount[baseName.lowercased(), default: 0] += 1
+      }
+
+      var results: [[String: Any]] = []
+      for (idx, route) in uniqueOutbound.enumerated() {
+        let primaryName = self.cleanPrimaryRouteName(route)
+        let secondaryRoads = self.extractSecondaryRoadNames(from: route, excluding: primaryName)
+        let roadsDetail = secondaryRoads.joined(separator: " • ")
+
+        let displayName: String
+        if (usedNamesCount[primaryName.lowercased()] ?? 0) > 1, let firstSec = secondaryRoads.first {
+          displayName = "\(primaryName) • \(firstSec)"
+        } else {
+          displayName = primaryName
+        }
+
+        let waypoints = self.extractStrategicWaypoints(from: route)
+        let wpDicts: [[String: Double]] = waypoints.map {
+          ["latitude": $0.latitude, "longitude": $0.longitude]
+        }
+
+        let slug = displayName
+          .lowercased()
+          .components(separatedBy: CharacterSet.alphanumerics.inverted)
+          .filter { !$0.isEmpty }
+          .joined(separator: "_")
+        let distBucket = Int(round(route.distance / 100.0))
+        let routeId = "mk_\(idx)_\(slug.isEmpty ? "strada" : slug)_\(distBucket)"
+
+        var item: [String: Any] = [
+          "id": routeId,
+          "name": displayName,
+          "roadsDetail": roadsDetail,
+          "distanceMeters": route.distance,
+          "baseTravelTimeSeconds": route.expectedTravelTime,
+          "waypoints": wpDicts
+        ]
+
+        if let matchedReturn = self.findMatchingReverseRoute(outbound: route, returnCandidates: returnRoutes) {
+          let retWps = self.extractStrategicWaypoints(from: matchedReturn).map {
+            ["latitude": $0.latitude, "longitude": $0.longitude]
+          }
+          item["returnDistanceMeters"] = matchedReturn.distance
+          item["returnBaseTravelTimeSeconds"] = matchedReturn.expectedTravelTime
+          item["returnWaypoints"] = retWps
+        }
+
+        results.append(item)
+      }
+
+      return results
+    }
+
+    AsyncFunction("evaluateSavedRoutesTraffic") { (
+      originLat: Double,
+      originLon: Double,
+      destLat: Double,
+      destLon: Double,
+      routes: [SavedCarRouteEvalInput],
+      departureDateMs: Double?
+    ) async -> [[String: Any]] in
+      guard !routes.isEmpty else { return [] }
+      let originCoord = CLLocationCoordinate2D(latitude: originLat, longitude: originLon)
+      let destCoord = CLLocationCoordinate2D(latitude: destLat, longitude: destLon)
+
+      var depDate: Date? = nil
+      if let ms = departureDateMs {
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        if ms > nowMs + 180_000.0 {
+          depDate = Date(timeIntervalSince1970: ms / 1000.0)
+        }
+      }
+
+      let directRoutes = await self.calculateAutomobileRoutes(
+        source: originCoord,
+        dest: destCoord,
+        departureDate: depDate,
+        alternates: true
+      )
+
+      var evaluated: [[String: Any]] = []
+      for saved in routes where saved.distanceMeters > 0 {
+        let distTolerance = max(250.0, saved.distanceMeters * 0.035)
+        let matchingDirect = directRoutes
+          .filter { cand in
+            guard abs(cand.distance - saved.distanceMeters) <= distTolerance else {
+              return false
+            }
+            for wp in saved.waypoints {
+              let wpCoord = CLLocationCoordinate2D(latitude: wp.latitude, longitude: wp.longitude)
+              let d = self.minDistanceMetersToPolyline(coord: wpCoord, polyline: cand.polyline)
+              if d > 220.0 {
+                return false
+              }
+            }
+            return true
+          }
+          .min { a, b in
+            abs(a.distance - saved.distanceMeters) < abs(b.distance - saved.distanceMeters)
+          }
+
+        if let matched = matchingDirect {
+          evaluated.append([
+            "id": saved.id,
+            "expectedTravelTimeSeconds": matched.expectedTravelTime,
+            "matchedDistanceMeters": matched.distance,
+            "usedWaypointsFallback": false
+          ])
+          continue
+        }
+
+        // Nessuna delle alternative dirette corrisponde allo stesso percorso:
+        // forziamo MapKit a restare esattamente sulla stessa strada passando per i waypoint intermedi salvati.
+        if !saved.waypoints.isEmpty {
+          var chain: [CLLocationCoordinate2D] = [originCoord]
+          for wp in saved.waypoints {
+            chain.append(CLLocationCoordinate2D(latitude: wp.latitude, longitude: wp.longitude))
+          }
+          chain.append(destCoord)
+
+          if let forced = await self.calculateWaypointLockedRoute(chain: chain, departureDate: depDate) {
+            let maxForcedTolerance = max(800.0, saved.distanceMeters * 0.10)
+            if abs(forced.totalDistance - saved.distanceMeters) <= maxForcedTolerance {
+              evaluated.append([
+                "id": saved.id,
+                "expectedTravelTimeSeconds": forced.totalTime,
+                "matchedDistanceMeters": forced.totalDistance,
+                "usedWaypointsFallback": true
+              ])
+              continue
+            }
+          }
+        }
+      }
+
+      return evaluated
+    }
   }
 
   private func isRemindersAuthorized(requireFull: Bool) -> Bool {
@@ -1152,6 +1351,274 @@ public class StudICIAlarmsModule: Module {
       a = CGFloat(val & 0x000000FF) / 255.0
     }
     return CGColor(srgbRed: r, green: g, blue: b, alpha: a)
+  }
+
+  // MARK: - Helpers MapKit Multi-Route & Waypoint Locking
+
+  private func calculateAutomobileRoutes(
+    source: CLLocationCoordinate2D,
+    dest: CLLocationCoordinate2D,
+    departureDate: Date?,
+    alternates: Bool
+  ) async -> [MKRoute] {
+    let request = MKDirections.Request()
+    request.source = MKMapItem(placemark: MKPlacemark(coordinate: source))
+    request.destination = MKMapItem(placemark: MKPlacemark(coordinate: dest))
+    request.transportType = .automobile
+    request.requestsAlternateRoutes = alternates
+    request.departureDate = departureDate
+
+    let directions = MKDirections(request: request)
+    do {
+      let response = try await directions.calculate()
+      return response.routes
+    } catch {
+      print("StudICIAlarms: calculateAutomobileRoutes error: \(error.localizedDescription)")
+      return []
+    }
+  }
+
+  private func calculateWaypointLockedRoute(
+    chain: [CLLocationCoordinate2D],
+    departureDate: Date?
+  ) async -> (totalTime: Double, totalDistance: Double)? {
+    guard chain.count >= 2 else { return nil }
+    let legCount = chain.count - 1
+
+    return await withTaskGroup(of: (Int, MKRoute?).self) { group in
+      for idx in 0..<legCount {
+        let fromCoord = chain[idx]
+        let toCoord = chain[idx + 1]
+        group.addTask {
+          let routes = await self.calculateAutomobileRoutes(
+            source: fromCoord,
+            dest: toCoord,
+            departureDate: departureDate,
+            alternates: false
+          )
+          return (idx, routes.first)
+        }
+      }
+
+      var legRoutes = Array<MKRoute?>(repeating: nil, count: legCount)
+      for await (idx, route) in group {
+        legRoutes[idx] = route
+      }
+
+      var sumTime: Double = 0
+      var sumDist: Double = 0
+      for maybeRoute in legRoutes {
+        guard let r = maybeRoute, r.distance > 0, r.expectedTravelTime > 0 else {
+          return nil
+        }
+        sumTime += r.expectedTravelTime
+        sumDist += r.distance
+      }
+      return (sumTime, sumDist)
+    }
+  }
+
+  private func cleanPrimaryRouteName(_ route: MKRoute) -> String {
+    let trimmed = route.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      return trimmed
+    }
+    let fallback = self.extractSecondaryRoadNames(from: route, excluding: "")
+    if let first = fallback.first {
+      return first
+    }
+    return "Percorso principale"
+  }
+
+  private func extractSecondaryRoadNames(from route: MKRoute, excluding primary: String) -> [String] {
+    let exclNorm = primary
+      .lowercased()
+      .replacingOccurrences(of: "via ", with: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let sortedSteps = route.steps.sorted { $0.distance > $1.distance }
+    var collected: [String] = []
+    let pattern = "(?:su|per|verso|lungo|onto|on|along)\\s+([A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'\\s\\-/.]{2,34})"
+    let regex = try? NSRegularExpression(pattern: pattern, options: [])
+
+    for step in sortedSteps where step.distance >= 300 {
+      let instr = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !instr.isEmpty, let rx = regex else { continue }
+      let nsRange = NSRange(instr.startIndex..<instr.endIndex, in: instr)
+      if let match = rx.firstMatch(in: instr, options: [], range: nsRange),
+         let r = Range(match.range(at: 1), in: instr) {
+        let candidate = String(instr[r])
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        let candNorm = candidate
+          .lowercased()
+          .replacingOccurrences(of: "via ", with: "")
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if candNorm.count >= 2,
+           candNorm != exclNorm,
+           !exclNorm.contains(candNorm),
+           !candNorm.contains("rotatoria"),
+           !candNorm.contains("uscita"),
+           !candNorm.contains("svincolo"),
+           !candNorm.contains("rampa"),
+           !collected.contains(where: { $0.lowercased() == candidate.lowercased() }) {
+          collected.append(candidate)
+          if collected.count >= 2 { break }
+        }
+      }
+    }
+    return collected
+  }
+
+  private func extractStrategicWaypoints(from route: MKRoute) -> [CLLocationCoordinate2D] {
+    let totalDist = route.distance
+    guard totalDist >= 800.0, route.polyline.pointCount >= 3 else {
+      return []
+    }
+
+    if totalDist < 3500.0 {
+      if let mid = self.samplePolylineAtFraction(route.polyline, fraction: 0.5) {
+        return [mid]
+      }
+      return []
+    }
+
+    // Preferisce il punto centrale di step rettilinei lunghi nella prima e seconda metà della tratta
+    // così il waypoint cade sempre su una carreggiata pulita e mai su rotatorie o rampe di svincolo.
+    var cumulative: Double = 0
+    var firstHalfStepCoord: CLLocationCoordinate2D? = nil
+    var firstHalfBestLen: Double = 0
+    var secondHalfStepCoord: CLLocationCoordinate2D? = nil
+    var secondHalfBestLen: Double = 0
+
+    for step in route.steps {
+      let stepMidDist = cumulative + step.distance * 0.5
+      let frac = stepMidDist / totalDist
+      let lowInstr = step.instructions.lowercased()
+      let isRampOrRoundabout = lowInstr.contains("rotatoria")
+        || lowInstr.contains("rampa")
+        || lowInstr.contains("uscita")
+        || lowInstr.contains("svincolo")
+
+      if !isRampOrRoundabout && step.distance >= 400.0 && step.polyline.pointCount >= 2 {
+        if frac >= 0.18 && frac <= 0.48 && step.distance > firstHalfBestLen {
+          if let c = self.samplePolylineAtFraction(step.polyline, fraction: 0.5) {
+            firstHalfBestLen = step.distance
+            firstHalfStepCoord = c
+          }
+        } else if frac > 0.52 && frac <= 0.84 && step.distance > secondHalfBestLen {
+          if let c = self.samplePolylineAtFraction(step.polyline, fraction: 0.5) {
+            secondHalfBestLen = step.distance
+            secondHalfStepCoord = c
+          }
+        }
+      }
+      cumulative += step.distance
+    }
+
+    let wp1 = firstHalfStepCoord ?? self.samplePolylineAtFraction(route.polyline, fraction: 0.34)
+    let wp2 = secondHalfStepCoord ?? self.samplePolylineAtFraction(route.polyline, fraction: 0.68)
+
+    var out: [CLLocationCoordinate2D] = []
+    if let p1 = wp1 { out.append(p1) }
+    if let p2 = wp2 {
+      if let p1 = wp1 {
+        let d = MKMapPoint(p1).distance(to: MKMapPoint(p2))
+        if d >= 500.0 {
+          out.append(p2)
+        }
+      } else {
+        out.append(p2)
+      }
+    }
+    return out
+  }
+
+  private func samplePolylineAtFraction(_ polyline: MKPolyline, fraction: Double) -> CLLocationCoordinate2D? {
+    let count = polyline.pointCount
+    guard count >= 2 else {
+      return count == 1 ? polyline.points()[0].coordinate : nil
+    }
+    let pts = polyline.points()
+    var segLengths: [Double] = []
+    segLengths.reserveCapacity(count - 1)
+    var total: Double = 0
+    for i in 0..<(count - 1) {
+      let d = pts[i].distance(to: pts[i + 1])
+      segLengths.append(d)
+      total += d
+    }
+    guard total > 0 else { return pts[count / 2].coordinate }
+
+    let target = max(0.0, min(1.0, fraction)) * total
+    var acc: Double = 0
+    for i in 0..<(count - 1) {
+      let seg = segLengths[i]
+      if acc + seg >= target && seg > 0 {
+        let t = (target - acc) / seg
+        let x = pts[i].x + (pts[i + 1].x - pts[i].x) * t
+        let y = pts[i].y + (pts[i + 1].y - pts[i].y) * t
+        return MKMapPoint(x: x, y: y).coordinate
+      }
+      acc += seg
+    }
+    return pts[count - 1].coordinate
+  }
+
+  private func minDistanceMetersToPolyline(coord: CLLocationCoordinate2D, polyline: MKPolyline) -> Double {
+    let count = polyline.pointCount
+    guard count >= 1 else { return Double.greatestFiniteMagnitude }
+    let target = MKMapPoint(coord)
+    let pts = polyline.points()
+    if count == 1 {
+      return target.distance(to: pts[0])
+    }
+
+    var minDist = Double.greatestFiniteMagnitude
+    for i in 0..<(count - 1) {
+      let a = pts[i]
+      let b = pts[i + 1]
+      let dx = b.x - a.x
+      let dy = b.y - a.y
+      let lenSq = dx * dx + dy * dy
+      let closest: MKMapPoint
+      if lenSq <= 0.000001 {
+        closest = a
+      } else {
+        let t = max(0.0, min(1.0, ((target.x - a.x) * dx + (target.y - a.y) * dy) / lenSq))
+        closest = MKMapPoint(x: a.x + t * dx, y: a.y + t * dy)
+      }
+      let d = target.distance(to: closest)
+      if d < minDist {
+        minDist = d
+      }
+    }
+    return minDist
+  }
+
+  private func findMatchingReverseRoute(outbound: MKRoute, returnCandidates: [MKRoute]) -> MKRoute? {
+    guard !returnCandidates.isEmpty else { return nil }
+    let outName = outbound.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let outMid = self.samplePolylineAtFraction(outbound.polyline, fraction: 0.5)
+
+    var best: MKRoute? = nil
+    var bestScore = Double.greatestFiniteMagnitude
+
+    for cand in returnCandidates where cand.distance > 0 && cand.expectedTravelTime > 0 {
+      let distDiff = abs(cand.distance - outbound.distance)
+      guard distDiff <= max(1500.0, outbound.distance * 0.18) else { continue }
+      let candName = cand.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let nameBonus: Double = (!outName.isEmpty && outName == candName) ? -600.0 : 0.0
+      var midPenalty: Double = 0.0
+      if let m = outMid {
+        midPenalty = self.minDistanceMetersToPolyline(coord: m, polyline: cand.polyline)
+      }
+      let score = distDiff + midPenalty * 1.5 + nameBonus
+      if score < bestScore {
+        bestScore = score
+        best = cand
+      }
+    }
+    return best
   }
 
   #if canImport(AlarmKit)

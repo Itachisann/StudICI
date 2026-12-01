@@ -49,6 +49,36 @@ export interface DrivingTrafficETAResult {
   isLive: boolean;
 }
 
+export interface NativeRouteWaypoint {
+  latitude: number;
+  longitude: number;
+}
+
+export interface NativeDiscoveredCarRoute {
+  id: string;
+  name: string;
+  roadsDetail: string;
+  distanceMeters: number;
+  baseTravelTimeSeconds: number;
+  waypoints: NativeRouteWaypoint[];
+  returnDistanceMeters?: number;
+  returnBaseTravelTimeSeconds?: number;
+  returnWaypoints?: NativeRouteWaypoint[];
+}
+
+export interface NativeSavedRouteEvalInput {
+  id: string;
+  distanceMeters: number;
+  waypoints: NativeRouteWaypoint[];
+}
+
+export interface NativeEvaluatedRouteTraffic {
+  id: string;
+  expectedTravelTimeSeconds: number;
+  matchedDistanceMeters: number;
+  usedWaypointsFallback: boolean;
+}
+
 export interface StudICIAlarmsNativeModule {
   isAlarmKitSupported(): Promise<boolean>;
   requestAuthorization(): Promise<boolean>;
@@ -78,6 +108,21 @@ export interface StudICIAlarmsNativeModule {
     destLon: number,
     departureDateMs?: number | null
   ): Promise<DrivingTrafficETAResult | null>;
+  discoverBaseDrivingRoutes?(
+    originLat: number,
+    originLon: number,
+    destLat: number,
+    destLon: number,
+    nightDepartureDateMs: number
+  ): Promise<NativeDiscoveredCarRoute[]>;
+  evaluateSavedRoutesTraffic?(
+    originLat: number,
+    originLon: number,
+    destLat: number,
+    destLon: number,
+    routes: NativeSavedRouteEvalInput[],
+    departureDateMs?: number | null
+  ): Promise<NativeEvaluatedRouteTraffic[]>;
 }
 
 export const StudICIAlarms =

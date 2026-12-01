@@ -11,13 +11,30 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
-  DrivingTrafficETAResult,
+  NativeEvaluatedRouteTraffic,
   StudICIAlarms,
 } from "../../modules/studici-alarms/src";
-import { getCachedTrafficSignalsForRoute } from "./trafficSignals";
+import type { CarRouteWaypoint, SavedCarRouteOption } from "../types/commuter";
 import * as Location from "expo-location";
 import { Platform } from "react-native";
 import { resolveStationGeoCoordinates } from "./trenitaliaApi";
+
+export interface EvaluatedCarRouteOption extends SavedCarRouteOption {
+  currentTravelTimeSeconds: number;
+  currentDurationMinutes: number;
+  trafficDelayMinutes: number;
+  fluencyStatus: "scorrevole" | "moderato" | "rallentamenti" | "intenso";
+  isRecommendedFastest: boolean;
+  usedWaypointsFallback?: boolean;
+}
+
+export interface CalculateDrivingOptions {
+  direction?: "outbound" | "return";
+  routeSelectionMode?: "auto" | "fixed";
+  selectedRouteId?: string;
+  savedRoutes?: SavedCarRouteOption[];
+  forceRefreshRoutes?: boolean;
+}
 
 export interface DrivingEstimate {
   durationMinutes: number;
@@ -30,8 +47,14 @@ export interface DrivingEstimate {
   isPeakHour?: boolean;
   mainRoads?: string;
   fluencyStatus?: "scorrevole" | "moderato" | "rallentamenti" | "intenso";
-  trafficSource?: "apple_mapkit_live" | "apple_mapkit_forecast" | "model";
-  weatherLabel?: string;
+  trafficSource?: "apple_mapkit" | "fallback";
+  activeRouteId?: string;
+  activeRouteName?: string;
+  activeRouteRoadsDetail?: string;
+  routeSelectionMode?: "auto" | "fixed";
+  availableRoutes?: EvaluatedCarRouteOption[];
+  savedBaseRoutes?: SavedCarRouteOption[];
+  altRouteComparisonHint?: string;
 }
 
 export interface StationLocationInfo {
@@ -1909,655 +1932,520 @@ export function getItalianHolidayProfile(
   };
 }
 
-export interface RouteDrivingWeather {
-  condition:
-    | "sereno"
-    | "pioggia_debole"
-    | "pioggia_forte"
-    | "temporale"
-    | "nebbia"
-    | "neve_ghiaccio"
-    | "vento_forte";
-  precipitationMm: number;
-  windSpeedKmh: number;
-  visibilityMeters: number | null;
-  baseSpeedMultiplier: number;
-  congestionMultiplier: number;
-  label: string;
-  isForecast: boolean;
+const MAPKIT_BASE_ROUTES_STORAGE_KEY = "@studici_mapkit_base_routes_v1";
+
+interface StoredBaseRoutesEntry {
+  source: "apple_mapkit_03am" | "fallback";
+  savedAt: number;
+  routes: SavedCarRouteOption[];
 }
 
-const routeDrivingWeatherCache = new Map<
+const baseRoutesMemoryCache = new Map<string, StoredBaseRoutesEntry>();
+let baseRoutesStorageHydrated = false;
+let baseRoutesHydrationPromise: Promise<void> | null = null;
+const baseRoutesDiscoveryInFlight = new Map<
   string,
-  { timestamp: number; data: RouteDrivingWeather }
+  Promise<SavedCarRouteOption[]>
 >();
-const routeDrivingWeatherInFlight = new Map<
-  string,
-  Promise<RouteDrivingWeather | null>
->();
-const ROUTE_WEATHER_LIVE_TTL_MS = 15 * 60 * 1000;
-const ROUTE_WEATHER_FORECAST_TTL_MS = 60 * 60 * 1000;
 
-function classifyDrivingWeather(
-  code: number,
-  precipMm: number,
-  windSpeedKmh: number,
-  visibilityMeters: number | null,
-  isForecast: boolean,
-): RouteDrivingWeather {
-  const suffix = isForecast ? "prevista" : "in corso";
-  const suffixM = isForecast ? "previsto" : "in corso";
+async function ensureBaseRoutesHydrated(): Promise<void> {
+  if (baseRoutesStorageHydrated) return;
+  if (baseRoutesHydrationPromise) return baseRoutesHydrationPromise;
+  baseRoutesHydrationPromise = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(MAPKIT_BASE_ROUTES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, StoredBaseRoutesEntry>;
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v && Array.isArray(v.routes) && v.routes.length > 0) {
+              baseRoutesMemoryCache.set(k, v);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignora errori di lettura storage
+    } finally {
+      baseRoutesStorageHydrated = true;
+    }
+  })();
+  return baseRoutesHydrationPromise;
+}
 
-  // Neve, pioggia congelantesi o grandine (WMO 56-57, 66-67, 71-77, 85-86)
-  if (
-    code === 56 ||
-    code === 57 ||
-    code === 66 ||
-    code === 67 ||
-    (code >= 71 && code <= 77) ||
-    code === 85 ||
-    code === 86
-  ) {
+async function persistBaseRoutesMap(): Promise<void> {
+  try {
+    const obj: Record<string, StoredBaseRoutesEntry> = {};
+    for (const [k, v] of baseRoutesMemoryCache.entries()) {
+      obj[k] = v;
+    }
+    await AsyncStorage.setItem(
+      MAPKIT_BASE_ROUTES_STORAGE_KEY,
+      JSON.stringify(obj),
+    );
+  } catch {
+    // Ignora errori di scrittura storage
+  }
+}
+
+function makeOriginStationRouteKey(
+  originLat: number,
+  originLon: number,
+  stationLat: number,
+  stationLon: number,
+): string {
+  return `${originLat.toFixed(4)},${originLon.toFixed(4)}->${stationLat.toFixed(4)},${stationLon.toFixed(4)}`;
+}
+
+/**
+ * Restituisce il prossimo timestamp futuro corrispondente alle 03:00 di notte
+ * di un giorno feriale (strada completamente libera per il calcolo del tempo base su MKDirections).
+ */
+function getNextThreeAMTimestampMs(): number {
+  const now = new Date();
+  const cand = new Date(now.getTime());
+  cand.setHours(3, 0, 0, 0);
+  if (cand.getTime() <= now.getTime() + 60 * 60 * 1000) {
+    cand.setDate(cand.getDate() + 1);
+  }
+  while (cand.getDay() === 0 || cand.getDay() === 6) {
+    cand.setDate(cand.getDate() + 1);
+  }
+  return cand.getTime();
+}
+
+function classifyCarDelayFluency(
+  delayMinutes: number,
+): "scorrevole" | "moderato" | "rallentamenti" | "intenso" {
+  if (delayMinutes <= 1) return "scorrevole";
+  if (delayMinutes <= 4) return "moderato";
+  if (delayMinutes <= 8) return "rallentamenti";
+  return "intenso";
+}
+
+function buildTrafficConditionLabel(
+  fluency: "scorrevole" | "moderato" | "rallentamenti" | "intenso",
+  delayMinutes: number,
+  routeName?: string,
+  mode?: "auto" | "fixed",
+  totalRoutesCount = 1,
+): string {
+  const roadPart = routeName ? ` su ${routeName}` : "";
+  const modeSuffix =
+    totalRoutesCount > 1
+      ? mode === "fixed"
+        ? " • percorso fisso"
+        : " • scelta automatica"
+      : "";
+  if (delayMinutes <= 0) {
+    return `Strada libera${roadPart}${modeSuffix}`;
+  }
+  if (fluency === "scorrevole") {
+    return `Traffico scorrevole${roadPart} (+${delayMinutes} min rispetto al tempo base)`;
+  }
+  if (fluency === "moderato") {
+    return `Traffico moderato${roadPart} (+${delayMinutes} min rispetto al tempo base)`;
+  }
+  if (fluency === "rallentamenti") {
+    return `Rallentamenti${roadPart} (+${delayMinutes} min rispetto al tempo base)`;
+  }
+  return `Traffico intenso${roadPart} (+${delayMinutes} min rispetto al tempo base)`;
+}
+
+/**
+ * Fallback OSRM (con alternatives=true) usato solo quando MapKit nativo iOS non è disponibile
+ * (es. Expo Go / Android / Web). Non appena l'app gira su build nativa iOS viene aggiornato a MapKit 03:00.
+ */
+async function discoverFallbackOsrmRoutes(
+  originLat: number,
+  originLon: number,
+  stationLat: number,
+  stationLon: number,
+): Promise<SavedCarRouteOption[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const url = `https://routing.openstreetmap.de/routed-car/route/v1/driving/${originLon},${originLat};${stationLon},${stationLat}?overview=full&geometries=geojson&alternatives=true&steps=true`;
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const json = await res.json();
+    if (!Array.isArray(json?.routes) || json.routes.length === 0) return [];
+
+    const out: SavedCarRouteOption[] = [];
+    json.routes.forEach((r: any, idx: number) => {
+      const distMeters = Number(r?.distance ?? 0);
+      const durSec = Number(r?.duration ?? 0);
+      if (distMeters <= 0 || durSec <= 0) return;
+
+      const summaryRaw = String(r?.legs?.[0]?.summary || "").trim();
+      const parts = summaryRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const primaryName = parts[0] || `Percorso ${idx + 1}`;
+      const roadsDetail = parts.slice(1).join(" • ");
+      const coords: [number, number][] = Array.isArray(r?.geometry?.coordinates)
+        ? r.geometry.coordinates
+        : [];
+      const wps: CarRouteWaypoint[] = [];
+      if (coords.length >= 6) {
+        const i1 = Math.floor(coords.length * 0.34);
+        const i2 = Math.floor(coords.length * 0.68);
+        wps.push({ latitude: coords[i1][1], longitude: coords[i1][0] });
+        wps.push({ latitude: coords[i2][1], longitude: coords[i2][0] });
+      } else if (coords.length >= 3) {
+        const im = Math.floor(coords.length * 0.5);
+        wps.push({ latitude: coords[im][1], longitude: coords[im][0] });
+      }
+
+      const distanceKm = Math.max(0.2, +(distMeters / 1000).toFixed(1));
+      const baseDurationMinutes = Math.max(1, Math.round(durSec / 60));
+      out.push({
+        id: `osrm_${idx}_${Math.round(distMeters / 100)}`,
+        name: primaryName,
+        roadsDetail: roadsDetail || undefined,
+        distanceKm,
+        distanceMeters: distMeters,
+        baseTravelTimeSeconds: durSec,
+        baseDurationMinutes,
+        waypoints: wps,
+      });
+    });
+    return out;
+  } catch {
+    clearTimeout(timer);
+    return [];
+  }
+}
+
+/**
+ * Scopre e salva in locale (AsyncStorage) i percorsi possibili tra origine e stazione
+ * calcolando il tempo base senza traffico su Apple MapKit con departureDate alle 03:00 di notte
+ * e salvando distanza fissa + waypoint intermedi per vincolare il percorso.
+ */
+export async function getOrDiscoverSavedCarRoutes(
+  originLat: number,
+  originLon: number,
+  stationLat: number,
+  stationLon: number,
+  preloadedSavedRoutes?: SavedCarRouteOption[],
+  forceRefresh = false,
+): Promise<{
+  routes: SavedCarRouteOption[];
+  source: "apple_mapkit" | "fallback";
+}> {
+  await ensureBaseRoutesHydrated();
+  const key = makeOriginStationRouteKey(
+    originLat,
+    originLon,
+    stationLat,
+    stationLon,
+  );
+  const canUseMapKit =
+    Platform.OS === "ios" && Boolean(StudICIAlarms?.discoverBaseDrivingRoutes);
+
+  if (!forceRefresh) {
+    const mem = baseRoutesMemoryCache.get(key);
+    if (mem && mem.routes.length > 0) {
+      // Se ora siamo su iOS nativo ma la cache proveniva dal fallback, aggiorna a MapKit 03:00
+      if (!canUseMapKit || mem.source === "apple_mapkit_03am") {
+        return {
+          routes: mem.routes,
+          source:
+            mem.source === "apple_mapkit_03am" ? "apple_mapkit" : "fallback",
+        };
+      }
+    } else if (
+      preloadedSavedRoutes &&
+      preloadedSavedRoutes.length > 0 &&
+      (!canUseMapKit ||
+        preloadedSavedRoutes.every((r) => r.id.startsWith("mk_")))
+    ) {
+      const sourceTag = preloadedSavedRoutes.every((r) =>
+        r.id.startsWith("mk_"),
+      )
+        ? "apple_mapkit_03am"
+        : "fallback";
+      baseRoutesMemoryCache.set(key, {
+        source: sourceTag,
+        savedAt: Date.now(),
+        routes: preloadedSavedRoutes,
+      });
+      void persistBaseRoutesMap();
+      return {
+        routes: preloadedSavedRoutes,
+        source: sourceTag === "apple_mapkit_03am" ? "apple_mapkit" : "fallback",
+      };
+    }
+  }
+
+  const inflight = baseRoutesDiscoveryInFlight.get(key);
+  if (inflight) {
+    const r = await inflight;
     return {
-      condition: "neve_ghiaccio",
-      precipitationMm: precipMm,
-      windSpeedKmh,
-      visibilityMeters,
-      baseSpeedMultiplier: 1.32,
-      congestionMultiplier: 1.35,
-      label: isForecast ? "neve o ghiaccio previsti" : "neve o ghiaccio",
-      isForecast,
+      routes: r,
+      source: r.some((x) => x.id.startsWith("mk_"))
+        ? "apple_mapkit"
+        : "fallback",
     };
   }
 
-  // Temporale (WMO 95-99)
-  if (code >= 95 && code <= 99) {
-    return {
-      condition: "temporale",
-      precipitationMm: precipMm,
-      windSpeedKmh,
-      visibilityMeters,
-      baseSpeedMultiplier: 1.26,
-      congestionMultiplier: 1.35,
-      label: `temporale ${suffixM}`,
-      isForecast,
-    };
-  }
+  const discoveryPromise = (async (): Promise<SavedCarRouteOption[]> => {
+    try {
+      if (canUseMapKit && StudICIAlarms?.discoverBaseDrivingRoutes) {
+        const nightMs = getNextThreeAMTimestampMs();
+        const nativeRoutes = await StudICIAlarms.discoverBaseDrivingRoutes(
+          originLat,
+          originLon,
+          stationLat,
+          stationLon,
+          nightMs,
+        );
+        if (Array.isArray(nativeRoutes) && nativeRoutes.length > 0) {
+          const mapped: SavedCarRouteOption[] = nativeRoutes.map((nr) => ({
+            id: nr.id,
+            name: nr.name || "Percorso principale",
+            roadsDetail: nr.roadsDetail || undefined,
+            distanceKm: Math.max(0.2, +(nr.distanceMeters / 1000).toFixed(1)),
+            distanceMeters: nr.distanceMeters,
+            baseTravelTimeSeconds: nr.baseTravelTimeSeconds,
+            baseDurationMinutes: Math.max(
+              1,
+              Math.round(nr.baseTravelTimeSeconds / 60),
+            ),
+            waypoints: Array.isArray(nr.waypoints) ? nr.waypoints : [],
+            returnDistanceMeters: nr.returnDistanceMeters,
+            returnBaseTravelTimeSeconds: nr.returnBaseTravelTimeSeconds,
+            returnWaypoints: Array.isArray(nr.returnWaypoints)
+              ? nr.returnWaypoints
+              : undefined,
+          }));
+          baseRoutesMemoryCache.set(key, {
+            source: "apple_mapkit_03am",
+            savedAt: Date.now(),
+            routes: mapped,
+          });
+          void persistBaseRoutesMap();
+          return mapped;
+        }
+      }
 
-  // Pioggia intensa / rovesci forti
-  if (
-    precipMm >= 4.0 ||
-    code === 65 ||
-    code === 81 ||
-    code === 82 ||
-    code === 63
-  ) {
-    return {
-      condition: "pioggia_forte",
-      precipitationMm: precipMm,
-      windSpeedKmh,
-      visibilityMeters,
-      baseSpeedMultiplier: 1.18,
-      congestionMultiplier: 1.28,
-      label: `pioggia intensa ${suffix}`,
-      isForecast,
-    };
-  }
+      // Fallback OSRM multi-percorso (Expo Go / Android / rete MapKit temporaneamente assente)
+      const fallbackRoutes = await discoverFallbackOsrmRoutes(
+        originLat,
+        originLon,
+        stationLat,
+        stationLon,
+      );
+      if (fallbackRoutes.length > 0) {
+        baseRoutesMemoryCache.set(key, {
+          source: "fallback",
+          savedAt: Date.now(),
+          routes: fallbackRoutes,
+        });
+        void persistBaseRoutesMap();
+        return fallbackRoutes;
+      }
 
-  // Nebbia fitta / visibilità ridotta (WMO 45, 48 o < 900m)
-  if (
-    code === 45 ||
-    code === 48 ||
-    (visibilityMeters !== null && visibilityMeters > 0 && visibilityMeters < 900)
-  ) {
-    return {
-      condition: "nebbia",
-      precipitationMm: precipMm,
-      windSpeedKmh,
-      visibilityMeters,
-      baseSpeedMultiplier: 1.15,
-      congestionMultiplier: 1.18,
-      label: isForecast ? "nebbia prevista" : "nebbia / scarsa visibilità",
-      isForecast,
-    };
-  }
+      // Ultimo fallback sul router singolo esistente
+      const single = await fetchRealRoadRoute(
+        originLat,
+        originLon,
+        stationLat,
+        stationLon,
+        true,
+      );
+      if (single) {
+        const one: SavedCarRouteOption = {
+          id: `single_${Math.round(single.distanceKm * 10)}`,
+          name: single.mainRoadSummary || "Percorso principale",
+          distanceKm: single.distanceKm,
+          distanceMeters: single.distanceKm * 1000,
+          baseTravelTimeSeconds: single.durationSec,
+          baseDurationMinutes: Math.max(1, Math.round(single.durationSec / 60)),
+          waypoints: [],
+        };
+        baseRoutesMemoryCache.set(key, {
+          source: "fallback",
+          savedAt: Date.now(),
+          routes: [one],
+        });
+        void persistBaseRoutesMap();
+        return [one];
+      }
 
-  // Pioggia leggera / pioviggine
-  if (
-    precipMm >= 0.2 ||
-    (code >= 51 && code <= 62) ||
-    code === 80
-  ) {
-    return {
-      condition: "pioggia_debole",
-      precipitationMm: precipMm,
-      windSpeedKmh,
-      visibilityMeters,
-      baseSpeedMultiplier: 1.1,
-      congestionMultiplier: 1.2,
-      label: `pioggia ${suffix}`,
-      isForecast,
-    };
-  }
+      return [];
+    } finally {
+      baseRoutesDiscoveryInFlight.delete(key);
+    }
+  })();
 
-  // Vento forte (>= 50 km/h)
-  if (windSpeedKmh >= 50) {
-    return {
-      condition: "vento_forte",
-      precipitationMm: 0,
-      windSpeedKmh,
-      visibilityMeters,
-      baseSpeedMultiplier: 1.06,
-      congestionMultiplier: 1.05,
-      label: isForecast ? "vento forte previsto" : "vento forte",
-      isForecast,
-    };
-  }
-
+  baseRoutesDiscoveryInFlight.set(key, discoveryPromise);
+  const discovered = await discoveryPromise;
   return {
-    condition: "sereno",
-    precipitationMm: 0,
-    windSpeedKmh,
-    visibilityMeters,
-    baseSpeedMultiplier: 1.0,
-    congestionMultiplier: 1.0,
-    label: "",
-    isForecast,
+    routes: discovered,
+    source: discovered.some((x) => x.id.startsWith("mk_"))
+      ? "apple_mapkit"
+      : "fallback",
   };
 }
 
-function buildTargetDepartureDate(
+const routeTrafficEvalCache = new Map<
+  string,
+  { timestamp: number; data: Map<string, NativeEvaluatedRouteTraffic> }
+>();
+const routeTrafficEvalInFlight = new Map<
+  string,
+  Promise<Map<string, NativeEvaluatedRouteTraffic>>
+>();
+const TRAFFIC_EVAL_LIVE_TTL_MS = 3 * 60 * 1000; // 3 minuti per traffico attuale
+const TRAFFIC_EVAL_FUTURE_TTL_MS = 20 * 60 * 1000; // 20 minuti per orari futuri
+
+function resolveTargetDepartureMsForMapKit(
   targetDate?: Date,
   targetTimeStr?: string,
-): Date | null {
-  if (!targetDate && !targetTimeStr) return null;
-  const base = targetDate ? new Date(targetDate.getTime()) : new Date();
+): number | null {
+  if (!targetDate && !targetTimeStr) {
+    return null; // Traffico live attuale
+  }
+  const now = new Date();
+  const dep = targetDate ? new Date(targetDate.getTime()) : new Date();
   if (targetTimeStr && targetTimeStr.includes(":")) {
     const [h, m] = targetTimeStr.split(":").map(Number);
     if (!Number.isNaN(h) && !Number.isNaN(m)) {
-      base.setHours(h, m, 0, 0);
+      dep.setHours(h, m, 0, 0);
     }
   }
-  return base;
-}
-
-function formatLocalYMD(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-/**
- * Rileva il meteo stradale reale (live) o previsionale orario (Open-Meteo, 0 API key)
- * per l'esatta ora di partenza della tratta in auto.
- */
-export async function fetchRouteDrivingWeather(
-  lat: number,
-  lon: number,
-  targetDate?: Date,
-  targetTimeStr?: string,
-): Promise<RouteDrivingWeather | null> {
-  const now = new Date();
-  const depDate = buildTargetDepartureDate(targetDate, targetTimeStr) || now;
-  const diffMs = depDate.getTime() - now.getTime();
-  // Usa il meteo live se la partenza è entro ±45 minuti da adesso
-  const useLive = Math.abs(diffMs) <= 45 * 60 * 1000;
-  // Open-Meteo forecast copre fino a 14 giorni avanti; se fuori range non chiamare
-  if (!useLive && (diffMs < -45 * 60 * 1000 || diffMs > 13 * 24 * 60 * 60 * 1000)) {
+  const diffMs = dep.getTime() - now.getTime();
+  // Entro ±15 minuti da adesso interroga il traffico LIVE reale di MapKit (departureDate = nil)
+  if (Math.abs(diffMs) <= 15 * 60 * 1000) {
     return null;
   }
+  // Se l'orario di oggi è già passato (>15m fa), proietta alla stessa ora della settimana successiva
+  // perché MKDirections rifiuta date nel passato
+  if (diffMs < -15 * 60 * 1000) {
+    while (dep.getTime() <= now.getTime() + 5 * 60 * 1000) {
+      dep.setDate(dep.getDate() + 7);
+    }
+  }
+  return dep.getTime();
+}
 
-  const dateKey = useLive
-    ? "live"
-    : `${formatLocalYMD(depDate)}_${String(depDate.getHours()).padStart(2, "0")}`;
-  const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)}|${dateKey}`;
-  const ttl = useLive ? ROUTE_WEATHER_LIVE_TTL_MS : ROUTE_WEATHER_FORECAST_TTL_MS;
+async function evaluateRoutesTrafficMapKit(
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+  savedRoutes: SavedCarRouteOption[],
+  direction: "outbound" | "return",
+  departureDateMs: number | null,
+): Promise<Map<string, NativeEvaluatedRouteTraffic>> {
+  const empty = new Map<string, NativeEvaluatedRouteTraffic>();
+  if (
+    Platform.OS !== "ios" ||
+    !StudICIAlarms?.evaluateSavedRoutesTraffic ||
+    savedRoutes.length === 0
+  ) {
+    return empty;
+  }
 
-  const cached = routeDrivingWeatherCache.get(cacheKey);
+  const timeBucket =
+    departureDateMs !== null
+      ? `f:${Math.round(departureDateMs / (15 * 60 * 1000))}`
+      : "live";
+  const idsKey = savedRoutes.map((r) => r.id).join(",");
+  const cacheKey = `${direction}|${fromLat.toFixed(4)},${fromLon.toFixed(4)}->${toLat.toFixed(4)},${toLon.toFixed(4)}|${idsKey}|${timeBucket}`;
+  const ttl =
+    departureDateMs !== null
+      ? TRAFFIC_EVAL_FUTURE_TTL_MS
+      : TRAFFIC_EVAL_LIVE_TTL_MS;
+
+  const cached = routeTrafficEvalCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < ttl) {
     return cached.data;
   }
-  const inflight = routeDrivingWeatherInFlight.get(cacheKey);
+  const inflight = routeTrafficEvalInFlight.get(cacheKey);
   if (inflight) return inflight;
 
-  const p = (async (): Promise<RouteDrivingWeather | null> => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+  const evalPromise = (async (): Promise<
+    Map<string, NativeEvaluatedRouteTraffic>
+  > => {
     try {
-      if (useLive) {
-        const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=precipitation,rain,showers,weather_code,wind_speed_10m,visibility&timezone=auto`;
-        const res = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeoutId);
-        if (!res.ok) return null;
-        const json = await res.json();
-        const cur = json?.current;
-        if (!cur) return null;
-        const precip = Math.max(
-          Number(cur.precipitation ?? 0),
-          Number(cur.rain ?? 0),
-          Number(cur.showers ?? 0),
-        );
-        const code = Number(cur.weather_code ?? 0);
-        const wind = Number(cur.wind_speed_10m ?? 0);
-        const vis =
-          typeof cur.visibility === "number" ? Number(cur.visibility) : null;
-        const result = classifyDrivingWeather(code, precip, wind, vis, false);
-        routeDrivingWeatherCache.set(cacheKey, {
-          timestamp: Date.now(),
-          data: result,
-        });
-        return result;
-      }
-
-      const ymd = formatLocalYMD(depDate);
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=precipitation,weather_code,wind_speed_10m,visibility&start_date=${ymd}&end_date=${ymd}&timezone=auto`;
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-      if (!res.ok) return null;
-      const json = await res.json();
-      const hourly = json?.hourly;
-      if (!hourly || !Array.isArray(hourly.time) || hourly.time.length === 0) {
-        return null;
-      }
-      const targetHour = Math.max(
-        0,
-        Math.min(hourly.time.length - 1, depDate.getHours()),
-      );
-      const precip = Number(hourly.precipitation?.[targetHour] ?? 0);
-      const code = Number(hourly.weather_code?.[targetHour] ?? 0);
-      const wind = Number(hourly.wind_speed_10m?.[targetHour] ?? 0);
-      const rawVis = hourly.visibility?.[targetHour];
-      const vis = typeof rawVis === "number" ? rawVis : null;
-      const result = classifyDrivingWeather(code, precip, wind, vis, true);
-      routeDrivingWeatherCache.set(cacheKey, {
-        timestamp: Date.now(),
-        data: result,
+      const inputs = savedRoutes.map((r) => {
+        const isRet =
+          direction === "return" &&
+          typeof r.returnDistanceMeters === "number" &&
+          r.returnDistanceMeters > 0;
+        return {
+          id: r.id,
+          distanceMeters: isRet ? r.returnDistanceMeters! : r.distanceMeters,
+          waypoints: isRet ? r.returnWaypoints || [] : r.waypoints || [],
+        };
       });
-      return result;
-    } catch {
-      clearTimeout(timeoutId);
-      return null;
-    } finally {
-      routeDrivingWeatherInFlight.delete(cacheKey);
-    }
-  })();
 
-  routeDrivingWeatherInFlight.set(cacheKey, p);
-  return p;
-}
-
-const mapKitEtaCache = new Map<
-  string,
-  { timestamp: number; data: DrivingTrafficETAResult }
->();
-const mapKitEtaInFlight = new Map<
-  string,
-  Promise<DrivingTrafficETAResult | null>
->();
-const MAPKIT_LIVE_TTL_MS = 5 * 60 * 1000; // 5 minuti per traffico live
-const MAPKIT_LIVE_WINDOW_BEFORE_MS = 60 * 60 * 1000; // Attiva Apple MapKit live da 1 ora prima della partenza
-const MAPKIT_LIVE_WINDOW_AFTER_MS = 15 * 60 * 1000;
-
-/**
- * Interroga nativamente Apple MapKit (MKDirections.calculateETA) su iOS
- * esclusivamente nella finestra live (da 1 ora prima della partenza fino a 15 min dopo)
- * per ottenere il traffico LIVE reale (incidenti, deviazioni, code).
- * Per i giorni futuri e le partenze oltre 1 ora usa invece il modello dinamico + Open-Meteo.
- */
-async function fetchAppleMapKitTrafficETA(
-  originLat: number,
-  originLon: number,
-  destLat: number,
-  destLon: number,
-  targetDate?: Date,
-  targetTimeStr?: string,
-): Promise<DrivingTrafficETAResult | null> {
-  if (Platform.OS !== "ios" || !StudICIAlarms?.getDrivingTrafficETA) {
-    return null;
-  }
-
-  const nowMs = Date.now();
-  const depDate = buildTargetDepartureDate(targetDate, targetTimeStr);
-  if (depDate) {
-    const diffMs = depDate.getTime() - nowMs;
-    // Attivo SOLO da 1 ora prima fino a 15 minuti dopo l'orario di partenza;
-    // per giorni futuri o partenze oltre 1h restituisce null (usa il modello dinamico + Open-Meteo).
-    if (
-      diffMs > MAPKIT_LIVE_WINDOW_BEFORE_MS ||
-      diffMs < -MAPKIT_LIVE_WINDOW_AFTER_MS
-    ) {
-      return null;
-    }
-  }
-
-  const cacheKey = `${originLat.toFixed(4)},${originLon.toFixed(4)}->${destLat.toFixed(4)},${destLon.toFixed(4)}|live`;
-  const cached = mapKitEtaCache.get(cacheKey);
-  if (cached && nowMs - cached.timestamp < MAPKIT_LIVE_TTL_MS) {
-    return cached.data;
-  }
-  const inflight = mapKitEtaInFlight.get(cacheKey);
-  if (inflight) return inflight;
-
-  const p = (async (): Promise<DrivingTrafficETAResult | null> => {
-    try {
-      const res = await StudICIAlarms.getDrivingTrafficETA!(
-        originLat,
-        originLon,
-        destLat,
-        destLon,
-        null,
+      const raw = await StudICIAlarms.evaluateSavedRoutesTraffic!(
+        fromLat,
+        fromLon,
+        toLat,
+        toLon,
+        inputs,
+        departureDateMs,
       );
-      if (
-        res &&
-        typeof res.expectedTravelTimeSeconds === "number" &&
-        res.expectedTravelTimeSeconds > 0
-      ) {
-        mapKitEtaCache.set(cacheKey, { timestamp: Date.now(), data: res });
-        return res;
+      const resultMap = new Map<string, NativeEvaluatedRouteTraffic>();
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (item && item.id && item.expectedTravelTimeSeconds > 0) {
+            resultMap.set(item.id, item);
+          }
+        }
       }
-      return null;
+      if (resultMap.size > 0) {
+        routeTrafficEvalCache.set(cacheKey, {
+          timestamp: Date.now(),
+          data: resultMap,
+        });
+      }
+      return resultMap;
     } catch {
-      return null;
+      return empty;
     } finally {
-      mapKitEtaInFlight.delete(cacheKey);
+      routeTrafficEvalInFlight.delete(cacheKey);
     }
   })();
 
-  mapKitEtaInFlight.set(cacheKey, p);
-  return p;
+  routeTrafficEvalInFlight.set(cacheKey, evalPromise);
+  return evalPromise;
 }
 
 /**
- * Analizzatore delle condizioni di scorrevolezza e traffico:
- * Combina (quando disponibile su iOS) il traffico reale Apple MapKit,
- * il meteo reale/orario Open-Meteo, fasce orarie, festività italiane ed esodi,
- * senza tetti artificiali sui minuti di coda.
+ * Helper di compatibilità per eventuali chiamate legacy: usa esclusivamente tempo base e ritardo >= 0.
  */
 export function analyzeRouteFluency(options: {
   distanceKm: number;
   durationSec: number;
-  steps?: any[];
   mainRoadSummary?: string;
-  intersectionsCount?: number;
-  /** Semafori reali lungo il percorso (OSM), se già in cache: aggiungono attesa al tempo base */
-  trafficSignalsCount?: number | null;
-  targetTimeStr?: string;
-  targetDate?: Date;
   stationName?: string;
   originName?: string;
-  weather?: RouteDrivingWeather | null;
-  appleMapKitEta?: DrivingTrafficETAResult | null;
-}): RouteFluencyResult & {
-  trafficSource: "apple_mapkit_live" | "apple_mapkit_forecast" | "model";
-  weatherLabel?: string;
-} {
-  const {
-    distanceKm,
-    durationSec,
-    steps,
-    mainRoadSummary,
-    intersectionsCount,
-    trafficSignalsCount,
-    targetTimeStr,
-    targetDate,
-    stationName,
-    originName,
-    weather = null,
-    appleMapKitEta = null,
-  } = options;
-
-  let totalMins = 0;
-  if (targetTimeStr && targetTimeStr.includes(":")) {
-    const [th, tm] = targetTimeStr.split(":").map(Number);
-    totalMins = th * 60 + tm;
-  } else {
-    const now = new Date();
-    totalMins = now.getHours() * 60 + now.getMinutes();
-  }
-
-  // Tempistica base reale a strada libera (allineata a Google Maps / Mappe Apple con Math.ceil)
-  const baseMinutes = Math.max(2, Math.ceil(durationSec / 60));
-  const speedKmh = Math.round(distanceKm / (baseMinutes / 60));
-
-  let totalIntersections = intersectionsCount || 0;
-  const roadNames = new Set<string>();
-
-  if (steps && Array.isArray(steps) && steps.length > 0) {
-    totalIntersections = 0;
-    for (const s of steps) {
-      totalIntersections += s.intersections?.length || 1;
-      const ref = (s.ref || "").trim();
-      const name = (s.name || "").trim();
-      if (ref && ref.length >= 2 && !/^(rotatoria|uscita|rampa)/i.test(ref)) {
-        roadNames.add(ref);
-      } else if (
-        name &&
-        name.length >= 3 &&
-        !/^(rotatoria|uscita|rampa|svincolo|strada)/i.test(name)
-      ) {
-        roadNames.add(name);
-      }
-    }
-  }
-
-  const intersectionsPerKm =
-    distanceKm > 0 ? totalIntersections / distanceKm : 1;
-  const mainRoadsList = Array.from(roadNames).slice(0, 2);
-  const resolvedMainRoads =
-    mainRoadsList.length > 0 ? mainRoadsList.join(" e ") : mainRoadSummary;
-  const mainRoadsText = resolvedMainRoads ? ` via ${resolvedMainRoads}` : "";
-
-  const dateObj = targetDate || new Date();
-  const dayOfWeek = dateObj.getDay(); // 0 = Domenica, 6 = Sabato
-  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-
-  // Analisi vacanze, ponti ed esodi festivi
-  const holidayProfile = getItalianHolidayProfile(
-    dateObj,
-    totalMins,
-    distanceKm,
-  );
-
-  // Calcolo intensità oraria (usato sia per i semafori sia per il modello fallback)
-  let signalIntensity = 0;
-  let isPeakHour = false;
-  if (!holidayProfile.isHoliday && !isWeekend) {
-    // Picco mattutino pendolari 07:15–09:00 centrato alle 07:55 (475 min)
-    const morningDiff = totalMins - 475;
-    const morningIntensity = Math.exp(
-      -(morningDiff * morningDiff) / (2 * 38 * 38),
-    );
-    // Fascia uscita scuole / pranzo centrata alle 13:30 (810 min)
-    const middayDiff = totalMins - 810;
-    const middayIntensity =
-      0.48 * Math.exp(-(middayDiff * middayDiff) / (2 * 30 * 30));
-    // Picco serale rientro pendolare 16:45–19:15 centrato alle 17:50 (1070 min)
-    const eveningDiff = totalMins - 1070;
-    const eveningIntensity = Math.exp(
-      -(eveningDiff * eveningDiff) / (2 * 48 * 48),
-    );
-
-    // Lunedì ha carico pieno; venerdì pomeriggio/sera più intenso per rientri weekend
-    let dayWeight = 1.0;
-    if (dayOfWeek === 5) {
-      dayWeight = totalMins >= 930 ? 1.12 : 0.95;
-    }
-
-    signalIntensity =
-      Math.max(morningIntensity, middayIntensity, eveningIntensity) *
-      dayWeight *
-      holidayProfile.commuterReductionFactor;
-    isPeakHour = signalIntensity > 0.45;
-  }
-
-  // Attesa ai semafori reali lungo il percorso (~15-25 s l'uno in punta, ridotta fuori punta).
-  // Fa parte del tempo base (non del traffico): non altera lo stato scorrevole/moderato/intenso.
-  let signalMinutes = 0;
-  if (typeof trafficSignalsCount === "number" && trafficSignalsCount > 0) {
-    const peakness = Math.min(1, signalIntensity / 0.45);
-    const perSignalSec = (15 + 10 * peakness) * (0.6 + 0.4 * peakness);
-    signalMinutes = Math.min(
-      Math.round((trafficSignalsCount * perSignalSec) / 60),
-      Math.floor(baseMinutes * 0.35),
-    );
-  }
-  const adjustedBaseMinutes = baseMinutes + signalMinutes;
-
-  const weatherTag = weather?.label ? ` • ${weather.label}` : "";
-  const classifyTrafficStatus = (
-    delayMins: number,
-  ): "scorrevole" | "moderato" | "rallentamenti" | "intenso" => {
-    const ratio = adjustedBaseMinutes > 0 ? delayMins / adjustedBaseMinutes : 0;
-    if (delayMins <= 1) return "scorrevole";
-    if (delayMins <= 4 && ratio < 0.18) return "moderato";
-    if (delayMins <= 8 && ratio < 0.32) return "rallentamenti";
-    return "intenso";
-  };
-
-  let delayMinutes = 0;
-  let status: "scorrevole" | "moderato" | "rallentamenti" | "intenso" =
-    "scorrevole";
-  let conditionDescription = "Viabilità attuale: traffico scorrevole";
-  let trafficSource: "apple_mapkit_live" | "apple_mapkit_forecast" | "model" =
-    "model";
-
-  // ── 1. PRIORITÀ: Apple MapKit nativo su iOS (traffico LIVE con incidenti/deviazioni o storico Apple Maps) ──
-  if (appleMapKitEta && appleMapKitEta.expectedTravelTimeSeconds > 0) {
-    trafficSource = appleMapKitEta.isLive
-      ? "apple_mapkit_live"
-      : "apple_mapkit_forecast";
-    const mapKitRawMinutes = Math.max(
-      2,
-      Math.ceil(appleMapKitEta.expectedTravelTimeSeconds / 60),
-    );
-    // Su giorni futuri MapKit usa solo profili storici e non conosce la pioggia/nebbia prevista:
-    // sommiamo un margine meteo realistico se Open-Meteo prevede maltempo a quell'ora.
-    const forecastWeatherExtra =
-      !appleMapKitEta.isLive && weather && weather.baseSpeedMultiplier > 1.0
-        ? Math.round(
-            adjustedBaseMinutes * (weather.baseSpeedMultiplier - 1.0) * 0.75,
-          )
-        : 0;
-    const effectiveTotalMinutes = mapKitRawMinutes + forecastWeatherExtra;
-    delayMinutes = Math.max(0, effectiveTotalMinutes - adjustedBaseMinutes);
-    status = classifyTrafficStatus(delayMinutes);
-    if (delayMinutes >= 5) isPeakHour = true;
-
-    const livePrefix = appleMapKitEta.isLive
-      ? "Traffico live"
-      : "Viabilità prevista";
-    if (status === "scorrevole") {
-      conditionDescription = `${livePrefix}: scorrevole${weatherTag}`;
-    } else if (status === "moderato") {
-      conditionDescription = `${livePrefix}: moderato (+${delayMinutes} min${weatherTag})`;
-    } else if (status === "rallentamenti") {
-      conditionDescription = `${livePrefix}: rallentamenti (+${delayMinutes} min${weatherTag})`;
-    } else {
-      conditionDescription = `${livePrefix}: intenso (+${delayMinutes} min${weatherTag})`;
-    }
-  } else {
-    // ── 2. FALLBACK POTENZIATO: Modello dinamico + Meteo Open-Meteo + curve realistiche (nessun tetto a 6 min) ──
-    const month = dateObj.getMonth() + 1;
-    const isWinterSeason = month <= 3 || month >= 10;
-    const isDarkHour = isWinterSeason
-      ? totalMins < 420 || totalMins >= 1020 // < 07:00 o >= 17:00
-      : totalMins < 345 || totalMins >= 1230; // < 05:45 o >= 20:30
-    const hasAdverseWeather = Boolean(
-      weather && weather.baseSpeedMultiplier > 1.0,
-    );
-    const darkWeatherBoost = isDarkHour && hasAdverseWeather ? 0.08 : 0;
-
-    const weatherBaseDelay = hasAdverseWeather
-      ? Math.max(
-          1,
-          Math.round(
-            baseMinutes *
-              (weather!.baseSpeedMultiplier - 1.0 + darkWeatherBoost),
-          ),
-        )
-      : 0;
-
-    if (holidayProfile.isHoliday || isWeekend) {
-      delayMinutes = holidayProfile.extraDelayMinutes + weatherBaseDelay;
-      status = classifyTrafficStatus(delayMinutes);
-      if (delayMinutes > 1) {
-        conditionDescription = holidayProfile.description
-          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
-          : `Viabilità: rallentamenti (+${delayMinutes} min${weatherTag})`;
-        isPeakHour = delayMinutes >= 4;
-      } else {
-        conditionDescription = holidayProfile.isHoliday
-          ? `Viabilità: ${holidayProfile.description}${weatherTag}`
-          : `Viabilità: traffico scorrevole${weatherTag}`;
-        isPeakHour = false;
-      }
-    } else {
-      const speedFactor = speedKmh > 75 ? 0.85 : 1.0;
-      const urbanDensityFactor = intersectionsPerKm > 1.25 ? 1.2 : 1.0;
-      // Nessun tetto artificiale a 6 min: scala in proporzione alla durata della tratta (fino al ~60%)
-      const maxCongestionDelay = Math.min(
-        Math.max(12, Math.round(baseMinutes * 0.6)),
-        Math.max(
-          4,
-          Math.round(baseMinutes * 0.42 * speedFactor * urbanDensityFactor),
-        ),
-      );
-      const weatherCongestionMult = weather?.congestionMultiplier ?? 1.0;
-      const congestionDelay = Math.round(
-        maxCongestionDelay * signalIntensity * weatherCongestionMult,
-      );
-
-      delayMinutes =
-        congestionDelay + weatherBaseDelay + holidayProfile.extraDelayMinutes;
-      status = classifyTrafficStatus(delayMinutes);
-      if (delayMinutes >= 5) isPeakHour = true;
-
-      if (status === "scorrevole") {
-        conditionDescription = holidayProfile.description
-          ? `Viabilità: ${holidayProfile.description}${weatherTag}`
-          : isPeakHour
-            ? `Viabilità: traffico scorrevole (ora di punta regolare${weatherTag})`
-            : `Viabilità: traffico scorrevole${weatherTag}`;
-      } else if (status === "moderato") {
-        conditionDescription = holidayProfile.description
-          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
-          : `Viabilità: traffico moderato (+${delayMinutes} min${weatherTag})`;
-      } else if (status === "rallentamenti") {
-        conditionDescription = holidayProfile.description
-          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
-          : `Viabilità: rallentamenti verso la stazione (+${delayMinutes} min${weatherTag})`;
-      } else {
-        conditionDescription = holidayProfile.description
-          ? `Viabilità: ${holidayProfile.description} (+${delayMinutes} min${weatherTag})`
-          : `Viabilità: traffico intenso (+${delayMinutes} min${weatherTag})`;
-      }
-    }
-  }
-
-  // Somma sempre i minuti di traffico alla tempistica base
-  const finalMinutes = Math.max(2, adjustedBaseMinutes + delayMinutes);
-
-  const destName = stationName || "Stazione FS";
-  const startName = originName || "Partenza";
-  const kmFormatted = +distanceKm.toFixed(1);
-
-  const delayText =
-    delayMinutes > 0 ? ` • +${delayMinutes}m traffico` : " • scorrevole";
-  const routeSummary = `${startName} ➔ ${destName} (${kmFormatted} km${mainRoadsText} • ~${finalMinutes} min${delayText})`;
-
+}): RouteFluencyResult {
+  const baseMinutes = Math.max(1, Math.round(options.durationSec / 60));
+  const speedKmh = Math.round(options.distanceKm / (baseMinutes / 60));
+  const destName = options.stationName || "Stazione FS";
+  const startName = options.originName || "Partenza";
+  const kmFormatted = +options.distanceKm.toFixed(1);
+  const roadsText = options.mainRoadSummary
+    ? ` via ${options.mainRoadSummary}`
+    : "";
   return {
-    finalMinutes,
-    baseMinutes: adjustedBaseMinutes,
-    delayMinutes,
-    status,
-    conditionDescription,
-    routeSummary,
-    isPeakHour,
-    mainRoads: resolvedMainRoads,
+    finalMinutes: baseMinutes,
+    baseMinutes,
+    delayMinutes: 0,
+    status: "scorrevole",
+    conditionDescription: "Strada libera",
+    routeSummary: `${startName} ➔ ${destName} (${kmFormatted} km${roadsText} • ~${baseMinutes} min)`,
+    isPeakHour: false,
+    mainRoads: options.mainRoadSummary,
     speedKmh,
-    trafficSource,
-    weatherLabel: weather?.label || undefined,
   };
 }
 
@@ -3021,8 +2909,10 @@ export function estimateDynamicTransitCrowding(params: {
 }
 
 /**
- * Calcola in modo REALE e PRECISO la distanza stradale e il tempo di percorrenza
- * (comprensivo di traffico aggiunto alla tempistica base) tra l'indirizzo scelto e la stazione scelta.
+ * Calcola la distanza stradale fissa e il tempo di percorrenza effettivo tramite Apple MapKit:
+ * - Tempo base calcolato su MKDirections alle 03:00 di notte e salvato in locale (con km fissi e waypoint intermedi).
+ * - Ritardo traffico = max(0, expectedTravelTime_attuale - tempo_base_salvato) sullo stesso identico percorso.
+ * - Supporto multi-percorso: modalità 'auto' (sceglie il percorso con expectedTravelTime minore) o 'fixed' (percorso scelto dall'utente).
  */
 export async function calculateDrivingEstimate(
   originAddress: string,
@@ -3031,16 +2921,19 @@ export async function calculateDrivingEstimate(
   originCoords?: { lat: number; lon: number },
   targetDate?: Date,
   signal?: AbortSignal,
+  options?: CalculateDrivingOptions,
 ): Promise<DrivingEstimate> {
   const origin = originAddress.trim() || "Amelia";
   const station = stationName.trim() || "Orte";
+  const direction = options?.direction || "outbound";
+  const selectionMode: "auto" | "fixed" =
+    options?.routeSelectionMode === "fixed" ? "fixed" : "auto";
+  const requestedFixedId = options?.selectedRouteId;
 
   try {
     if (signal?.aborted) {
       throw new Error("Aborted");
     }
-    // Se l'indirizzo contiene un numero civico (es. "Via Roma 135c"), risolvi sempre con il geocoder
-    // aggiornato (con cache in memoria) per evitare che vecchie coordinate salvate sulla via generica falsino i km
     const hasCivicNumber = /\d/.test(origin);
     const [resolvedOrigin, coordsStation] = await Promise.all([
       hasCivicNumber ||
@@ -3068,67 +2961,183 @@ export async function calculateDrivingEstimate(
         : null);
 
     if (coordsOrigin && coordsStation) {
-      const isKnownFrontPlaza = Boolean(findKnownStationInfo(station));
-      const midLat = (coordsOrigin.lat + coordsStation.lat) / 2;
-      const midLon = (coordsOrigin.lon + coordsStation.lon) / 2;
-
-      const [routeData, routeWeather, appleMapKitEta] = await Promise.all([
-        fetchRealRoadRoute(
+      const { routes: savedBaseRoutes, source } =
+        await getOrDiscoverSavedCarRoutes(
           coordsOrigin.lat,
           coordsOrigin.lon,
           coordsStation.lat,
           coordsStation.lon,
-          isKnownFrontPlaza,
-        ),
-        fetchRouteDrivingWeather(midLat, midLon, targetDate, targetTimeStr),
-        fetchAppleMapKitTrafficETA(
-          coordsOrigin.lat,
-          coordsOrigin.lon,
-          coordsStation.lat,
-          coordsStation.lon,
-          targetDate,
-          targetTimeStr,
-        ),
-      ]);
+          options?.savedRoutes,
+          Boolean(options?.forceRefreshRoutes),
+        );
 
-      if (routeData) {
-        const fluency = analyzeRouteFluency({
-          distanceKm: routeData.distanceKm,
-          durationSec: routeData.durationSec,
-          steps: routeData.steps,
-          mainRoadSummary: routeData.mainRoadSummary,
-          intersectionsCount: routeData.intersectionsCount,
-          trafficSignalsCount: getCachedTrafficSignalsForRoute(
-            coordsOrigin.lat,
-            coordsOrigin.lon,
-            coordsStation.lat,
-            coordsStation.lon,
-          ),
-          targetTimeStr,
+      if (signal?.aborted) {
+        throw new Error("Aborted");
+      }
+
+      if (savedBaseRoutes.length > 0) {
+        const depMs = resolveTargetDepartureMsForMapKit(
           targetDate,
-          stationName: coordsStation.name,
-          originName: origin,
-          weather: routeWeather,
-          appleMapKitEta,
-        });
+          targetTimeStr,
+        );
+        const fromLat =
+          direction === "return" ? coordsStation.lat : coordsOrigin.lat;
+        const fromLon =
+          direction === "return" ? coordsStation.lon : coordsOrigin.lon;
+        const toLat =
+          direction === "return" ? coordsOrigin.lat : coordsStation.lat;
+        const toLon =
+          direction === "return" ? coordsOrigin.lon : coordsStation.lon;
+
+        const trafficMap = await evaluateRoutesTrafficMapKit(
+          fromLat,
+          fromLon,
+          toLat,
+          toLon,
+          savedBaseRoutes,
+          direction,
+          depMs,
+        );
+
+        // Valuta ogni percorso salvato: expectedTravelTime - tempo_base con max(0, ritardo) e km fissi
+        const preliminaryEvaluated: EvaluatedCarRouteOption[] =
+          savedBaseRoutes.map((r) => {
+            const baseSec =
+              direction === "return" &&
+              typeof r.returnBaseTravelTimeSeconds === "number" &&
+              r.returnBaseTravelTimeSeconds > 0
+                ? r.returnBaseTravelTimeSeconds
+                : r.baseTravelTimeSeconds;
+            const baseMins = Math.max(1, Math.round(baseSec / 60));
+
+            const liveItem = trafficMap.get(r.id);
+            const rawCurrentSec = liveItem
+              ? liveItem.expectedTravelTimeSeconds
+              : baseSec;
+            const rawDelaySec = rawCurrentSec - baseSec;
+            const clampedDelaySec = Math.max(0, rawDelaySec);
+            const trafficDelayMinutes = Math.max(
+              0,
+              Math.round(clampedDelaySec / 60),
+            );
+            const currentTravelTimeSeconds = Math.max(baseSec, rawCurrentSec);
+            const currentDurationMinutes = Math.max(
+              1,
+              baseMins + trafficDelayMinutes,
+            );
+            const fluencyStatus = classifyCarDelayFluency(trafficDelayMinutes);
+
+            return {
+              ...r,
+              baseDurationMinutes: baseMins,
+              currentTravelTimeSeconds,
+              currentDurationMinutes,
+              trafficDelayMinutes,
+              fluencyStatus,
+              isRecommendedFastest: false,
+              usedWaypointsFallback: liveItem?.usedWaypointsFallback,
+            };
+          });
+
+        // Individua il percorso più conveniente in questo momento confrontando expectedTravelTime
+        let fastestRoute = preliminaryEvaluated[0];
+        for (let i = 1; i < preliminaryEvaluated.length; i++) {
+          const cand = preliminaryEvaluated[i];
+          if (
+            cand.currentTravelTimeSeconds <
+              fastestRoute.currentTravelTimeSeconds - 15 ||
+            (Math.abs(
+              cand.currentTravelTimeSeconds -
+                fastestRoute.currentTravelTimeSeconds,
+            ) <= 15 &&
+              cand.distanceMeters < fastestRoute.distanceMeters)
+          ) {
+            fastestRoute = cand;
+          }
+        }
+
+        const evaluatedRoutes = preliminaryEvaluated.map((er) => ({
+          ...er,
+          isRecommendedFastest: er.id === fastestRoute.id,
+        }));
+
+        const fixedMatch =
+          selectionMode === "fixed" && requestedFixedId
+            ? evaluatedRoutes.find((er) => er.id === requestedFixedId)
+            : undefined;
+        const effectiveMode: "auto" | "fixed" = fixedMatch ? "fixed" : "auto";
+        const chosen = fixedMatch || fastestRoute;
+
+        let altRouteComparisonHint: string | undefined = undefined;
+        if (evaluatedRoutes.length > 1) {
+          const others = evaluatedRoutes
+            .filter((er) => er.id !== chosen.id)
+            .sort(
+              (a, b) =>
+                a.currentTravelTimeSeconds - b.currentTravelTimeSeconds,
+            );
+          const bestAlt = others[0];
+          if (bestAlt) {
+            if (effectiveMode === "auto") {
+              const savedMins =
+                bestAlt.currentDurationMinutes - chosen.currentDurationMinutes;
+              if (savedMins >= 1) {
+                altRouteComparisonHint = `${savedMins} min più veloce di ${bestAlt.name} (~${bestAlt.currentDurationMinutes} min)`;
+              } else {
+                altRouteComparisonHint = `Alternativa: ${bestAlt.name} (~${bestAlt.currentDurationMinutes} min • ${bestAlt.distanceKm} km)`;
+              }
+            } else if (fastestRoute.id !== chosen.id) {
+              const fasterByMins =
+                chosen.currentDurationMinutes -
+                fastestRoute.currentDurationMinutes;
+              if (fasterByMins >= 1) {
+                altRouteComparisonHint = `${fastestRoute.name} richiede ${fasterByMins} min in meno adesso (~${fastestRoute.currentDurationMinutes} min)`;
+              }
+            }
+          }
+        }
+
+        const trafficCondition = buildTrafficConditionLabel(
+          chosen.fluencyStatus,
+          chosen.trafficDelayMinutes,
+          chosen.name,
+          effectiveMode,
+          evaluatedRoutes.length,
+        );
+
+        const startLabel =
+          direction === "return" ? coordsStation.name : origin;
+        const destLabel =
+          direction === "return" ? origin : coordsStation.name;
+        const delayTag =
+          chosen.trafficDelayMinutes > 0
+            ? ` • +${chosen.trafficDelayMinutes}m traffico`
+            : "";
+        const routeSummary = `${startLabel} ➔ ${destLabel} (${chosen.distanceKm} km via ${chosen.name} • ~${chosen.currentDurationMinutes} min${delayTag})`;
 
         return {
-          durationMinutes: fluency.finalMinutes,
-          baseDurationMinutes: fluency.baseMinutes,
-          trafficDelayMinutes: fluency.delayMinutes,
-          distanceKm: routeData.distanceKm,
+          durationMinutes: chosen.currentDurationMinutes,
+          baseDurationMinutes: chosen.baseDurationMinutes,
+          trafficDelayMinutes: chosen.trafficDelayMinutes,
+          distanceKm: chosen.distanceKm, // SEMPRE fisso per il percorso considerato
           isCalculated: true,
-          routeSummary: fluency.routeSummary,
-          trafficCondition: fluency.conditionDescription,
-          isPeakHour: fluency.isPeakHour,
-          mainRoads: fluency.mainRoads,
-          fluencyStatus: fluency.status,
-          trafficSource: fluency.trafficSource,
-          weatherLabel: fluency.weatherLabel,
+          routeSummary,
+          trafficCondition,
+          isPeakHour: chosen.trafficDelayMinutes >= 5,
+          mainRoads: chosen.name,
+          fluencyStatus: chosen.fluencyStatus,
+          trafficSource: source,
+          activeRouteId: chosen.id,
+          activeRouteName: chosen.name,
+          activeRouteRoadsDetail: chosen.roadsDetail,
+          routeSelectionMode: effectiveMode,
+          availableRoutes: evaluatedRoutes,
+          savedBaseRoutes,
+          altRouteComparisonHint,
         };
       }
 
-      // Fallback solo in assenza totale di connessione internet
+      // Fallback solo in assenza totale di connessione internet e cache vuota
       const directKm = haversineDistanceKm(
         coordsOrigin.lat,
         coordsOrigin.lon,
@@ -3136,56 +3145,36 @@ export async function calculateDrivingEstimate(
         coordsStation.lon,
       );
       const roadKm = +(directKm * 1.32).toFixed(1);
-      const estimatedSec = (roadKm / 48) * 3600;
-
-      const fluency = analyzeRouteFluency({
-        distanceKm: roadKm,
-        durationSec: estimatedSec,
-        targetTimeStr,
-        targetDate,
-        stationName: coordsStation.name,
-        originName: origin,
-        weather: routeWeather,
-        appleMapKitEta,
-      });
+      const baseMins = Math.max(2, Math.round(((roadKm / 48) * 3600) / 60));
 
       return {
-        durationMinutes: fluency.finalMinutes,
-        baseDurationMinutes: fluency.baseMinutes,
-        trafficDelayMinutes: fluency.delayMinutes,
+        durationMinutes: baseMins,
+        baseDurationMinutes: baseMins,
+        trafficDelayMinutes: 0,
         distanceKm: roadKm,
         isCalculated: true,
-        routeSummary: fluency.routeSummary,
-        trafficCondition: fluency.conditionDescription,
-        isPeakHour: fluency.isPeakHour,
-        fluencyStatus: fluency.status,
-        trafficSource: fluency.trafficSource,
-        weatherLabel: fluency.weatherLabel,
+        routeSummary: `${origin} ➔ ${coordsStation.name} (${roadKm} km • ~${baseMins} min)`,
+        trafficCondition: "Strada libera",
+        isPeakHour: false,
+        fluencyStatus: "scorrevole",
+        trafficSource: "fallback",
       };
     }
   } catch {}
 
   const fallbackKm = 15.0;
-  const fallbackSec = (fallbackKm / 48) * 3600;
-  const fallbackFluency = analyzeRouteFluency({
-    distanceKm: fallbackKm,
-    durationSec: fallbackSec,
-    targetTimeStr,
-    targetDate,
-    stationName: station,
-    originName: origin,
-  });
-
+  const fallbackMins = 19;
   return {
-    durationMinutes: fallbackFluency.finalMinutes,
-    baseDurationMinutes: fallbackFluency.baseMinutes,
-    trafficDelayMinutes: fallbackFluency.delayMinutes,
+    durationMinutes: fallbackMins,
+    baseDurationMinutes: fallbackMins,
+    trafficDelayMinutes: 0,
     distanceKm: fallbackKm,
     isCalculated: false,
-    routeSummary: fallbackFluency.routeSummary,
-    trafficCondition: fallbackFluency.conditionDescription,
-    isPeakHour: fallbackFluency.isPeakHour,
-    fluencyStatus: fallbackFluency.status,
+    routeSummary: `${origin} ➔ ${station} (${fallbackKm} km • ~${fallbackMins} min)`,
+    trafficCondition: "Strada libera",
+    isPeakHour: false,
+    fluencyStatus: "scorrevole",
+    trafficSource: "fallback",
   };
 }
 
