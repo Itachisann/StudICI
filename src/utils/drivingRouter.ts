@@ -2196,13 +2196,14 @@ const mapKitEtaInFlight = new Map<
   Promise<DrivingTrafficETAResult | null>
 >();
 const MAPKIT_LIVE_TTL_MS = 5 * 60 * 1000; // 5 minuti per traffico live
-const MAPKIT_FORECAST_TTL_MS = 60 * 60 * 1000; // 60 minuti per traffico previsionale
+const MAPKIT_LIVE_WINDOW_BEFORE_MS = 60 * 60 * 1000; // Attiva Apple MapKit live da 1 ora prima della partenza
+const MAPKIT_LIVE_WINDOW_AFTER_MS = 15 * 60 * 1000;
 
 /**
  * Interroga nativamente Apple MapKit (MKDirections.calculateETA) su iOS
- * per ottenere il tempo reale con traffico live (incidenti, deviazioni, code)
- * o il profilo traffico storico di Apple Maps per i giorni futuri.
- * Zero API key e zero quote condivise lato server.
+ * esclusivamente nella finestra live (da 1 ora prima della partenza fino a 15 min dopo)
+ * per ottenere il traffico LIVE reale (incidenti, deviazioni, code).
+ * Per i giorni futuri e le partenze oltre 1 ora usa invece il modello dinamico + Open-Meteo.
  */
 async function fetchAppleMapKitTrafficETA(
   originLat: number,
@@ -2218,19 +2219,21 @@ async function fetchAppleMapKitTrafficETA(
 
   const nowMs = Date.now();
   const depDate = buildTargetDepartureDate(targetDate, targetTimeStr);
-  const depMs = depDate ? depDate.getTime() : null;
-  // Passa departureDateMs solo se la partenza è > 3 min nel futuro; altrimenti traffico LIVE ora
-  const isFutureDeparture = Boolean(depMs && depMs > nowMs + 180_000);
-  // Bucket a 15 min per future departure così la cache riutilizza richieste molto vicine
-  const timeBucket =
-    isFutureDeparture && depMs
-      ? `f:${Math.round(depMs / (15 * 60 * 1000))}`
-      : "live";
-  const cacheKey = `${originLat.toFixed(4)},${originLon.toFixed(4)}->${destLat.toFixed(4)},${destLon.toFixed(4)}|${timeBucket}`;
-  const ttl = isFutureDeparture ? MAPKIT_FORECAST_TTL_MS : MAPKIT_LIVE_TTL_MS;
+  if (depDate) {
+    const diffMs = depDate.getTime() - nowMs;
+    // Attivo SOLO da 1 ora prima fino a 15 minuti dopo l'orario di partenza;
+    // per giorni futuri o partenze oltre 1h restituisce null (usa il modello dinamico + Open-Meteo).
+    if (
+      diffMs > MAPKIT_LIVE_WINDOW_BEFORE_MS ||
+      diffMs < -MAPKIT_LIVE_WINDOW_AFTER_MS
+    ) {
+      return null;
+    }
+  }
 
+  const cacheKey = `${originLat.toFixed(4)},${originLon.toFixed(4)}->${destLat.toFixed(4)},${destLon.toFixed(4)}|live`;
   const cached = mapKitEtaCache.get(cacheKey);
-  if (cached && nowMs - cached.timestamp < ttl) {
+  if (cached && nowMs - cached.timestamp < MAPKIT_LIVE_TTL_MS) {
     return cached.data;
   }
   const inflight = mapKitEtaInFlight.get(cacheKey);
@@ -2243,7 +2246,7 @@ async function fetchAppleMapKitTrafficETA(
         originLon,
         destLat,
         destLon,
-        isFutureDeparture ? depMs : null,
+        null,
       );
       if (
         res &&

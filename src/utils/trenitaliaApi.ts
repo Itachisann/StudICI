@@ -3146,6 +3146,22 @@ function signedMinutesDiff(fromMins: number, toMins: number): number {
 }
 
 /**
+ * Differenza in minuti (nowMins - fromMins) nello stesso giorno di servizio.
+ * A differenza di signedMinutesDiff (che wrappa a ±12h e alle 02:00 fa sembrare
+ * "già partiti" tutti i treni dopo le 14:00), applica il wrap di mezzanotte
+ * SOLO per reali corse a cavallo tra le 22:00–23:59 e le 00:00–03:00.
+ */
+function sameDayMinutesElapsed(fromMins: number, nowMins: number): number {
+  let diff = nowMins - fromMins;
+  if (fromMins >= 22 * 60 && nowMins <= 3 * 60) {
+    diff += 1440;
+  } else if (fromMins <= 3 * 60 && nowMins >= 22 * 60) {
+    diff -= 1440;
+  }
+  return diff;
+}
+
+/**
  * Intercetta stati anomali della telemetria andamentoTreno:
  * - risposta vuota/N.D.
  * - ritardo "N.D." o nullo sull'ultimo rilevamento
@@ -3168,18 +3184,16 @@ function isAndamentoAnomalousOrND(
   const planDepM = parseTimeToMinutes(train.departureTimePlanned || '');
   const estArrStr = train.arrivalTimeActual || train.arrivalTimePlanned || '';
   const estArrM = parseTimeToMinutes(estArrStr);
+  const isBeforeScheduledDep =
+    planDepM > 0 && sameDayMinutesElapsed(planDepM, nowM) < 0;
 
-  // Se il treno deve ancora partire (orario di partenza futuro) e andamentoTreno non è ancora attivo:
-  // è un normale treno programmato "Non partito", non uno stato anomalo N.D.
+  // Se il treno NON è ancora partito e il suo orario di partenza programmato è nel futuro,
+  // resta sempre un normale treno "Non partito" (mai N.D. / "Info non disponibili").
+  if (!train.isDeparted && !train.isDepartedFromStation && isBeforeScheduledDep) {
+    return false;
+  }
+
   if (!aData) {
-    if (
-      !train.isDeparted &&
-      !train.isDepartedFromStation &&
-      planDepM > 0 &&
-      signedMinutesDiff(planDepM, nowM) < 0
-    ) {
-      return false;
-    }
     return true;
   }
 
@@ -3191,7 +3205,7 @@ function isAndamentoAnomalousOrND(
     return true;
   }
 
-  if (estArrM > 0 && signedMinutesDiff(estArrM, nowM) >= 0 && !train.isArrivedAtDestination) {
+  if (estArrM > 0 && sameDayMinutesElapsed(estArrM, nowM) >= 0 && !train.isArrivedAtDestination) {
     return true;
   }
 
@@ -3205,7 +3219,7 @@ function isAndamentoAnomalousOrND(
     typeof aData.oraUltimoRilevamento !== 'number';
 
   if (isNotYetDeparted) {
-    if (planDepM > 0 && signedMinutesDiff(planDepM, nowM) >= 2 && hasNullDelay) {
+    if (planDepM > 0 && sameDayMinutesElapsed(planDepM, nowM) >= 2 && hasNullDelay) {
       return true;
     }
     return false;
@@ -3237,12 +3251,22 @@ async function crossCheckStationBoardForTrain(
   const planDepM = parseTimeToMinutes(train.departureTimePlanned || '');
   const estArrStr = train.arrivalTimeActual || train.arrivalTimePlanned || '';
   const estArrM = parseTimeToMinutes(estArrStr);
-  const isArrivalPassed = estArrM > 0 && signedMinutesDiff(estArrM, nowM) >= 0;
-  const isBeforeScheduledDep = planDepM > 0 && signedMinutesDiff(planDepM, nowM) < 0;
+  const isBeforeScheduledDep =
+    planDepM > 0 && sameDayMinutesElapsed(planDepM, nowM) < 0;
+  const isArrivalPassed =
+    !isBeforeScheduledDep &&
+    estArrM > 0 &&
+    sameDayMinutesElapsed(estArrM, nowM) >= 0;
   const isPreDeparture =
     !train.isDeparted &&
     !train.isDepartedFromStation &&
     !isArrivalPassed;
+
+  // Un treno non ancora partito con orario di partenza futuro non può mai diventare "Info non disponibili"
+  if (isPreDeparture && isBeforeScheduledDep) {
+    train.isTelemetryUnavailable = false;
+    return;
+  }
 
   const boardEndpoint = isPreDeparture ? 'partenze' : 'arrivi';
   const stationCode = isPreDeparture ? departureStation.code : arrivalStation.code;

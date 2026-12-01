@@ -5,6 +5,24 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.0
+
+[Aggiornamento obbligatorio]
+
+### Amici di viaggio
+- **Sistema richieste di amicizia e coincidenze treni (`commuterFriendsService.ts`, `commuterRoom.ts`, `FriendsSheet.tsx`, `FriendsProfileModal.tsx`, `viaggio.tsx`, `settings.tsx`)**: introdotto il profilo pendolare automatico con codice amico permanente `SC-XXXXXX` su Firebase RTDB (`sync/commuter_friends/`), gestione richieste in entrata/uscita e rimozione amici dal profilo (`FriendsProfileModal.tsx`), con polling leggero via `ETag` e pubblicazione deduplicata. In `viaggio.tsx` aggiunti il pulsante header con badge per richieste in arrivo o amici sullo stesso treno, il banner nella card treno, i mini-avatar sulle chip dello slider treni e la modale `FriendsSheet.tsx` con switcher `Andata / Ritorno`, slider giorni `LUN–VEN` con scorrimento orizzontale, coincidenze esatte (*"Sul tuo treno"*) e *"Altri treni in comune"* con selezione diretta e priorità ai propri treni preferiti.
+
+### Traffico Auto Dinamico e Meteo
+- **Apple MapKit live e meteo Open-Meteo (`StudICIAlarmsModule.swift`, `modules/studici-alarms/src/index.ts`, `drivingRouter.ts`)**: aggiunta `getDrivingTrafficETA` via `MKDirections.calculateETA` per rilevare su iOS il traffico live reale (incidenti, deviazioni, code) da 1 ora prima della partenza, con cache RAM dedicata. Integrata `fetchRouteDrivingWeather` (Open-Meteo live e previsionale orario per pioggia, temporali, nebbia, neve/ghiaccio e vento forte) e potenziata `analyzeRouteFluency` rimuovendo il tetto fisso di 6 minuti di coda, ampliando le fasce di punta (`07:15–09:00` e `16:45–19:15`) e includendo il fattore buio + maltempo per i giorni futuri e le partenze oltre 1 ora.
+
+### Viaggio, Treni e Mezzi Urbani
+- **Fluidità slider giorni e treni (`viaggio.tsx`, `commuterOptimizer.ts`)**: migrato lo scroll orizzontale dei giorni a `Animated.ScrollView` con `useNativeDriver: true`, windowing delle pagine adiacenti e commit di stato a fine animazione; sostituita `LayoutAnimation` al cambio treno con transizione direzionale nativa e rimossa la prop `contentOffset` dinamica dallo slider treni per eliminare il rimbalzo all'indietro. Disabilitati i consigli Smart (Andata/Ritorno) quando è impostato un treno preferito per quel giorno/direzione.
+- **Treni non ancora partiti, cache e cambio stazioni (`trenitaliaApi.ts`, `commuterOptimizer.ts`, `viaggio.tsx`, `TransitBoardCard.tsx`)**: sostituita `signedMinutesDiff` con `sameDayMinutesElapsed` in `isAndamentoAnomalousOrND` e `crossCheckStationBoardForTrain` per evitare che i treni futuri a oltre 12 ore risultino `"Info non disponibili"` invece di `"Non partito"`. Introdotta la scadenza della cache giornaliera oltre le 3 ore (`VIAGGIO_STALE_DATA_MS`), l'invalidazione completa di cache e tabelloni al cambio stazioni con ricalcolo immediato e, nei giorni feriali live a lezioni terminate, la visualizzazione della tappa aula con orario stimato e badge `"Lezione terminata"`.
+- **Tabellone mezzi e filtro Cotral (`transitBoardService.ts`, `TransitBoardCard.tsx`)**: esclusi i bus Cotral (`isCotralTransitLeg`, inclusi i codici linea `FG...`), rimossa la chevron nella riga direzione quando il countdown non è presente, formattati i tempi oltre 59 minuti come `tra XhYm` e aggiunta la cache GPS in memoria di 60 secondi (`lastGpsFixCache`).
+
+### Profilo e Impostazioni
+- **Cloud Sync, Dati Studente e selettore stazioni (`settings.tsx`, `StudentInfoModal.tsx`, `OnboardingCourseSelector.tsx`, `CommuterConfigModal.tsx`, `NativeActionButton.tsx`)**: disabilitato il pulsante `"Sincronizza"` Cloud (sia nel profilo sia nella modale) quando non risultano dispositivi associati, allineandone stile e stato disabilitato al pulsante di Calendario Apple; uniformata la modale `StudentInfoModal.tsx`, centrata l'icona nei pulsanti circolari icon-only di `NativeActionButton.tsx` e risolto il problema di sovrapposizione dell'intestazione sopra la barra di ricerca nel selettore stazioni.
+
 ## 2.0.4
 
 [Aggiornamento obbligatorio]
