@@ -599,51 +599,27 @@ async function computeOutboundItinerary(
   }
   const stationTargetArrivalStr = minutesToTime(stationTargetArrivalMins);
 
-  // Stima preliminare orario partenza in auto
-  const approxCarDepartureTimeStr = minutesToTime(
-    Math.max(0, stationTargetArrivalMins - 50 - estimatedTimeToStation)
-  );
-
   const dayOutboundPrefs = forcedPreferredTrain
     ? [forcedPreferredTrain]
     : getPreferredTrainsForDayDirection(config, 'outbound', targetDate);
 
-  // Esecuzione in PARALLELO: ricerca treni Trenitalia e stima stradale OSRM per azzerare i tempi morti
-  const [optimalTrainResult, drivingEst] = await Promise.all([
-    findOptimalCommuterTrain({
-      direction: 'outbound',
-      departureStation: config.departureStation,
-      arrivalStation: config.arrivalStation,
-      targetTimeStr: stationTargetArrivalStr,
-      targetDate,
-      trainOffset: selectedTrainOffset,
-      selectedTrainNumber,
-      forceRefresh,
-      minDepartureMins: isToday ? minTrainDepartureMins : undefined,
-      ignoreCurrentTime,
-      includeIntercity: config.includeIntercity ?? false,
-      preferredTrain: forcedPreferredTrain,
-      preferredTrainsForDay: forcedPreferredTrain ? undefined : dayOutboundPrefs,
-      filterPreferredByTargetWindow: Boolean(targetLecture && isExplicitClass),
-      scheduledOnly: fastCalendarMode && ignoreCurrentTime,
-    }),
-    carEnabled && !fastCalendarMode
-      ? calculateDrivingEstimate(
-          config.originAddress,
-          config.departureStation.shortName || config.departureStation.name,
-          approxCarDepartureTimeStr,
-          config.originCoords,
-          targetDate,
-          undefined,
-          {
-            direction: 'outbound',
-            routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
-            selectedRouteId: config.carLeg.selectedRouteId,
-            savedRoutes: config.carLeg.savedRoutes,
-          }
-        )
-      : Promise.resolve(null),
-  ]);
+  const optimalTrainResult = await findOptimalCommuterTrain({
+    direction: 'outbound',
+    departureStation: config.departureStation,
+    arrivalStation: config.arrivalStation,
+    targetTimeStr: stationTargetArrivalStr,
+    targetDate,
+    trainOffset: selectedTrainOffset,
+    selectedTrainNumber,
+    forceRefresh,
+    minDepartureMins: isToday ? minTrainDepartureMins : undefined,
+    ignoreCurrentTime,
+    includeIntercity: config.includeIntercity ?? false,
+    preferredTrain: forcedPreferredTrain,
+    preferredTrainsForDay: forcedPreferredTrain ? undefined : dayOutboundPrefs,
+    filterPreferredByTargetWindow: Boolean(targetLecture && isExplicitClass),
+    scheduledOnly: fastCalendarMode && ignoreCurrentTime,
+  });
 
   let { train, availableTrains, selectedIndex } = optimalTrainResult;
   let prefetchedOutboundBoard: TransitBoardResult | undefined;
@@ -679,51 +655,23 @@ async function computeOutboundItinerary(
     }
   }
 
-  // Tragitto auto con tempo base Apple MapKit (03:00), km fissi per percorso e ritardo max(0, expectedTravelTime - base)
-  let carDuration = 0;
+  // Tragitto auto preliminare per verificare raggiungibilità dei treni (poi ricalcolato sull'orario esatto del treno scelto)
+  const parkDuration = carEnabled ? (config.carLeg.parkingBufferMinutes ?? 7) : 0;
+  let carTrafficBaseline = carEnabled
+    ? Math.max(1, Math.round(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24))
+    : 0;
+  let carTrafficDelay = carEnabled ? Math.max(0, config.carLeg.trafficDelayMinutes ?? 0) : 0;
+  let carDuration = carEnabled ? carTrafficBaseline + carTrafficDelay : 0;
   const baseSavedKm = config.carLeg.distanceKm && config.carLeg.distanceKm > 0 ? config.carLeg.distanceKm : 0;
-  let carDistanceKm = drivingEst?.distanceKm || baseSavedKm || 17.2;
-  let carTrafficNote: string | undefined = undefined;
-  let carTrafficFluency: 'scorrevole' | 'moderato' | 'rallentamenti' | 'intenso' | undefined = undefined;
+  let carDistanceKm = baseSavedKm || 17.2;
+  let carTrafficNote: string | undefined = config.carLeg.trafficCondition;
+  let carTrafficFluency: 'scorrevole' | 'moderato' | 'rallentamenti' | 'intenso' | undefined = config.carLeg.trafficFluency;
   let carTrafficPeak = false;
-  let carTrafficBaseline = 0;
-  let carTrafficDelay = 0;
   let carRouteName: string | undefined = config.carLeg.activeRouteName;
   let carRouteRoadsDetail: string | undefined = undefined;
   let carRouteSelectionMode: 'auto' | 'fixed' = config.carLeg.routeSelectionMode || 'auto';
   let carRoutesTotalCount: number = config.carLeg.savedRoutes?.length || 1;
   let carAltRouteHint: string | undefined = undefined;
-
-  if (drivingEst) {
-    if (drivingEst.distanceKm && drivingEst.distanceKm > 0) {
-      carDistanceKm = drivingEst.distanceKm;
-    }
-    carTrafficNote = drivingEst.trafficCondition || config.carLeg.trafficCondition;
-    carTrafficFluency = drivingEst.fluencyStatus || config.carLeg.trafficFluency;
-    carTrafficPeak = Boolean(drivingEst.isPeakHour);
-    carTrafficBaseline = Math.max(
-      1,
-      Math.round(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
-    );
-    carTrafficDelay = Math.max(0, drivingEst.trafficDelayMinutes ?? 0);
-    carDuration = carTrafficBaseline + carTrafficDelay;
-    carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
-    carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
-    carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';
-    carRoutesTotalCount = drivingEst.availableRoutes?.length || config.carLeg.savedRoutes?.length || 1;
-    carAltRouteHint = drivingEst.altRouteComparisonHint;
-  } else if (carEnabled) {
-    carTrafficBaseline = Math.max(
-      1,
-      Math.round(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
-    );
-    carTrafficDelay = Math.max(0, config.carLeg.trafficDelayMinutes ?? 0);
-    carTrafficNote = config.carLeg.trafficCondition;
-    carTrafficFluency = config.carLeg.trafficFluency;
-    carDuration = carTrafficBaseline + carTrafficDelay;
-  }
-
-  const parkDuration = carEnabled ? (config.carLeg.parkingBufferMinutes ?? 7) : 0;
   const actualTimeToStation = carEnabled ? carDuration + parkDuration : 10;
 
   const isTrainCatchable = (t: LiveTrainInfo) => {
@@ -1038,6 +986,47 @@ async function computeOutboundItinerary(
   const trainArrMins = isToday
     ? parseTimeToMinutes(train.arrivalTimeActual || train.arrivalTimePlanned || '')
     : parseTimeToMinutes(train.arrivalTimePlanned || train.arrivalTimeActual || '');
+
+  // Ora che il treno effettivo è noto, interroga Apple MapKit impostando il GIORNO (targetDate)
+  // e l'ORA ESATTA di partenza in auto per questo specifico treno (non "adesso")
+  if (carEnabled && !fastCalendarMode) {
+    const exactCarDepTimeStr = minutesToTime(
+      trainDepMins - parkDuration - carTrafficBaseline
+    );
+    const drivingEst = await calculateDrivingEstimate(
+      config.originAddress,
+      config.departureStation.shortName || config.departureStation.name,
+      exactCarDepTimeStr,
+      config.originCoords,
+      targetDate,
+      undefined,
+      {
+        direction: 'outbound',
+        routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
+        selectedRouteId: config.carLeg.selectedRouteId,
+        savedRoutes: config.carLeg.savedRoutes,
+      }
+    );
+    if (drivingEst) {
+      if (drivingEst.distanceKm && drivingEst.distanceKm > 0) {
+        carDistanceKm = drivingEst.distanceKm;
+      }
+      carTrafficNote = drivingEst.trafficCondition || config.carLeg.trafficCondition;
+      carTrafficFluency = drivingEst.fluencyStatus || config.carLeg.trafficFluency;
+      carTrafficPeak = Boolean(drivingEst.isPeakHour);
+      carTrafficBaseline = Math.max(
+        1,
+        Math.round(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
+      );
+      carTrafficDelay = Math.max(0, drivingEst.trafficDelayMinutes ?? 0);
+      carDuration = carTrafficBaseline + carTrafficDelay;
+      carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
+      carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
+      carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';
+      carRoutesTotalCount = drivingEst.availableRoutes?.length || config.carLeg.savedRoutes?.length || 1;
+      carAltRouteHint = drivingEst.altRouteComparisonHint;
+    }
+  }
 
   // Orario in cui essere in stazione per il treno
   const stationReachMins = trainDepMins - parkDuration;
@@ -2226,31 +2215,10 @@ async function computeReturnItinerary(
 
   const carEnabled = config.carLeg.enabled;
   const carWalkBuffer = carEnabled ? 3 : 0; // recupero auto dal parcheggio (3 min dall'arrivo del treno alla partenza in auto)
-  // Stima preliminare orario arrivo in stazione di rientro (~45m di treno)
-  const approxReturnDrivingTimeStr = minutesToTime(stationArrivalMins + 45 + carWalkBuffer);
 
   const dayReturnPrefs = forcedPreferredTrain
     ? [forcedPreferredTrain]
     : getPreferredTrainsForDayDirection(config, 'return', targetDate);
-
-  // Avvia la stima auto in parallelo senza bloccare l'avvio del tabellone mezzi urbani al termine del treno
-  const drivingEstPromise =
-    carEnabled && !fastCalendarMode
-      ? calculateDrivingEstimate(
-          config.originAddress,
-          config.departureStation.shortName || config.departureStation.name,
-          approxReturnDrivingTimeStr,
-          config.originCoords,
-          targetDate,
-          undefined,
-          {
-            direction: 'return',
-            routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
-            selectedRouteId: config.carLeg.selectedRouteId,
-            savedRoutes: config.carLeg.savedRoutes,
-          }
-        )
-      : Promise.resolve(null);
 
   const optimalTrainResult = await findOptimalCommuterTrain({
     direction: 'return',
@@ -2313,6 +2281,43 @@ async function computeReturnItinerary(
   }
 
   const actualRomeStation = getRomeStationName(config, train, 'return');
+
+  // Ora che il treno di ritorno selezionato è noto, avvia in parallelo con i mezzi urbani
+  // la stima Apple MapKit impostando GIORNO (targetDate, o +1 se arriva dopo mezzanotte) e ORA ESATTA di arrivo in stazione
+  const drivingEstPromise = (() => {
+    if (!carEnabled || fastCalendarMode) {
+      return Promise.resolve(null);
+    }
+    const selTrainDepM = parseTimeToMinutes(
+      train.departureTimePlanned || train.departureTimeActual || ''
+    );
+    const selTrainArrM = parseTimeToMinutes(
+      isToday
+        ? train.arrivalTimeActual || train.arrivalTimePlanned || ''
+        : train.arrivalTimePlanned || train.arrivalTimeActual || ''
+    );
+    const returnCarDate = new Date(targetDate.getTime());
+    if (selTrainDepM >= 0 && selTrainArrM >= 0 && selTrainArrM < selTrainDepM - 120) {
+      returnCarDate.setDate(returnCarDate.getDate() + 1);
+    }
+    const exactReturnCarTimeStr = minutesToTime(
+      (selTrainArrM >= 0 ? selTrainArrM : stationArrivalMins + 45) + carWalkBuffer
+    );
+    return calculateDrivingEstimate(
+      config.originAddress,
+      config.departureStation.shortName || config.departureStation.name,
+      exactReturnCarTimeStr,
+      config.originCoords,
+      returnCarDate,
+      undefined,
+      {
+        direction: 'return',
+        routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
+        selectedRouteId: config.carLeg.selectedRouteId,
+        savedRoutes: config.carLeg.savedRoutes,
+      }
+    );
+  })();
 
   let activeTransitSolution = transitSolution;
   let activeTransitMins = transitMins;

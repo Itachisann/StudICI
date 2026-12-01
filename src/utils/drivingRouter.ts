@@ -1932,7 +1932,7 @@ export function getItalianHolidayProfile(
   };
 }
 
-const MAPKIT_BASE_ROUTES_STORAGE_KEY = "@studici_mapkit_base_routes_v1";
+const MAPKIT_BASE_ROUTES_STORAGE_KEY = "@studici_mapkit_base_routes_v2";
 
 interface StoredBaseRoutesEntry {
   source: "apple_mapkit_03am" | "fallback";
@@ -2307,7 +2307,7 @@ function resolveTargetDepartureMsForMapKit(
   targetTimeStr?: string,
 ): number | null {
   if (!targetDate && !targetTimeStr) {
-    return null; // Traffico live attuale
+    return null; // Solo quando non è specificato alcun giorno/orario (es. anteprima Impostazioni) usa "adesso"
   }
   const now = new Date();
   const dep = targetDate ? new Date(targetDate.getTime()) : new Date();
@@ -2317,17 +2317,21 @@ function resolveTargetDepartureMsForMapKit(
       dep.setHours(h, m, 0, 0);
     }
   }
+  const isSameCalendarDay =
+    dep.getFullYear() === now.getFullYear() &&
+    dep.getMonth() === now.getMonth() &&
+    dep.getDate() === now.getDate();
   const diffMs = dep.getTime() - now.getTime();
-  // Entro ±15 minuti da adesso interroga il traffico LIVE reale di MapKit (departureDate = nil)
-  if (Math.abs(diffMs) <= 15 * 60 * 1000) {
+
+  // Usa il traffico LIVE immediato (nil) SOLO se il viaggio è oggi e parte letteralmente adesso (±5 min)
+  if (isSameCalendarDay && Math.abs(diffMs) <= 5 * 60 * 1000) {
     return null;
   }
-  // Se l'orario di oggi è già passato (>15m fa), proietta alla stessa ora della settimana successiva
-  // perché MKDirections rifiuta date nel passato
-  if (diffMs < -15 * 60 * 1000) {
-    while (dep.getTime() <= now.getTime() + 5 * 60 * 1000) {
-      dep.setDate(dep.getDate() + 7);
-    }
+
+  // Se la combinazione giorno+ora è nel passato (es. guardo di sera un treno del mattino di oggi),
+  // proietta di +7 giorni mantenendo identici il giorno della settimana e l'ora esatta per MKDirections
+  while (dep.getTime() <= now.getTime() + 60 * 1000) {
+    dep.setDate(dep.getDate() + 7);
   }
   return dep.getTime();
 }
@@ -2350,10 +2354,11 @@ async function evaluateRoutesTrafficMapKit(
     return empty;
   }
 
-  const timeBucket =
-    departureDateMs !== null
-      ? `f:${Math.round(departureDateMs / (15 * 60 * 1000))}`
-      : "live";
+  const timeBucket = (() => {
+    if (departureDateMs === null) return "live";
+    const d = new Date(departureDateMs);
+    return `d${d.getDay()}_${d.getHours()}_${Math.floor(d.getMinutes() / 10)}`;
+  })();
   const idsKey = savedRoutes.map((r) => r.id).join(",");
   const cacheKey = `${direction}|${fromLat.toFixed(4)},${fromLon.toFixed(4)}->${toLat.toFixed(4)},${toLon.toFixed(4)}|${idsKey}|${timeBucket}`;
   const ttl =

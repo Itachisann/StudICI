@@ -852,6 +852,17 @@ public class StudICIAlarmsModule: Module {
           ["latitude": $0.latitude, "longitude": $0.longitude]
         }
 
+        // Calcola il tempo base alle 03:00 con calculateETA sulla stessa identica catena di waypoint
+        // usata poi per valutare giorno/ora target, così la sottrazione (expectedTravelTime - tempo_base) è 100% omogenea.
+        var outChain: [CLLocationCoordinate2D] = [originCoord]
+        outChain.append(contentsOf: waypoints)
+        outChain.append(destCoord)
+        var resolvedBaseTimeSec = route.expectedTravelTime
+        if let chainBase = await self.calculateWaypointLockedETA(chain: outChain, departureDate: nightDate),
+           abs(chainBase.totalDistance - route.distance) <= max(800.0, route.distance * 0.10) {
+          resolvedBaseTimeSec = chainBase.totalTime
+        }
+
         let slug = displayName
           .lowercased()
           .components(separatedBy: CharacterSet.alphanumerics.inverted)
@@ -865,16 +876,25 @@ public class StudICIAlarmsModule: Module {
           "name": displayName,
           "roadsDetail": roadsDetail,
           "distanceMeters": route.distance,
-          "baseTravelTimeSeconds": route.expectedTravelTime,
+          "baseTravelTimeSeconds": resolvedBaseTimeSec,
           "waypoints": wpDicts
         ]
 
         if let matchedReturn = self.findMatchingReverseRoute(outbound: route, returnCandidates: returnRoutes) {
-          let retWps = self.extractStrategicWaypoints(from: matchedReturn).map {
+          let retCoords = self.extractStrategicWaypoints(from: matchedReturn)
+          let retWps = retCoords.map {
             ["latitude": $0.latitude, "longitude": $0.longitude]
           }
+          var retChain: [CLLocationCoordinate2D] = [destCoord]
+          retChain.append(contentsOf: retCoords)
+          retChain.append(originCoord)
+          var resolvedRetBaseSec = matchedReturn.expectedTravelTime
+          if let retChainBase = await self.calculateWaypointLockedETA(chain: retChain, departureDate: nightDate),
+             abs(retChainBase.totalDistance - matchedReturn.distance) <= max(800.0, matchedReturn.distance * 0.10) {
+            resolvedRetBaseSec = retChainBase.totalTime
+          }
           item["returnDistanceMeters"] = matchedReturn.distance
-          item["returnBaseTravelTimeSeconds"] = matchedReturn.expectedTravelTime
+          item["returnBaseTravelTimeSeconds"] = resolvedRetBaseSec
           item["returnWaypoints"] = retWps
         }
 
@@ -898,70 +918,53 @@ public class StudICIAlarmsModule: Module {
 
       var depDate: Date? = nil
       if let ms = departureDateMs {
-        let nowMs = Date().timeIntervalSince1970 * 1000.0
-        if ms > nowMs + 180_000.0 {
-          depDate = Date(timeIntervalSince1970: ms / 1000.0)
+        let nowSec = Date().timeIntervalSince1970
+        let targetSec = ms / 1000.0
+        if targetSec > nowSec + 60.0 {
+          depDate = Date(timeIntervalSince1970: targetSec)
+        } else if targetSec < nowSec - 300.0 {
+          var shifted = targetSec
+          while shifted <= nowSec + 60.0 {
+            shifted += 7.0 * 86400.0
+          }
+          depDate = Date(timeIntervalSince1970: shifted)
         }
       }
 
-      let directRoutes = await self.calculateAutomobileRoutes(
-        source: originCoord,
-        dest: destCoord,
-        departureDate: depDate,
-        alternates: true
-      )
-
+      // Valuta ciascun percorso salvato tramite MKDirections.calculateETA (che applica fedelmente
+      // il profilo traffico di Apple Maps per il giorno e l'ora specificati in departureDate)
+      // vincolandolo esattamente sulla stessa strada tramite i waypoint intermedi salvati.
       var evaluated: [[String: Any]] = []
       for saved in routes where saved.distanceMeters > 0 {
-        let distTolerance = max(250.0, saved.distanceMeters * 0.035)
-        let matchingDirect = directRoutes
-          .filter { cand in
-            guard abs(cand.distance - saved.distanceMeters) <= distTolerance else {
-              return false
-            }
-            for wp in saved.waypoints {
-              let wpCoord = CLLocationCoordinate2D(latitude: wp.latitude, longitude: wp.longitude)
-              let d = self.minDistanceMetersToPolyline(coord: wpCoord, polyline: cand.polyline)
-              if d > 220.0 {
-                return false
-              }
-            }
-            return true
-          }
-          .min { a, b in
-            abs(a.distance - saved.distanceMeters) < abs(b.distance - saved.distanceMeters)
-          }
+        var chain: [CLLocationCoordinate2D] = [originCoord]
+        for wp in saved.waypoints {
+          chain.append(CLLocationCoordinate2D(latitude: wp.latitude, longitude: wp.longitude))
+        }
+        chain.append(destCoord)
 
-        if let matched = matchingDirect {
-          evaluated.append([
-            "id": saved.id,
-            "expectedTravelTimeSeconds": matched.expectedTravelTime,
-            "matchedDistanceMeters": matched.distance,
-            "usedWaypointsFallback": false
-          ])
-          continue
+        if let lockedEta = await self.calculateWaypointLockedETA(chain: chain, departureDate: depDate) {
+          let maxTolerance = max(800.0, saved.distanceMeters * 0.10)
+          if abs(lockedEta.totalDistance - saved.distanceMeters) <= maxTolerance {
+            evaluated.append([
+              "id": saved.id,
+              "expectedTravelTimeSeconds": lockedEta.totalTime,
+              "matchedDistanceMeters": lockedEta.totalDistance,
+              "usedWaypointsFallback": !saved.waypoints.isEmpty
+            ])
+            continue
+          }
         }
 
-        // Nessuna delle alternative dirette corrisponde allo stesso percorso:
-        // forziamo MapKit a restare esattamente sulla stessa strada passando per i waypoint intermedi salvati.
-        if !saved.waypoints.isEmpty {
-          var chain: [CLLocationCoordinate2D] = [originCoord]
-          for wp in saved.waypoints {
-            chain.append(CLLocationCoordinate2D(latitude: wp.latitude, longitude: wp.longitude))
-          }
-          chain.append(destCoord)
-
-          if let forced = await self.calculateWaypointLockedRoute(chain: chain, departureDate: depDate) {
-            let maxForcedTolerance = max(800.0, saved.distanceMeters * 0.10)
-            if abs(forced.totalDistance - saved.distanceMeters) <= maxForcedTolerance {
-              evaluated.append([
-                "id": saved.id,
-                "expectedTravelTimeSeconds": forced.totalTime,
-                "matchedDistanceMeters": forced.totalDistance,
-                "usedWaypointsFallback": true
-              ])
-              continue
-            }
+        // Fallback con MKDirections.calculate se un singolo tratto calculateETA non dovesse rispondere
+        if let forcedRoute = await self.calculateWaypointLockedRoute(chain: chain, departureDate: depDate) {
+          let maxTolerance = max(800.0, saved.distanceMeters * 0.10)
+          if abs(forcedRoute.totalDistance - saved.distanceMeters) <= maxTolerance {
+            evaluated.append([
+              "id": saved.id,
+              "expectedTravelTimeSeconds": forcedRoute.totalTime,
+              "matchedDistanceMeters": forcedRoute.totalDistance,
+              "usedWaypointsFallback": true
+            ])
           }
         }
       }
@@ -1375,6 +1378,68 @@ public class StudICIAlarmsModule: Module {
     } catch {
       print("StudICIAlarms: calculateAutomobileRoutes error: \(error.localizedDescription)")
       return []
+    }
+  }
+
+  private func calculateSingleETA(
+    source: CLLocationCoordinate2D,
+    dest: CLLocationCoordinate2D,
+    departureDate: Date?
+  ) async -> (travelTime: Double, distance: Double)? {
+    let request = MKDirections.Request()
+    request.source = MKMapItem(placemark: MKPlacemark(coordinate: source))
+    request.destination = MKMapItem(placemark: MKPlacemark(coordinate: dest))
+    request.transportType = .automobile
+    request.requestsAlternateRoutes = false
+    request.departureDate = departureDate
+
+    let directions = MKDirections(request: request)
+    do {
+      let eta = try await directions.calculateETA()
+      if eta.expectedTravelTime > 0 && eta.distance > 0 {
+        return (eta.expectedTravelTime, eta.distance)
+      }
+      return nil
+    } catch {
+      print("StudICIAlarms: calculateSingleETA error: \(error.localizedDescription)")
+      return nil
+    }
+  }
+
+  private func calculateWaypointLockedETA(
+    chain: [CLLocationCoordinate2D],
+    departureDate: Date?
+  ) async -> (totalTime: Double, totalDistance: Double)? {
+    guard chain.count >= 2 else { return nil }
+    let legCount = chain.count - 1
+
+    return await withTaskGroup(of: (Int, (travelTime: Double, distance: Double)?).self) { group in
+      for idx in 0..<legCount {
+        let fromCoord = chain[idx]
+        let toCoord = chain[idx + 1]
+        group.addTask {
+          let eta = await self.calculateSingleETA(
+            source: fromCoord,
+            dest: toCoord,
+            departureDate: departureDate
+          )
+          return (idx, eta)
+        }
+      }
+
+      var legResults = Array<(travelTime: Double, distance: Double)?>(repeating: nil, count: legCount)
+      for await (idx, res) in group {
+        legResults[idx] = res
+      }
+
+      var sumTime: Double = 0
+      var sumDist: Double = 0
+      for maybeLeg in legResults {
+        guard let leg = maybeLeg else { return nil }
+        sumTime += leg.travelTime
+        sumDist += leg.distance
+      }
+      return (sumTime, sumDist)
     }
   }
 
