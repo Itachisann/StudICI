@@ -109,8 +109,10 @@ export interface SavedCarRouteOption {
   baseTravelTimeSeconds: number;
   baseDurationMinutes: number;
   waypoints: CarRouteWaypoint[];
+  polylineCoords?: CarRouteWaypoint[];
   returnDistanceMeters?: number;
   returnBaseTravelTimeSeconds?: number;
+  returnBaseDurationMinutes?: number;
   returnWaypoints?: CarRouteWaypoint[];
 }
 
@@ -122,6 +124,7 @@ export interface CommuterConfig {
     enabled: boolean;
     durationMinutes: number; // es. 24
     baseDurationMinutes?: number;
+    returnBaseDurationMinutes?: number;
     trafficDelayMinutes?: number;
     trafficCondition?: string;
     trafficFluency?: 'scorrevole' | 'moderato' | 'rallentamenti' | 'intenso';

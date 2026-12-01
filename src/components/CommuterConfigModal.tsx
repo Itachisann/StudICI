@@ -26,6 +26,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import MapView, { Marker, Polyline } from "react-native-maps";
 import {
   CommuterConfig,
   StationInfo,
@@ -38,7 +39,6 @@ import {
 import {
   calculateDrivingEstimate,
   DrivingEstimate,
-  EvaluatedCarRouteOption,
   getStationNavigationQuery,
   PlaceSuggestion,
   searchPlaces,
@@ -773,6 +773,8 @@ function CommuterConfigModalContent({
               ...prev.carLeg,
               durationMinutes: totalDuration,
               baseDurationMinutes: baseDuration,
+              returnBaseDurationMinutes:
+                est.returnBaseDurationMinutes ?? baseDuration,
               trafficDelayMinutes: trafficDelay,
               trafficCondition: est.trafficCondition,
               trafficFluency: est.fluencyStatus,
@@ -907,6 +909,8 @@ function CommuterConfigModalContent({
           ...prev.carLeg,
           durationMinutes: chosen.currentDurationMinutes,
           baseDurationMinutes: chosen.baseDurationMinutes,
+          returnBaseDurationMinutes:
+            chosen.returnBaseDurationMinutes ?? chosen.baseDurationMinutes,
           trafficDelayMinutes: chosen.trafficDelayMinutes,
           trafficCondition: cond,
           trafficFluency: chosen.fluencyStatus,
@@ -1130,6 +1134,8 @@ function CommuterConfigModalContent({
         enabled: initCarMode === "yes",
         durationMinutes: totalDuration,
         baseDurationMinutes: baseMin,
+        returnBaseDurationMinutes:
+          initDrivingEstimate?.returnBaseDurationMinutes ?? baseMin,
         trafficDelayMinutes: trafficDelay,
         trafficCondition: initDrivingEstimate?.trafficCondition,
         trafficFluency: initDrivingEstimate?.fluencyStatus,
@@ -1419,186 +1425,6 @@ function CommuterConfigModalContent({
   );
 }
 
-function CarRouteSelectorSection({
-  routes,
-  selectionMode,
-  selectedRouteId,
-  onSelectRoute,
-  theme,
-}: {
-  routes: EvaluatedCarRouteOption[];
-  selectionMode: "auto" | "fixed";
-  selectedRouteId?: string;
-  onSelectRoute: (mode: "auto" | "fixed", routeId?: string) => void;
-  theme: any;
-}) {
-  if (!routes || routes.length <= 1) return null;
-  const fastest =
-    routes.find((r) => r.isRecommendedFastest) || routes[0];
-  const isAutoSelected =
-    selectionMode !== "fixed" ||
-    !selectedRouteId ||
-    !routes.some((r) => r.id === selectedRouteId);
-
-  return (
-    <View style={styles.stepperContainer}>
-      <View style={{ marginBottom: 10 }}>
-        <Text style={styles.stepperLabel}>Percorso stradale</Text>
-        <Text style={styles.stepperHelp}>
-          Scegli se usare automaticamente la strada più veloce al momento o
-          fissare un percorso predefinito
-        </Text>
-      </View>
-
-      {/* Opzione Automatica */}
-      <TouchableOpacity
-        activeOpacity={0.78}
-        onPress={() => onSelectRoute("auto")}
-        style={[
-          styles.carRouteOptionCard,
-          isAutoSelected && {
-            borderColor: theme.primary,
-            backgroundColor: theme.cardTint,
-          },
-        ]}
-      >
-        <View
-          style={[
-            styles.carRouteOptionIconBox,
-            {
-              backgroundColor: isAutoSelected
-                ? theme.subtle
-                : "rgba(255,255,255,0.06)",
-            },
-          ]}
-        >
-          <Ionicons
-            name="flash"
-            size={15}
-            color={isAutoSelected ? theme.accent : "#a1a1aa"}
-          />
-        </View>
-        <View style={{ flex: 1, paddingRight: 8 }}>
-          <View style={styles.carRouteOptionTitleRow}>
-            <Text style={styles.carRouteOptionTitle}>Automatico</Text>
-            <View
-              style={[
-                styles.carRouteModeMiniPill,
-                { backgroundColor: "rgba(16, 185, 129, 0.16)" },
-              ]}
-            >
-              <Text
-                style={[styles.carRouteModeMiniPillText, { color: "#34d399" }]}
-              >
-                DINAMICO
-              </Text>
-            </View>
-          </View>
-          <Text style={styles.carRouteOptionSub} numberOfLines={2}>
-            Ora considera:{" "}
-            <Text style={{ color: "#e4e4e7", fontWeight: "700" }}>
-              {fastest.name}
-            </Text>{" "}
-            (~{fastest.currentDurationMinutes} min • {fastest.distanceKm} km)
-          </Text>
-        </View>
-        <Ionicons
-          name={isAutoSelected ? "checkmark-circle" : "ellipse-outline"}
-          size={20}
-          color={isAutoSelected ? theme.accent : "#52525b"}
-        />
-      </TouchableOpacity>
-
-      {/* Lista Percorsi Fissi */}
-      {routes.map((r) => {
-        const isFixedSel = !isAutoSelected && selectedRouteId === r.id;
-        const delayColor =
-          r.fluencyStatus === "intenso"
-            ? "#ef4444"
-            : r.fluencyStatus === "rallentamenti"
-              ? "#f59e0b"
-              : r.fluencyStatus === "moderato"
-                ? "#60a5fa"
-                : "#22c55e";
-        return (
-          <TouchableOpacity
-            key={r.id}
-            activeOpacity={0.78}
-            onPress={() => onSelectRoute("fixed", r.id)}
-            style={[
-              styles.carRouteOptionCard,
-              isFixedSel && {
-                borderColor: theme.primary,
-                backgroundColor: theme.cardTint,
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.carRouteOptionIconBox,
-                {
-                  backgroundColor: isFixedSel
-                    ? theme.subtle
-                    : "rgba(255,255,255,0.06)",
-                },
-              ]}
-            >
-              <Ionicons
-                name="trail-sign-outline"
-                size={15}
-                color={isFixedSel ? theme.accent : "#a1a1aa"}
-              />
-            </View>
-            <View style={{ flex: 1, paddingRight: 8 }}>
-              <View style={styles.carRouteOptionTitleRow}>
-                <Text style={styles.carRouteOptionTitle} numberOfLines={1}>
-                  {r.name}
-                </Text>
-                {r.isRecommendedFastest && (
-                  <View
-                    style={[
-                      styles.carRouteModeMiniPill,
-                      { backgroundColor: "rgba(52, 211, 153, 0.14)" },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.carRouteModeMiniPillText,
-                        { color: "#34d399" },
-                      ]}
-                    >
-                      PIÙ VELOCE
-                    </Text>
-                  </View>
-                )}
-              </View>
-              <Text style={styles.carRouteOptionSub} numberOfLines={1}>
-                {r.distanceKm} km fissi • base {r.baseDurationMinutes} min
-                {r.roadsDetail ? ` • ${r.roadsDetail}` : ""}
-              </Text>
-            </View>
-            <View style={{ alignItems: "flex-end", marginRight: 8 }}>
-              <Text style={styles.carRouteOptionTimeText}>
-                ~{r.currentDurationMinutes} min
-              </Text>
-              <Text style={[styles.carRouteOptionDelayText, { color: delayColor }]}>
-                {r.trafficDelayMinutes > 0
-                  ? `+${r.trafficDelayMinutes} min`
-                  : "libera"}
-              </Text>
-            </View>
-            <Ionicons
-              name={isFixedSel ? "checkmark-circle" : "ellipse-outline"}
-              size={20}
-              color={isFixedSel ? theme.accent : "#52525b"}
-            />
-          </TouchableOpacity>
-        );
-      })}
-    </View>
-  );
-}
-
 export function CommuterConfigModal(props: Props) {
   if (!props.visible) return null;
   return <CommuterConfigModalContent {...props} />;
@@ -1633,14 +1459,10 @@ function MainFormScreen() {
     setInitUrbanMode,
     initDrivingEstimate,
     initCalculatingDriving,
-    initRouteSelectionMode,
-    initSelectedRouteId,
-    handleSelectInitCarRoute,
     localConfig,
     setLocalConfig,
     drivingEstimate,
     calculatingDriving,
-    handleSelectCarRoute,
     placeSearchActive,
     setPlaceSearchActive,
     placeSuggestions,
@@ -2316,21 +2138,44 @@ function MainFormScreen() {
                             : "Percorso stradale pronto"}
                       </Text>
                     </View>
-                    {initCalculatingDriving && (
+                    {initCalculatingDriving ? (
                       <ActivityIndicator size="small" color={theme.accent} />
-                    )}
+                    ) : initDrivingEstimate?.availableRoutes &&
+                      initDrivingEstimate.availableRoutes.length > 0 ? (
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() =>
+                          navigation.navigate("CarRoutePicker", {
+                            mode: "init",
+                          })
+                        }
+                        style={[
+                          styles.carMapOpenPill,
+                          {
+                            backgroundColor: theme.subtle,
+                            borderColor: theme.border,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name="map-outline"
+                          size={12}
+                          color={theme.accent}
+                          style={{ marginRight: 4 }}
+                        />
+                        <Text
+                          style={[
+                            styles.carMapOpenPillText,
+                            { color: theme.accent },
+                          ]}
+                        >
+                          {initDrivingEstimate.availableRoutes.length > 1
+                            ? `${initDrivingEstimate.availableRoutes.length} strade`
+                            : "Mappa"}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
                   </View>
-                )}
-              {initCarMode === "yes" &&
-                initDrivingEstimate?.availableRoutes &&
-                initDrivingEstimate.availableRoutes.length > 1 && (
-                  <CarRouteSelectorSection
-                    routes={initDrivingEstimate.availableRoutes}
-                    selectionMode={initRouteSelectionMode}
-                    selectedRouteId={initSelectedRouteId}
-                    onSelectRoute={handleSelectInitCarRoute}
-                    theme={theme}
-                  />
                 )}
 
               {/* Preferenze Treni */}
@@ -2765,168 +2610,229 @@ function MainFormScreen() {
 
               {localConfig.carLeg.enabled && (
                 <View style={{ marginTop: 14 }}>
-                  {/* Box Calcolo Automatico da Mappe */}
-                  <View
-                    style={[
-                      styles.autoCalcCard,
-                      {
-                        backgroundColor: theme.cardTint,
-                        borderColor: theme.border,
-                      },
-                    ]}
-                  >
-                    <View style={styles.autoCalcHeader}>
-                      <View
-                        style={[
-                          styles.autoCalcIconBadge,
-                          { backgroundColor: theme.subtle },
-                        ]}
-                      >
-                        <Ionicons
-                          name="car-sport"
-                          size={16}
-                          color={theme.accent}
-                        />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.autoCalcTitle}>
-                          Calcolo percorso
-                        </Text>
-                        <Text style={styles.autoCalcRoute} numberOfLines={1}>
-                          {localConfig.originAddress || "Partenza"} ➔ Stazione{" "}
-                          {localConfig.departureStation.shortName ||
-                            localConfig.departureStation.name}
-                        </Text>
-                      </View>
-                      {calculatingDriving && (
-                        <ActivityIndicator size="small" color={theme.accent} />
-                      )}
-                    </View>
+                  {/* Card Compatta Unificata: Andata, Ritorno, Distanza + accesso Mappa/Percorsi */}
+                  {(() => {
+                    const routesCount =
+                      drivingEstimate?.availableRoutes?.length ??
+                      localConfig.carLeg.savedRoutes?.length ??
+                      0;
+                    const activeMode =
+                      localConfig.carLeg.routeSelectionMode || "auto";
+                    const activeRoadName =
+                      drivingEstimate?.activeRouteName ||
+                      localConfig.carLeg.activeRouteName;
+                    const outMins = Math.ceil(
+                      localConfig.carLeg.durationMinutes || 15,
+                    );
+                    const retMins = Math.ceil(
+                      drivingEstimate?.returnBaseDurationMinutes ??
+                        localConfig.carLeg.returnBaseDurationMinutes ??
+                        localConfig.carLeg.baseDurationMinutes ??
+                        outMins,
+                    );
+                    const fluency =
+                      drivingEstimate?.fluencyStatus ||
+                      localConfig.carLeg.trafficFluency ||
+                      "scorrevole";
+                    const fluencyColor =
+                      fluency === "intenso"
+                        ? "#ef4444"
+                        : fluency === "rallentamenti"
+                          ? "#f59e0b"
+                          : fluency === "moderato"
+                            ? "#60a5fa"
+                            : "#22c55e";
+                    const fluencyIcon: keyof typeof Ionicons.glyphMap =
+                      fluency === "intenso"
+                        ? "alert-circle"
+                        : fluency === "rallentamenti"
+                          ? "warning"
+                          : fluency === "moderato"
+                            ? "speedometer-outline"
+                            : "checkmark-circle";
 
-                    {/* Pill Strada Considerata (Automatica o Fissa) */}
-                    {(drivingEstimate?.activeRouteName ||
-                      localConfig.carLeg.activeRouteName) && (
-                      <View
+                    return (
+                      <TouchableOpacity
+                        activeOpacity={0.78}
+                        onPress={() =>
+                          navigation.navigate("CarRoutePicker", {
+                            mode: "edit",
+                          })
+                        }
                         style={[
-                          styles.activeCarRouteBanner,
+                          styles.autoCalcCard,
                           {
-                            backgroundColor: "rgba(255,255,255,0.04)",
+                            backgroundColor: theme.cardTint,
                             borderColor: theme.border,
                           },
                         ]}
                       >
-                        <Ionicons
-                          name={
-                            (drivingEstimate?.availableRoutes?.length ??
-                              localConfig.carLeg.savedRoutes?.length ??
-                              1) > 1 &&
-                            localConfig.carLeg.routeSelectionMode !== "fixed"
-                              ? "flash"
-                              : "trail-sign-outline"
-                          }
-                          size={13}
-                          color={theme.accent}
-                          style={{ marginRight: 6 }}
-                        />
-                        <Text
-                          style={styles.activeCarRouteBannerText}
-                          numberOfLines={1}
-                        >
-                          {(drivingEstimate?.availableRoutes?.length ??
-                            localConfig.carLeg.savedRoutes?.length ??
-                            1) > 1
-                            ? localConfig.carLeg.routeSelectionMode === "fixed"
-                              ? "Percorso fisso: "
-                              : "Auto (più veloce): "
-                            : "Strada: "}
-                          <Text style={{ color: "#ffffff", fontWeight: "700" }}>
-                            {drivingEstimate?.activeRouteName ||
-                              localConfig.carLeg.activeRouteName}
+                        <View style={styles.autoCalcHeader}>
+                          <View
+                            style={[
+                              styles.autoCalcIconBadge,
+                              { backgroundColor: theme.subtle },
+                            ]}
+                          >
+                            <Ionicons
+                              name="map-outline"
+                              size={16}
+                              color={theme.accent}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.autoCalcTitle}>
+                              Percorso stradale
+                            </Text>
+                            <Text style={styles.autoCalcRoute} numberOfLines={1}>
+                              {localConfig.originAddress || "Partenza"} ➔{" "}
+                              {localConfig.departureStation.shortName ||
+                                localConfig.departureStation.name}
+                            </Text>
+                          </View>
+                          {calculatingDriving ? (
+                            <ActivityIndicator
+                              size="small"
+                              color={theme.accent}
+                            />
+                          ) : (
+                            <View style={styles.carSummaryChevronRow}>
+                              <View
+                                style={[
+                                  styles.carMapOpenPill,
+                                  {
+                                    backgroundColor: theme.subtle,
+                                    borderColor: theme.border,
+                                  },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.carMapOpenPillText,
+                                    { color: theme.accent },
+                                  ]}
+                                >
+                                  {routesCount > 1
+                                    ? `${routesCount} strade`
+                                    : "Mappa"}
+                                </Text>
+                              </View>
+                              <Ionicons
+                                name="chevron-forward"
+                                size={16}
+                                color="#71717a"
+                                style={{ marginLeft: 4 }}
+                              />
+                            </View>
+                          )}
+                        </View>
+
+                        {/* Fascia modalità attiva + strada */}
+                        {activeRoadName ? (
+                          <View
+                            style={[
+                              styles.activeCarRouteBanner,
+                              {
+                                backgroundColor: "rgba(0,0,0,0.22)",
+                                borderColor: "rgba(255,255,255,0.08)",
+                              },
+                            ]}
+                          >
+                            <Ionicons
+                              name={
+                                routesCount > 1 && activeMode !== "fixed"
+                                  ? "flash"
+                                  : "trail-sign-outline"
+                              }
+                              size={13}
+                              color={
+                                routesCount > 1 && activeMode !== "fixed"
+                                  ? "#34d399"
+                                  : theme.accent
+                              }
+                              style={{ marginRight: 6 }}
+                            />
+                            <Text
+                              style={styles.activeCarRouteBannerText}
+                              numberOfLines={1}
+                            >
+                              {routesCount > 1
+                                ? activeMode === "fixed"
+                                  ? "Fisso · "
+                                  : "Auto · "
+                                : ""}
+                              <Text
+                                style={{ color: "#ffffff", fontWeight: "700" }}
+                              >
+                                {activeRoadName}
+                              </Text>
+                            </Text>
+                          </View>
+                        ) : null}
+
+                        {/* Metriche unificate a 3 colonne: Andata | Ritorno | Distanza */}
+                        <View style={styles.carThreeColStatsRow}>
+                          <View style={styles.autoCalcStat}>
+                            <Text
+                              style={[
+                                styles.carCompactStatValue,
+                                { color: theme.accent },
+                              ]}
+                            >
+                              {outMins} min
+                            </Text>
+                            <Text style={styles.autoCalcStatLabel}>Andata</Text>
+                          </View>
+                          <View style={styles.autoCalcStatDivider} />
+                          <View style={styles.autoCalcStat}>
+                            <Text
+                              style={[
+                                styles.carCompactStatValue,
+                                { color: theme.accent },
+                              ]}
+                            >
+                              {retMins} min
+                            </Text>
+                            <Text style={styles.autoCalcStatLabel}>Ritorno</Text>
+                          </View>
+                          <View style={styles.autoCalcStatDivider} />
+                          <View style={styles.autoCalcStat}>
+                            <Text
+                              style={[
+                                styles.carCompactStatValue,
+                                { color: "#ffffff" },
+                              ]}
+                            >
+                              {localConfig.carLeg.distanceKm
+                                ? `${localConfig.carLeg.distanceKm} km`
+                                : "—"}
+                            </Text>
+                            <Text style={styles.autoCalcStatLabel}>
+                              Distanza
+                            </Text>
+                          </View>
+                        </View>
+
+                        {/* Viabilità compatta */}
+                        <View style={styles.fluencyBadgeRow}>
+                          <Ionicons
+                            name={fluencyIcon}
+                            size={13}
+                            color={fluencyColor}
+                            style={{ marginRight: 6 }}
+                          />
+                          <Text
+                            style={styles.fluencyBadgeText}
+                            numberOfLines={1}
+                          >
+                            {drivingEstimate?.trafficCondition ||
+                              localConfig.carLeg.trafficCondition ||
+                              "Strada libera"}
                           </Text>
-                        </Text>
-                      </View>
-                    )}
-
-                    <View style={styles.autoCalcStatsRow}>
-                      <View style={styles.autoCalcStat}>
-                        <Text
-                          style={[
-                            styles.autoCalcStatValue,
-                            { color: theme.accent },
-                          ]}
-                        >
-                          {Math.ceil(localConfig.carLeg.durationMinutes || 15)}{" "}
-                          min
-                        </Text>
-                        <Text style={styles.autoCalcStatLabel}>
-                          {localConfig.carLeg.baseDurationMinutes
-                            ? `Guida (base ${localConfig.carLeg.baseDurationMinutes}m)`
-                            : "Tempo guida stimato"}
-                        </Text>
-                      </View>
-                      <View style={styles.autoCalcStatDivider} />
-                      <View style={styles.autoCalcStat}>
-                        <Text
-                          style={[
-                            styles.autoCalcStatValue,
-                            { color: theme.accent },
-                          ]}
-                        >
-                          {localConfig.carLeg.distanceKm
-                            ? `${localConfig.carLeg.distanceKm} km`
-                            : "~6.2 km"}
-                        </Text>
-                        <Text style={styles.autoCalcStatLabel}>
-                          Distanza fissa
-                        </Text>
-                      </View>
-                    </View>
-
-                    {/* Viabilità attuale / condizione traffico */}
-                    <View style={styles.fluencyBadgeRow}>
-                      <Ionicons
-                        name={
-                          drivingEstimate?.fluencyStatus === "intenso"
-                            ? "alert-circle"
-                            : drivingEstimate?.fluencyStatus === "rallentamenti"
-                              ? "warning"
-                              : drivingEstimate?.fluencyStatus === "moderato"
-                                ? "speedometer-outline"
-                                : "checkmark-circle"
-                        }
-                        size={13}
-                        color={
-                          drivingEstimate?.fluencyStatus === "intenso"
-                            ? "#ef4444"
-                            : drivingEstimate?.fluencyStatus === "rallentamenti"
-                              ? "#f59e0b"
-                              : drivingEstimate?.fluencyStatus === "moderato"
-                                ? "#60a5fa"
-                                : "#22c55e"
-                        }
-                        style={{ marginRight: 6 }}
-                      />
-                      <Text style={styles.fluencyBadgeText}>
-                        {drivingEstimate?.trafficCondition ||
-                          localConfig.carLeg.trafficCondition ||
-                          "Strada libera"}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Selettore Percorso Multiplo (visibile quando esistono più strade per la stazione) */}
-                  {drivingEstimate?.availableRoutes &&
-                    drivingEstimate.availableRoutes.length > 1 && (
-                      <CarRouteSelectorSection
-                        routes={drivingEstimate.availableRoutes}
-                        selectionMode={
-                          localConfig.carLeg.routeSelectionMode || "auto"
-                        }
-                        selectedRouteId={localConfig.carLeg.selectedRouteId}
-                        onSelectRoute={handleSelectCarRoute}
-                        theme={theme}
-                      />
-                    )}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })()}
 
                   {/* Margine Parcheggio & Accesso */}
                   <View style={styles.stepperContainer}>
@@ -4158,6 +4064,1028 @@ function PreferredTrainsScreen({ navigation, route }: any) {
   );
 }
 
+type MapCoord = { latitude: number; longitude: number };
+
+const fallbackRoutePolylineCache = new Map<string, MapCoord[]>();
+
+function sampleMapCoords(coords: MapCoord[], maxPoints = 65): MapCoord[] {
+  if (coords.length <= maxPoints) return coords;
+  const out: MapCoord[] = [];
+  const step = (coords.length - 1) / (maxPoints - 1);
+  for (let i = 0; i < maxPoints; i++) {
+    out.push(coords[Math.round(i * step)]);
+  }
+  return out;
+}
+
+function densifyPolyline(coords: MapCoord[], minPoints = 20): MapCoord[] {
+  if (coords.length < 2 || coords.length >= minPoints) return coords;
+  const out: MapCoord[] = [];
+  const segs = coords.length - 1;
+  const stepsPerSeg = Math.max(2, Math.ceil((minPoints - 1) / segs));
+  for (let i = 0; i < segs; i++) {
+    const a = coords[i];
+    const b = coords[i + 1];
+    for (let s = 0; s < stepsPerSeg; s++) {
+      const t = s / stepsPerSeg;
+      out.push({
+        latitude: a.latitude + (b.latitude - a.latitude) * t,
+        longitude: a.longitude + (b.longitude - a.longitude) * t,
+      });
+    }
+  }
+  out.push(coords[coords.length - 1]);
+  return out;
+}
+
+function coordDist(a: MapCoord, b: MapCoord): number {
+  const dLat = a.latitude - b.latitude;
+  const dLon = (a.longitude - b.longitude) * Math.cos((a.latitude * Math.PI) / 180);
+  return Math.hypot(dLat, dLon);
+}
+
+function computeSeparatedMidpoints(
+  geometries: { id: string; coords: MapCoord[] }[],
+  originCoords: MapCoord | null,
+  stationCoords: MapCoord | null,
+): Record<string, MapCoord | null> {
+  const result: Record<string, MapCoord | null> = {};
+  if (geometries.length === 0) return result;
+
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  for (const g of geometries) {
+    for (const c of g.coords) {
+      if (c.latitude < minLat) minLat = c.latitude;
+      if (c.latitude > maxLat) maxLat = c.latitude;
+      if (c.longitude < minLon) minLon = c.longitude;
+      if (c.longitude > maxLon) maxLon = c.longitude;
+    }
+  }
+  const mapSpan =
+    Number.isFinite(minLat) && Number.isFinite(maxLat)
+      ? Math.max(maxLat - minLat, maxLon - minLon, 0.015)
+      : 0.05;
+  const minPillSep = mapSpan * 0.19;
+  const minEndpointSep = mapSpan * 0.14;
+
+  const placed: { id: string; pt: MapCoord }[] = [];
+
+  for (let i = 0; i < geometries.length; i++) {
+    const g = geometries[i];
+    if (g.coords.length === 0) {
+      result[g.id] = originCoords || stationCoords || null;
+      continue;
+    }
+    const dense = densifyPolyline(g.coords, 24);
+    const startIdx = Math.max(1, Math.floor(dense.length * 0.16));
+    const endIdx = Math.min(dense.length - 2, Math.ceil(dense.length * 0.84));
+
+    let bestPt = dense[Math.floor(dense.length / 2)];
+    let bestScore = -Infinity;
+
+    for (let k = startIdx; k <= endIdx; k++) {
+      const candidate = dense[k];
+      const frac = k / Math.max(1, dense.length - 1);
+
+      // Distanza minima da tutti gli altri percorsi (preferisce il tratto in cui la strada diverge)
+      let distToOtherRoutes = mapSpan * 0.5;
+      if (geometries.length > 1) {
+        distToOtherRoutes = Infinity;
+        for (let j = 0; j < geometries.length; j++) {
+          if (j === i) continue;
+          const other = geometries[j].coords;
+          const step = Math.max(1, Math.floor(other.length / 24));
+          for (let m = 0; m < other.length; m += step) {
+            const d = coordDist(candidate, other[m]);
+            if (d < distToOtherRoutes) distToOtherRoutes = d;
+          }
+        }
+      }
+
+      // Penalità forte se troppo vicino a una pillola già posizionata
+      let pillPenalty = 0;
+      for (const prev of placed) {
+        const d = coordDist(candidate, prev.pt);
+        if (d < minPillSep) {
+          pillPenalty += (minPillSep - d) * 6;
+        }
+      }
+
+      // Penalità se troppo vicino a Casa o Stazione
+      let endpointPenalty = 0;
+      if (originCoords) {
+        const d0 = coordDist(candidate, originCoords);
+        if (d0 < minEndpointSep) endpointPenalty += (minEndpointSep - d0) * 4;
+      }
+      if (stationCoords) {
+        const d1 = coordDist(candidate, stationCoords);
+        if (d1 < minEndpointSep) endpointPenalty += (minEndpointSep - d1) * 4;
+      }
+
+      // Leggera preferenza verso il centro della tratta
+      const centerBonus = (1 - Math.abs(frac - 0.5) * 2) * mapSpan * 0.04;
+      const score =
+        distToOtherRoutes * 2.2 + centerBonus - pillPenalty - endpointPenalty;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestPt = candidate;
+      }
+    }
+
+    placed.push({ id: g.id, pt: { ...bestPt } });
+  }
+
+  // Passaggio finale di separazione morbida se due pillole restano comunque troppo vicine
+  for (let iter = 0; iter < 3; iter++) {
+    for (let i = 0; i < placed.length; i++) {
+      for (let j = i + 1; j < placed.length; j++) {
+        const a = placed[i].pt;
+        const b = placed[j].pt;
+        const d = coordDist(a, b);
+        if (d < minPillSep) {
+          const push = (minPillSep - d) * 0.55;
+          const dx = d > 1e-6 ? (b.latitude - a.latitude) / d : 0.7;
+          const dy = d > 1e-6 ? (b.longitude - a.longitude) / d : 0.7;
+          a.latitude -= dx * push;
+          a.longitude -= dy * push;
+          b.latitude += dx * push;
+          b.longitude += dy * push;
+        }
+      }
+    }
+  }
+
+  for (const item of placed) {
+    result[item.id] = item.pt;
+  }
+  return result;
+}
+
+async function queryOsrmPolylineEndpoint(
+  baseUrl: string,
+  coordStr: string,
+): Promise<MapCoord[] | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(
+      `${baseUrl}/${coordStr}?overview=full&geometries=geojson&continue_straight=false`,
+      {
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "StudICI/3.0",
+          Accept: "application/json",
+        },
+      },
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const rawCoords: [number, number][] | undefined =
+      data?.routes?.[0]?.geometry?.coordinates;
+    if (!Array.isArray(rawCoords) || rawCoords.length < 2) return null;
+    return sampleMapCoords(
+      rawCoords.map(([lon, lat]) => ({ latitude: lat, longitude: lon })),
+      280,
+    );
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchFallbackOsrmPolyline(
+  origin: MapCoord,
+  waypoints: MapCoord[],
+  station: MapCoord,
+): Promise<MapCoord[] | null> {
+  const validWaypoints = waypoints.filter(
+    (wp) =>
+      typeof wp.latitude === "number" &&
+      typeof wp.longitude === "number" &&
+      !Number.isNaN(wp.latitude) &&
+      !Number.isNaN(wp.longitude),
+  );
+  const pts = [origin, ...validWaypoints, station];
+  const coordStr = pts.map((p) => `${p.longitude},${p.latitude}`).join(";");
+
+  // Prova prima il server OSRM principale, poi il mirror openstreetmap.de
+  const primary = await queryOsrmPolylineEndpoint(
+    "https://router.project-osrm.org/route/v1/driving",
+    coordStr,
+  );
+  if (primary) return primary;
+
+  return queryOsrmPolylineEndpoint(
+    "https://routing.openstreetmap.de/routed-car/route/v1/driving",
+    coordStr,
+  );
+}
+
+interface FallbackOsrmAlt {
+  coords: MapCoord[];
+  summary: string;
+  distanceMeters: number;
+}
+
+async function fetchFallbackOsrmAlternatives(
+  origin: MapCoord,
+  station: MapCoord,
+): Promise<FallbackOsrmAlt[]> {
+  const coordStr = `${origin.longitude},${origin.latitude};${station.longitude},${station.latitude}`;
+  const urls = [
+    `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&alternatives=3&steps=true`,
+    `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coordStr}?overview=full&geometries=geojson&alternatives=3&steps=true`,
+  ];
+  for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { "User-Agent": "StudICI/3.0", Accept: "application/json" },
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!Array.isArray(data?.routes) || data.routes.length === 0) continue;
+      const out: FallbackOsrmAlt[] = [];
+      for (const r of data.routes) {
+        const rawCoords: [number, number][] | undefined = r?.geometry?.coordinates;
+        if (!Array.isArray(rawCoords) || rawCoords.length < 2) continue;
+        const stepNames = Array.isArray(r?.legs?.[0]?.steps)
+          ? r.legs[0].steps
+              .map((s: any) => String(s?.name || "").trim())
+              .filter(Boolean)
+          : [];
+        const summary = [
+          String(r?.legs?.[0]?.summary || ""),
+          ...stepNames,
+        ]
+          .join(" ")
+          .toLowerCase();
+        out.push({
+          coords: sampleMapCoords(
+            rawCoords.map(([lon, lat]) => ({ latitude: lat, longitude: lon })),
+            280,
+          ),
+          summary,
+          distanceMeters: Number(r?.distance ?? 0),
+        });
+      }
+      if (out.length > 0) return out;
+    } catch {
+      // prova il mirror successivo
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return [];
+}
+
+function polylinesNearlyIdentical(a: MapCoord[], b: MapCoord[]): boolean {
+  if (a.length < 2 || b.length < 2) return false;
+  const sampleFracs = [0.15, 0.25, 0.4, 0.55, 0.7, 0.85];
+  let maxDist = 0;
+  for (const f of sampleFracs) {
+    const pa = a[Math.min(a.length - 1, Math.floor(f * (a.length - 1)))];
+    let minD = Infinity;
+    const step = Math.max(1, Math.floor(b.length / 40));
+    for (let j = 0; j < b.length; j += step) {
+      const d = coordDist(pa, b[j]);
+      if (d < minD) minD = d;
+    }
+    if (minD > maxDist) maxDist = minD;
+  }
+  // ~0.0025 deg ≈ 270m di scostamento massimo su tutta la tratta
+  return maxDist < 0.0025;
+}
+
+function matchRouteNameTokens(routeName: string, summaryLower: string): number {
+  const tokens = routeName
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && t !== "strada" && t !== "via" && t !== "viale");
+  let hits = 0;
+  for (const t of tokens) {
+    if (summaryLower.includes(t)) hits++;
+  }
+  return hits;
+}
+
+function CarRoutePickerScreen({ navigation }: any) {
+  const {
+    theme,
+    isUnconfigured,
+    localConfig,
+    drivingEstimate,
+    calculatingDriving,
+    handleSelectCarRoute,
+    initDrivingEstimate,
+    initCalculatingDriving,
+    initRouteSelectionMode,
+    initSelectedRouteId,
+    handleSelectInitCarRoute,
+    initOriginCoords,
+    initOriginAddress,
+    initDepartureStation,
+  } = useCommuterModal();
+  const insets = useSafeAreaInsets();
+  const mapRef = useRef<MapView | null>(null);
+
+  const isInit = isUnconfigured;
+  const estimate = isInit ? initDrivingEstimate : drivingEstimate;
+  const calculating = isInit ? initCalculatingDriving : calculatingDriving;
+  const routeSelectionMode: "auto" | "fixed" = isInit
+    ? initRouteSelectionMode
+    : localConfig.carLeg?.routeSelectionMode || "auto";
+  const selectedRouteId = isInit
+    ? initSelectedRouteId
+    : localConfig.carLeg?.selectedRouteId;
+  const onSelect = isInit ? handleSelectInitCarRoute : handleSelectCarRoute;
+
+  const originLabel = isInit
+    ? initOriginAddress || "Casa"
+    : localConfig.originAddress || "Casa";
+  const stationLabel = isInit
+    ? initDepartureStation?.shortName ||
+      initDepartureStation?.name ||
+      "Stazione"
+    : localConfig.departureStation?.shortName ||
+      localConfig.departureStation?.name ||
+      "Stazione";
+
+  const availableRoutes = useMemo(
+    () => estimate?.availableRoutes || [],
+    [estimate?.availableRoutes],
+  );
+
+  const fastestRoute = useMemo(() => {
+    if (availableRoutes.length === 0) return null;
+    return availableRoutes.reduce((best, item) =>
+      item.currentDurationMinutes < best.currentDurationMinutes ? item : best,
+    );
+  }, [availableRoutes]);
+
+  const activeRouteId =
+    routeSelectionMode === "fixed"
+      ? selectedRouteId || estimate?.activeRouteId || fastestRoute?.id
+      : estimate?.activeRouteId || fastestRoute?.id;
+
+  const originCoords = useMemo(() => {
+    const estOrigin = estimate?.originCoords;
+    if (estOrigin) {
+      return {
+        latitude: estOrigin.lat,
+        longitude: estOrigin.lon,
+      };
+    }
+    const cfgCoords = isInit ? initOriginCoords : localConfig.originCoords;
+    if (cfgCoords) {
+      return { latitude: cfgCoords.lat, longitude: cfgCoords.lon };
+    }
+    return null;
+  }, [estimate, initOriginCoords, isInit, localConfig.originCoords]);
+
+  const stationCoords = useMemo(() => {
+    const estStation = estimate?.stationCoords;
+    if (estStation) {
+      return {
+        latitude: estStation.lat,
+        longitude: estStation.lon,
+      };
+    }
+    return null;
+  }, [estimate]);
+
+  const [fallbackPolylines, setFallbackPolylines] = useState<
+    Record<string, MapCoord[]>
+  >({});
+  const [loadingPolylines, setLoadingPolylines] = useState(false);
+  const [isMapInteracting, setIsMapInteracting] = useState(false);
+
+  useEffect(() => {
+    if (!originCoords || !stationCoords || availableRoutes.length === 0) return;
+    const missing = availableRoutes.filter(
+      (r) =>
+        (!r.polylineCoords || r.polylineCoords.length < 8) &&
+        !fallbackRoutePolylineCache.has(r.id),
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      if (!cancelled) setLoadingPolylines(true);
+      try {
+        // Scarica tutte le strade mancanti in sequenza e verifica eventuali collisioni tra percorsi
+        // (es. se i waypoint cached cadono dopo una divergenza nel tratto iniziale) usando alternatives=3 OSRM.
+        const fetchedBatch: Record<string, MapCoord[]> = {};
+        for (let idx = 0; idx < missing.length; idx++) {
+          if (cancelled) break;
+          const route = missing[idx];
+          const pts = await fetchFallbackOsrmPolyline(
+            originCoords,
+            route.waypoints || [],
+            stationCoords,
+          );
+          if (cancelled) break;
+          if (pts && pts.length >= 2) {
+            fetchedBatch[route.id] = pts;
+          }
+          if (idx < missing.length - 1) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        }
+
+        // Controllo generico anti-collisione: se due rotte diverse hanno prodotto la stessa polilinea OSRM,
+        // cerca tra le alternative OSRM dirette una geometria distinta coerente col nome della strada.
+        const batchIds = Object.keys(fetchedBatch);
+        const collidingIds = new Set<string>();
+        for (let i = 0; i < batchIds.length; i++) {
+          for (let j = i + 1; j < batchIds.length; j++) {
+            if (
+              polylinesNearlyIdentical(
+                fetchedBatch[batchIds[i]],
+                fetchedBatch[batchIds[j]],
+              )
+            ) {
+              collidingIds.add(batchIds[i]);
+              collidingIds.add(batchIds[j]);
+            }
+          }
+        }
+
+        if (!cancelled && collidingIds.size > 0) {
+          const alts = await fetchFallbackOsrmAlternatives(
+            originCoords,
+            stationCoords,
+          );
+          if (!cancelled && alts.length > 0) {
+            const usedPolys: MapCoord[][] = Object.entries(fetchedBatch)
+              .filter(([id]) => !collidingIds.has(id))
+              .map(([, coords]) => coords);
+
+            for (const route of missing) {
+              if (!collidingIds.has(route.id)) continue;
+              const currentPoly = fetchedBatch[route.id];
+              const alreadyUsed =
+                currentPoly &&
+                usedPolys.some((u) => polylinesNearlyIdentical(u, currentPoly));
+
+              // Cerca l'alternativa OSRM non ancora assegnata che corrisponde meglio al nome strada
+              let bestAlt: FallbackOsrmAlt | null = null;
+              let bestScore = -1;
+              for (const alt of alts) {
+                if (
+                  usedPolys.some((u) => polylinesNearlyIdentical(u, alt.coords))
+                ) {
+                  continue;
+                }
+                const nameHits = matchRouteNameTokens(
+                  `${route.name} ${route.roadsDetail || ""}`,
+                  alt.summary,
+                );
+                const distDiffKm =
+                  Math.abs(alt.distanceMeters - route.distanceMeters) / 1000;
+                const score = nameHits * 10 - distDiffKm * 0.5;
+                if (score > bestScore) {
+                  bestScore = score;
+                  bestAlt = alt;
+                }
+              }
+
+              if (bestAlt && (alreadyUsed || bestScore >= 10)) {
+                fetchedBatch[route.id] = bestAlt.coords;
+                usedPolys.push(bestAlt.coords);
+              } else if (currentPoly) {
+                usedPolys.push(currentPoly);
+              }
+            }
+          }
+        }
+
+        if (!cancelled && Object.keys(fetchedBatch).length > 0) {
+          for (const [id, coords] of Object.entries(fetchedBatch)) {
+            fallbackRoutePolylineCache.set(id, coords);
+          }
+          setFallbackPolylines((prev) => ({ ...prev, ...fetchedBatch }));
+        }
+      } finally {
+        if (!cancelled) setLoadingPolylines(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [availableRoutes, originCoords, stationCoords]);
+
+  const routeGeometries = useMemo(() => {
+    const raw = availableRoutes.map((route) => {
+      let coords: MapCoord[] = [];
+      let isDetailedRoad = false;
+      const cachedFallback =
+        fallbackPolylines[route.id] || fallbackRoutePolylineCache.get(route.id);
+      if (route.polylineCoords && route.polylineCoords.length >= 8) {
+        coords = route.polylineCoords.map((p) => ({
+          latitude: p.latitude,
+          longitude: p.longitude,
+        }));
+        isDetailedRoad = true;
+      } else if (cachedFallback && cachedFallback.length >= 2) {
+        coords = cachedFallback;
+        isDetailedRoad = true;
+      } else if (!loadingPolylines) {
+        if (originCoords) coords.push(originCoords);
+        if (route.waypoints && route.waypoints.length > 0) {
+          for (const wp of route.waypoints) {
+            coords.push({ latitude: wp.latitude, longitude: wp.longitude });
+          }
+        }
+        if (stationCoords) coords.push(stationCoords);
+      }
+      return { id: route.id, route, coords, isDetailedRoad };
+    });
+
+    const separatedMidpoints = computeSeparatedMidpoints(
+      raw.map((r) => ({ id: r.id, coords: r.coords })),
+      originCoords,
+      stationCoords,
+    );
+
+    return raw.map((item) => ({
+      route: item.route,
+      coords: item.coords,
+      isDetailedRoad: item.isDetailedRoad,
+      midpoint:
+        separatedMidpoints[item.id] || originCoords || stationCoords || null,
+    }));
+  }, [availableRoutes, fallbackPolylines, loadingPolylines, originCoords, stationCoords]);
+
+  const allFitCoords = useMemo(() => {
+    const pts: { latitude: number; longitude: number }[] = [];
+    for (const item of routeGeometries) {
+      for (const c of item.coords) {
+        pts.push(c);
+      }
+    }
+    if (pts.length < 2) {
+      if (originCoords) pts.push(originCoords);
+      if (stationCoords) pts.push(stationCoords);
+    }
+    return pts;
+  }, [routeGeometries, originCoords, stationCoords]);
+
+  const initialRegion = useMemo(() => {
+    if (allFitCoords.length === 0) {
+      return {
+        latitude: 42.55,
+        longitude: 12.42,
+        latitudeDelta: 0.25,
+        longitudeDelta: 0.25,
+      };
+    }
+    let minLat = allFitCoords[0].latitude;
+    let maxLat = allFitCoords[0].latitude;
+    let minLon = allFitCoords[0].longitude;
+    let maxLon = allFitCoords[0].longitude;
+    for (const c of allFitCoords) {
+      if (c.latitude < minLat) minLat = c.latitude;
+      if (c.latitude > maxLat) maxLat = c.latitude;
+      if (c.longitude < minLon) minLon = c.longitude;
+      if (c.longitude > maxLon) maxLon = c.longitude;
+    }
+    return {
+      latitude: (minLat + maxLat) / 2,
+      longitude: (minLon + maxLon) / 2,
+      latitudeDelta: Math.max((maxLat - minLat) * 1.45, 0.03),
+      longitudeDelta: Math.max((maxLon - minLon) * 1.45, 0.03),
+    };
+  }, [allFitCoords]);
+
+  const fitMapToRoutes = useCallback(() => {
+    if (!mapRef.current || allFitCoords.length < 2) return;
+    mapRef.current.fitToCoordinates(allFitCoords, {
+      edgePadding: { top: 58, right: 36, bottom: 28, left: 36 },
+      animated: true,
+    });
+  }, [allFitCoords]);
+
+  useEffect(() => {
+    const timer = setTimeout(fitMapToRoutes, 220);
+    return () => clearTimeout(timer);
+  }, [fitMapToRoutes]);
+
+  useEffect(() => {
+    navigation.setOptions({
+      headerShown: true,
+      title: "Percorso in auto",
+      headerBackVisible: false,
+      headerTintColor: "#ffffff",
+      headerStyle: { backgroundColor: UNIFORM_MODAL_BG },
+      headerShadowVisible: false,
+      headerTitleStyle: {
+        color: "#ffffff",
+        fontSize: 17,
+        fontWeight: "600",
+      },
+      unstable_headerLeftItems: () => [
+        {
+          type: "button",
+          label: "",
+          icon: { type: "sfSymbol", name: "chevron.left" },
+          tintColor: "#ffffff",
+          onPress: () => navigation.goBack(),
+          accessibilityLabel: "Indietro",
+        },
+      ],
+    });
+  }, [navigation]);
+
+  // Ordina i percorsi sulla mappa in modo che quello attivo venga disegnato sopra gli altri
+  const sortedGeometries = useMemo(() => {
+    return [...routeGeometries].sort((a, b) => {
+      const aActive = a.route.id === activeRouteId ? 1 : 0;
+      const bActive = b.route.id === activeRouteId ? 1 : 0;
+      return aActive - bActive;
+    });
+  }, [routeGeometries, activeRouteId]);
+
+  return (
+    <ScrollView
+      style={{ flex: 1, backgroundColor: UNIFORM_MODAL_BG }}
+      scrollEnabled={!isMapInteracting}
+      contentContainerStyle={{
+        paddingHorizontal: 16,
+        paddingTop: 10,
+        paddingBottom: Math.max(insets.bottom + 28, 36),
+        gap: 10,
+      }}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Mappa interattiva inquadrata in card arrotondata iOS */}
+      <View
+        style={styles.carMapCard}
+        onTouchStart={() => setIsMapInteracting(true)}
+        onTouchEnd={() => setIsMapInteracting(false)}
+        onTouchCancel={() => setIsMapInteracting(false)}
+      >
+        {allFitCoords.length >= 2 ? (
+          <MapView
+            ref={mapRef}
+            style={StyleSheet.absoluteFill}
+            initialRegion={initialRegion}
+            userInterfaceStyle="dark"
+            scrollEnabled
+            zoomEnabled
+            pitchEnabled={false}
+            rotateEnabled={false}
+            showsCompass={false}
+            onMapReady={fitMapToRoutes}
+            onRegionChangeComplete={() => setIsMapInteracting(false)}
+          >
+            {sortedGeometries.map(({ route, coords }) => {
+              if (coords.length < 2) return null;
+              const isActive = route.id === activeRouteId;
+              return (
+                <Polyline
+                  key={`poly_${route.id}_${coords.length}_${isActive ? "a" : "i"}`}
+                  coordinates={coords}
+                  strokeColor={
+                    isActive ? theme.primary : "rgba(148, 163, 184, 0.78)"
+                  }
+                  strokeWidth={isActive ? 6 : 4.2}
+                  lineCap="round"
+                  lineJoin="round"
+                  tappable
+                  zIndex={isActive ? 3 : 1}
+                  onPress={() => onSelect("fixed", route.id)}
+                />
+              );
+            })}
+
+            {originCoords && (
+              <Marker
+                coordinate={originCoords}
+                anchor={{ x: 0.5, y: 0.5 }}
+                tracksViewChanges={false}
+              >
+                <View style={styles.carMapEndpointPinHome}>
+                  <Ionicons name="home" size={13} color="#ffffff" />
+                </View>
+              </Marker>
+            )}
+
+            {stationCoords && (
+              <Marker
+                coordinate={stationCoords}
+                anchor={{ x: 0.5, y: 0.5 }}
+                tracksViewChanges={false}
+              >
+                <View
+                  style={[
+                    styles.carMapEndpointPinStation,
+                    { backgroundColor: theme.primary },
+                  ]}
+                >
+                  <Ionicons name="train" size={13} color="#ffffff" />
+                </View>
+              </Marker>
+            )}
+
+            {sortedGeometries.map(({ route, midpoint }) => {
+              if (!midpoint) return null;
+              const isActive = route.id === activeRouteId;
+              return (
+                <Marker
+                  key={`pill_${route.id}_${isActive ? "a" : "i"}_${route.currentDurationMinutes}`}
+                  coordinate={midpoint}
+                  anchor={{ x: 0.5, y: 0.5 }}
+                  zIndex={isActive ? 5 : 2}
+                  tracksViewChanges={false}
+                  onPress={() => onSelect("fixed", route.id)}
+                >
+                  <View
+                    style={[
+                      styles.carMapTimePill,
+                      isActive
+                        ? {
+                            backgroundColor: theme.primary,
+                            borderColor: "rgba(255,255,255,0.45)",
+                          }
+                        : styles.carMapTimePillInactive,
+                    ]}
+                  >
+                    <Text style={styles.carMapTimePillText}>
+                      {route.currentDurationMinutes}m
+                    </Text>
+                  </View>
+                </Marker>
+              );
+            })}
+          </MapView>
+        ) : (
+          <View style={styles.carMapEmptyBox}>
+            {calculating ? (
+              <>
+                <ActivityIndicator size="small" color={theme.primary} />
+                <Text style={styles.carMapEmptyText}>
+                  Calcolo percorsi stradali...
+                </Text>
+              </>
+            ) : (
+              <>
+                <Ionicons name="map-outline" size={26} color="#64748b" />
+                <Text style={styles.carMapEmptyText}>
+                  Imposta punto di partenza e stazione per vedere i percorsi
+                  sulla mappa.
+                </Text>
+              </>
+            )}
+          </View>
+        )}
+
+        {/* Badge rotta in sovrimpressione */}
+        <View style={styles.carMapTopOverlay} pointerEvents="none">
+          <Ionicons name="car-sport" size={12} color={theme.primary} />
+          <Text style={styles.carMapTopOverlayText} numberOfLines={1}>
+            {originLabel} → {stationLabel}
+          </Text>
+          {loadingPolylines && (
+            <ActivityIndicator size="small" color={theme.primary} />
+          )}
+        </View>
+
+        {/* Pulsante rapido ricentra rotta */}
+        {allFitCoords.length >= 2 && (
+          <TouchableOpacity
+            style={styles.carMapRecenterBtn}
+            activeOpacity={0.75}
+            onPress={fitMapToRoutes}
+            accessibilityLabel="Ricentra mappa sui percorsi"
+          >
+            <Ionicons name="scan-outline" size={15} color="#ffffff" />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Selezione modalità e strade */}
+      <Text style={[styles.carPickerSectionLabel, { marginTop: 4 }]}>
+        MODALITÀ DI SCELTA
+      </Text>
+
+        {/* Opzione Automatica */}
+        <TouchableOpacity
+          style={[
+            styles.carRouteOptionCard,
+            routeSelectionMode === "auto" && {
+              borderColor: `${theme.primary}80`,
+              backgroundColor: `${theme.primary}16`,
+            },
+          ]}
+          activeOpacity={0.75}
+          onPress={() => onSelect("auto")}
+        >
+          <View
+            style={[
+              styles.carRouteOptionIconBox,
+              {
+                backgroundColor:
+                  routeSelectionMode === "auto"
+                    ? `${theme.primary}28`
+                    : "rgba(255,255,255,0.06)",
+              },
+            ]}
+          >
+            <Ionicons
+              name="flash"
+              size={15}
+              color={routeSelectionMode === "auto" ? theme.primary : "#94a3b8"}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <View
+              style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+            >
+              <Text style={styles.carRouteOptionTitle}>Automatico</Text>
+              <View
+                style={[
+                  styles.carRouteModeMiniPill,
+                  { backgroundColor: "rgba(16, 185, 129, 0.16)" },
+                ]}
+              >
+                <Text
+                  style={[styles.carRouteModeMiniPillText, { color: "#34d399" }]}
+                >
+                  DINAMICO
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.carRouteOptionSub} numberOfLines={2}>
+              {fastestRoute
+                ? `Usa la strada più veloce al momento (${fastestRoute.name} · Andata ${fastestRoute.currentDurationMinutes}m${fastestRoute.returnBaseDurationMinutes ? ` · Ritorno ${fastestRoute.returnBaseDurationMinutes}m` : ""})`
+                : "Sceglie automaticamente la strada più veloce per la fascia oraria"}
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.carRouteRadio,
+              routeSelectionMode === "auto" && {
+                borderColor: theme.primary,
+                backgroundColor: theme.primary,
+              },
+            ]}
+          >
+            {routeSelectionMode === "auto" && (
+              <Ionicons name="checkmark" size={12} color="#ffffff" />
+            )}
+          </View>
+        </TouchableOpacity>
+
+        {availableRoutes.length > 0 && (
+          <>
+            <Text style={[styles.carPickerSectionLabel, { marginTop: 6 }]}>
+              PERCORSI DISPONIBILI ({availableRoutes.length})
+            </Text>
+
+            {availableRoutes.map((route) => {
+              const isSelectedFixed =
+                routeSelectionMode === "fixed" &&
+                (selectedRouteId === route.id ||
+                  (!selectedRouteId && estimate?.activeRouteId === route.id));
+              const isAutoChosen =
+                routeSelectionMode === "auto" &&
+                estimate?.activeRouteId === route.id;
+              const isFastest =
+                fastestRoute?.id === route.id && availableRoutes.length > 1;
+              const delayMin = Math.max(0, route.trafficDelayMinutes);
+              const returnMin =
+                route.returnBaseDurationMinutes ?? route.baseDurationMinutes;
+
+              return (
+                <TouchableOpacity
+                  key={route.id}
+                  style={[
+                    styles.carRouteOptionCard,
+                    isSelectedFixed && {
+                      borderColor: `${theme.primary}80`,
+                      backgroundColor: `${theme.primary}16`,
+                    },
+                    isAutoChosen && {
+                      borderColor: "rgba(255,255,255,0.18)",
+                    },
+                  ]}
+                  activeOpacity={0.75}
+                  onPress={() => onSelect("fixed", route.id)}
+                >
+                  <View
+                    style={[
+                      styles.carRouteColorBar,
+                      {
+                        backgroundColor:
+                          route.id === activeRouteId
+                            ? theme.primary
+                            : "rgba(148,163,184,0.45)",
+                      },
+                    ]}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 6,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <Text style={styles.carRouteOptionTitle} numberOfLines={1}>
+                        {route.name}
+                      </Text>
+                      {isFastest && (
+                        <View
+                          style={[
+                            styles.carRouteModeMiniPill,
+                            { backgroundColor: "rgba(52, 211, 153, 0.14)" },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.carRouteModeMiniPillText,
+                              { color: "#34d399" },
+                            ]}
+                          >
+                            PIÙ VELOCE
+                          </Text>
+                        </View>
+                      )}
+                      {isAutoChosen && (
+                        <View
+                          style={[
+                            styles.carRouteModeMiniPill,
+                            { backgroundColor: `${theme.primary}26` },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.carRouteModeMiniPillText,
+                              { color: theme.primary },
+                            ]}
+                          >
+                            ATTIVA ORA
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.carRouteOptionSub} numberOfLines={1}>
+                      Andata {route.currentDurationMinutes}m · Ritorno{" "}
+                      {returnMin}m · {route.distanceKm} km
+                    </Text>
+                  </View>
+                  <View style={{ alignItems: "flex-end", gap: 2, marginRight: 10 }}>
+                    <Text style={styles.carRouteOptionTimeText}>
+                      {route.currentDurationMinutes} min
+                    </Text>
+                    <Text
+                      style={[
+                        styles.carRouteOptionDelayText,
+                        {
+                          color:
+                            delayMin >= 4
+                              ? "#f59e0b"
+                              : delayMin > 0
+                                ? "#60a5fa"
+                                : "#34d399",
+                        },
+                      ]}
+                    >
+                      {delayMin > 0 ? `+${delayMin} min` : "libera"}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.carRouteRadio,
+                      isSelectedFixed && {
+                        borderColor: theme.primary,
+                        backgroundColor: theme.primary,
+                      },
+                    ]}
+                  >
+                    {isSelectedFixed && (
+                      <Ionicons name="checkmark" size={12} color="#ffffff" />
+                    )}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </>
+        )}
+    </ScrollView>
+  );
+}
+
 function CommuterSheetScreen({ navigation }: any) {
   const { onClose } = useCommuterModal();
 
@@ -4195,6 +5123,10 @@ function CommuterSheetScreen({ navigation }: any) {
         <CommuterModalStack.Screen
           name="PreferredTrains"
           component={PreferredTrainsScreen}
+        />
+        <CommuterModalStack.Screen
+          name="CarRoutePicker"
+          component={CarRoutePickerScreen}
         />
       </CommuterModalStack.Navigator>
     </View>
@@ -5264,5 +6196,153 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     marginTop: 1,
     fontVariant: ["tabular-nums"],
+  },
+  carSummaryChevronRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  carMapOpenPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  carMapOpenPillText: {
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  carThreeColStatsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "rgba(255,255,255,0.08)",
+  },
+  carCompactStatValue: {
+    fontSize: 16,
+    fontWeight: "800",
+    fontVariant: ["tabular-nums"],
+  },
+  carMapCard: {
+    height: 280,
+    width: "100%",
+    borderRadius: 22,
+    backgroundColor: "#141416",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.1)",
+    overflow: "hidden",
+  },
+  carMapTopOverlay: {
+    position: "absolute",
+    top: 10,
+    alignSelf: "center",
+    maxWidth: "88%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(20, 20, 22, 0.86)",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(255,255,255,0.14)",
+  },
+  carMapTopOverlayText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#f4f4f5",
+  },
+  carMapRecenterBtn: {
+    position: "absolute",
+    right: 10,
+    bottom: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "rgba(20, 20, 22, 0.86)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(255,255,255,0.16)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  carMapEndpointPinHome: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: "#10b981",
+    borderWidth: 2,
+    borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  carMapEndpointPinStation: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: "#3b82f6",
+    borderWidth: 2,
+    borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  carMapTimePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: 10,
+    borderWidth: 1,
+    shadowColor: "#000",
+    shadowOpacity: 0.35,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  carMapTimePillInactive: {
+    backgroundColor: "rgba(24, 24, 27, 0.9)",
+    borderColor: "rgba(148, 163, 184, 0.45)",
+  },
+  carMapTimePillText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#ffffff",
+    fontVariant: ["tabular-nums"],
+  },
+  carPickerSectionLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#71717a",
+    letterSpacing: 0.5,
+    marginBottom: 4,
+    marginLeft: 4,
+  },
+  carRouteColorBar: {
+    width: 4,
+    height: 30,
+    borderRadius: 2,
+    marginRight: 10,
+  },
+  carRouteRadio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: "rgba(255,255,255,0.22)",
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: 4,
+  },
+  carMapEmptyBox: {
+    flex: 1,
+    paddingVertical: 28,
+    paddingHorizontal: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+  },
+  carMapEmptyText: {
+    fontSize: 13,
+    color: "#9ca3af",
+    textAlign: "center",
   },
 });

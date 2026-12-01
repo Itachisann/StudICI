@@ -847,7 +847,8 @@ public class StudICIAlarmsModule: Module {
           displayName = primaryName
         }
 
-        let waypoints = self.extractStrategicWaypoints(from: route)
+        let otherOutbound = uniqueOutbound.enumerated().compactMap { $0.offset == idx ? nil : $0.element }
+        let waypoints = self.extractStrategicWaypoints(from: route, otherRoutes: otherOutbound)
         let wpDicts: [[String: Double]] = waypoints.map {
           ["latitude": $0.latitude, "longitude": $0.longitude]
         }
@@ -871,17 +872,23 @@ public class StudICIAlarmsModule: Module {
         let distBucket = Int(round(route.distance / 100.0))
         let routeId = "mk_\(idx)_\(slug.isEmpty ? "strada" : slug)_\(distBucket)"
 
+        let polyCoords = self.samplePolylineCoordinates(route.polyline, maxPoints: 260).map {
+          ["latitude": $0.latitude, "longitude": $0.longitude]
+        }
+
         var item: [String: Any] = [
           "id": routeId,
           "name": displayName,
           "roadsDetail": roadsDetail,
           "distanceMeters": route.distance,
           "baseTravelTimeSeconds": resolvedBaseTimeSec,
-          "waypoints": wpDicts
+          "waypoints": wpDicts,
+          "polylineCoords": polyCoords
         ]
 
         if let matchedReturn = self.findMatchingReverseRoute(outbound: route, returnCandidates: returnRoutes) {
-          let retCoords = self.extractStrategicWaypoints(from: matchedReturn)
+          let otherReturns = returnRoutes.filter { $0 !== matchedReturn }
+          let retCoords = self.extractStrategicWaypoints(from: matchedReturn, otherRoutes: otherReturns)
           let retWps = retCoords.map {
             ["latitude": $0.latitude, "longitude": $0.longitude]
           }
@@ -1534,7 +1541,10 @@ public class StudICIAlarmsModule: Module {
     return collected
   }
 
-  private func extractStrategicWaypoints(from route: MKRoute) -> [CLLocationCoordinate2D] {
+  private func extractStrategicWaypoints(
+    from route: MKRoute,
+    otherRoutes: [MKRoute] = []
+  ) -> [CLLocationCoordinate2D] {
     let totalDist = route.distance
     guard totalDist >= 800.0, route.polyline.pointCount >= 3 else {
       return []
@@ -1547,14 +1557,27 @@ public class StudICIAlarmsModule: Module {
       return []
     }
 
-    // Preferisce il punto centrale di step rettilinei lunghi nella prima e seconda metà della tratta
-    // così il waypoint cade sempre su una carreggiata pulita e mai su rotatorie o rampe di svincolo.
-    var cumulative: Double = 0
-    var firstHalfStepCoord: CLLocationCoordinate2D? = nil
-    var firstHalfBestLen: Double = 0
-    var secondHalfStepCoord: CLLocationCoordinate2D? = nil
-    var secondHalfBestLen: Double = 0
+    // Raccoglie candidati puliti (step rettilinei lontani da rotatorie/svincoli + campioni lungo la polilinea)
+    // e privilegia i tratti in cui questa strada DIVERGE maggiormente dalle alternative (anche nel tratto iniziale o finale).
+    struct WaypointCandidate {
+      let coord: CLLocationCoordinate2D
+      let frac: Double
+      let stepLen: Double
+      let minDistToOthers: Double
+    }
 
+    let distToOtherRoutes: (CLLocationCoordinate2D) -> Double = { coord in
+      guard !otherRoutes.isEmpty else { return 0.0 }
+      var minDist = Double.greatestFiniteMagnitude
+      for other in otherRoutes {
+        let d = self.minDistanceMetersToPolyline(coord: coord, polyline: other.polyline)
+        if d < minDist { minDist = d }
+      }
+      return minDist.isFinite ? minDist : 0.0
+    }
+
+    var candidates: [WaypointCandidate] = []
+    var cumulative: Double = 0
     for step in route.steps {
       let stepMidDist = cumulative + step.distance * 0.5
       let frac = stepMidDist / totalDist
@@ -1564,36 +1587,122 @@ public class StudICIAlarmsModule: Module {
         || lowInstr.contains("uscita")
         || lowInstr.contains("svincolo")
 
-      if !isRampOrRoundabout && step.distance >= 400.0 && step.polyline.pointCount >= 2 {
-        if frac >= 0.18 && frac <= 0.48 && step.distance > firstHalfBestLen {
-          if let c = self.samplePolylineAtFraction(step.polyline, fraction: 0.5) {
-            firstHalfBestLen = step.distance
-            firstHalfStepCoord = c
-          }
-        } else if frac > 0.52 && frac <= 0.84 && step.distance > secondHalfBestLen {
-          if let c = self.samplePolylineAtFraction(step.polyline, fraction: 0.5) {
-            secondHalfBestLen = step.distance
-            secondHalfStepCoord = c
-          }
+      if !isRampOrRoundabout && step.distance >= 300.0 && step.polyline.pointCount >= 2 && frac >= 0.08 && frac <= 0.92 {
+        if let c = self.samplePolylineAtFraction(step.polyline, fraction: 0.5) {
+          candidates.append(
+            WaypointCandidate(
+              coord: c,
+              frac: frac,
+              stepLen: step.distance,
+              minDistToOthers: distToOtherRoutes(c)
+            )
+          )
         }
       }
       cumulative += step.distance
     }
 
-    let wp1 = firstHalfStepCoord ?? self.samplePolylineAtFraction(route.polyline, fraction: 0.34)
-    let wp2 = secondHalfStepCoord ?? self.samplePolylineAtFraction(route.polyline, fraction: 0.68)
+    // Se ci sono percorsi alternativi, campiona anche regolarmente dal 10% al 90%
+    // così anche una divergenza nel tratto iniziale (es. 10%-30%) o finale viene sempre catturata.
+    if !otherRoutes.isEmpty {
+      for pct in stride(from: 10, through: 90, by: 6) {
+        let frac = Double(pct) / 100.0
+        if let c = self.samplePolylineAtFraction(route.polyline, fraction: frac) {
+          candidates.append(
+            WaypointCandidate(
+              coord: c,
+              frac: frac,
+              stepLen: 350.0,
+              minDistToOthers: distToOtherRoutes(c)
+            )
+          )
+        }
+      }
+    }
+
+    var chosen: [WaypointCandidate] = []
+
+    if !otherRoutes.isEmpty && !candidates.isEmpty {
+      // 1° waypoint: punto di MASSIMA divergenza rispetto a tutte le strade alternative
+      if let bestDiv = candidates.max(by: { a, b in
+        let scoreA = a.minDistToOthers * 2.5 + min(a.stepLen, 1500.0) * 0.08
+        let scoreB = b.minDistToOthers * 2.5 + min(b.stepLen, 1500.0) * 0.08
+        return scoreA < scoreB
+      }) {
+        chosen.append(bestDiv)
+        // 2° waypoint: nell'altra metà della tratta (lontano almeno 500m dal 1°), ancora favorendo la divergenza
+        let bestSecond = candidates
+          .filter { cand in
+            let distFromFirst = MKMapPoint(cand.coord).distance(to: MKMapPoint(bestDiv.coord))
+            return distFromFirst >= max(500.0, totalDist * 0.18)
+          }
+          .max(by: { a, b in
+            let sepA = abs(a.frac - bestDiv.frac)
+            let sepB = abs(b.frac - bestDiv.frac)
+            let scoreA = a.minDistToOthers * 1.8 + sepA * 400.0 + min(a.stepLen, 1500.0) * 0.08
+            let scoreB = b.minDistToOthers * 1.8 + sepB * 400.0 + min(b.stepLen, 1500.0) * 0.08
+            return scoreA < scoreB
+          })
+        if let second = bestSecond {
+          chosen.append(second)
+        }
+      }
+    } else {
+      // Nessuna alternativa: seleziona lo step più lungo nella prima e nella seconda metà
+      let firstHalf = candidates
+        .filter { $0.frac >= 0.18 && $0.frac <= 0.48 }
+        .max(by: { $0.stepLen < $1.stepLen })
+      let secondHalf = candidates
+        .filter { $0.frac > 0.52 && $0.frac <= 0.84 }
+        .max(by: { $0.stepLen < $1.stepLen })
+      if let p1 = firstHalf { chosen.append(p1) }
+      if let p2 = secondHalf { chosen.append(p2) }
+    }
+
+    if chosen.isEmpty {
+      if let wp1 = self.samplePolylineAtFraction(route.polyline, fraction: 0.34) {
+        chosen.append(WaypointCandidate(coord: wp1, frac: 0.34, stepLen: 0, minDistToOthers: 0))
+      }
+      if let wp2 = self.samplePolylineAtFraction(route.polyline, fraction: 0.68) {
+        chosen.append(WaypointCandidate(coord: wp2, frac: 0.68, stepLen: 0, minDistToOthers: 0))
+      }
+    }
+
+    chosen.sort { $0.frac < $1.frac }
 
     var out: [CLLocationCoordinate2D] = []
-    if let p1 = wp1 { out.append(p1) }
-    if let p2 = wp2 {
-      if let p1 = wp1 {
-        let d = MKMapPoint(p1).distance(to: MKMapPoint(p2))
-        if d >= 500.0 {
-          out.append(p2)
+    for item in chosen {
+      if let last = out.last {
+        if MKMapPoint(last).distance(to: MKMapPoint(item.coord)) < 500.0 {
+          continue
         }
-      } else {
-        out.append(p2)
       }
+      out.append(item.coord)
+    }
+    return out
+  }
+
+  private func samplePolylineCoordinates(
+    _ polyline: MKPolyline,
+    maxPoints: Int = 260
+  ) -> [CLLocationCoordinate2D] {
+    let count = polyline.pointCount
+    guard count > 0 else { return [] }
+    let pts = polyline.points()
+    if count <= maxPoints {
+      var out: [CLLocationCoordinate2D] = []
+      out.reserveCapacity(count)
+      for i in 0..<count {
+        out.append(pts[i].coordinate)
+      }
+      return out
+    }
+    var out: [CLLocationCoordinate2D] = []
+    out.reserveCapacity(maxPoints)
+    let step = Double(count - 1) / Double(maxPoints - 1)
+    for idx in 0..<maxPoints {
+      let srcIdx = min(count - 1, Int(round(Double(idx) * step)))
+      out.append(pts[srcIdx].coordinate)
     }
     return out
   }

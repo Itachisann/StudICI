@@ -61,6 +61,7 @@ export interface NativeDiscoveredCarRoute {
   distanceMeters: number;
   baseTravelTimeSeconds: number;
   waypoints: NativeRouteWaypoint[];
+  polylineCoords?: NativeRouteWaypoint[];
   returnDistanceMeters?: number;
   returnBaseTravelTimeSeconds?: number;
   returnWaypoints?: NativeRouteWaypoint[];
