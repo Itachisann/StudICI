@@ -5,6 +5,19 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.2
+
+[Aggiornamento obbligatorio]
+
+### Calendario Accademico e Lezioni
+- **Chiusure ufficiali e ponti Sapienza (`academicCalendar.ts`, `AcademicCalendarModal.tsx`)**: aggiunta l'integrazione delle chiusure ufficiali dell'ateneo tramite le pagine `calendario-chiusure-anno-{anno}` e discovery automatica da `uniroma1.it/it/pagina/asilo-nido`, includendo i singoli giorni di ponte (`Ponte · chiusura Sapienza`) e i periodi di chiusura natalizia ed estiva. In `AcademicCalendarModal.tsx`, le festività e chiusure consecutive che formano un ponte sono collegate da una linea verticale continua e la modale ha ricevuto una spaziatura interna ampliata.
+- **Banner `CALENDARIO ACCADEMICO` e fine semestre lezioni manuali (`index.tsx`, `aule.tsx`, `manualEvents.ts`, `ManualEventModal.tsx`)**: il banner in `Orari` (`index.tsx`) e `Aule` (`aule.tsx`) è stato rinominato in `CALENDARIO ACCADEMICO`, legge le date esclusivamente dai cicli di lezioni reali di `academicCalendar.ts` ed è ora cliccabile anche in `Aule`. Anche la fine semestre automatica per le lezioni manuali (`manualEvents.ts`, `ManualEventModal.tsx`) utilizza i cicli reali del calendario accademico invece dei dati presenti sui fogli orario.
+- **Rimozione voce dal Profilo (`settings.tsx`)**: rimossa la riga `Calendario accademico` dalla sezione Corso, mantenendo l'accesso dal banner in `Orari` e `Aule`.
+
+### Viaggio e Note
+- **Riquadro `Consigliato` dei mezzi (`viaggio.tsx`)**: uniformati sfondo e bordino dei box `Consigliato` (anteprima e pagina attiva) allo stile blu delle card consigliate di `TransitBoardCard.tsx`, sostituendo la colorazione dei tratti a piedi.
+- **Mesi completi nelle note (`NoteEditModal.tsx`, `ContextNotesListModal.tsx`, `NotesRegistryModal.tsx`)**: sostituiti i nomi abbreviati dei mesi con il nome completo (`Gennaio`–`Dicembre`) nei titoli giorno, nell'anteprima promemoria e negli elenchi note.
+
 ## 3.0.1
 
 ### Calendario Accademico e Sessioni Esami
