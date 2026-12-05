@@ -29,17 +29,21 @@ import {
   ManualClassEvent,
   ManualEventRepetition,
   getDefaultSemesterEndDate,
-  extractSemesterEndDate,
   formatDisplayDate,
   isManualEventActiveOnDate,
 } from '@/utils/manualEvents';
+import {
+  AcademicCalendarData,
+  fetchAcademicCalendar,
+  getAcademicSemesterEndDate,
+  getCachedAcademicCalendarSync,
+} from '@/utils/academicCalendar';
 import { getDateForDayIndex, calculateLessonDuration } from '@/utils/attendance';
 
 interface ManualEventModalProps {
   visible: boolean;
   editingEvent?: ManualClassEvent | null;
   initialDayIndex?: number;
-  semesterText?: string;
   tabUrl?: string;
   channelName?: string;
   existingEvents?: ManualClassEvent[];
@@ -116,7 +120,6 @@ const formatTimeFromDate = (date: Date): string => {
 function ManualEventForm({
   editingEvent,
   initialDayIndex = 0,
-  semesterText,
   tabUrl,
   channelName,
   existingEvents = [],
@@ -125,11 +128,26 @@ function ManualEventForm({
   onDelete,
 }: Omit<ManualEventModalProps, 'visible'>) {
   const { theme } = useTheme();
+  const [academicCalendar, setAcademicCalendar] = useState<AcademicCalendarData | null>(
+    () => getCachedAcademicCalendarSync()
+  );
 
-  // Calcola la data di fine semestre estratta dinamicamente dal foglio orario Sapienza (Calendario Didattico)
+  useEffect(() => {
+    let active = true;
+    fetchAcademicCalendar()
+      .then((cal) => {
+        if (active) setAcademicCalendar(cal);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Fine semestre determinata esclusivamente dai cicli di lezioni del calendario didattico
   const dynamicSemesterEnd = useMemo(() => {
-    return extractSemesterEndDate(semesterText) || getDefaultSemesterEndDate();
-  }, [semesterText]);
+    return getAcademicSemesterEndDate(academicCalendar) || getDefaultSemesterEndDate();
+  }, [academicCalendar]);
 
   const safeInitialDay = Math.min(Math.max(0, initialDayIndex), 6);
 
@@ -147,9 +165,10 @@ function ManualEventForm({
   const [repetitionType, setRepetitionType] = useState<ManualEventRepetition>(
     editingEvent?.repetitionType || 'semester'
   );
-  const [repeatUntilDate, setRepeatUntilDate] = useState(
-    editingEvent?.repeatUntilDate || dynamicSemesterEnd
+  const [customRepeatUntilDate, setCustomRepeatUntilDate] = useState<string | null>(
+    editingEvent?.repeatUntilDate || null
   );
+  const repeatUntilDate = customRepeatUntilDate || dynamicSemesterEnd;
 
   const [singleDate, setSingleDate] = useState<string>(
     editingEvent?.startDate || getDateForDayIndex(safeInitialDay).dateStr
@@ -350,7 +369,7 @@ function ManualEventForm({
     const yyyy = d.getFullYear();
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     const dd = String(d.getDate()).padStart(2, '0');
-    setRepeatUntilDate(`${yyyy}-${mm}-${dd}`);
+    setCustomRepeatUntilDate(`${yyyy}-${mm}-${dd}`);
   };
 
   const plus1Date = useMemo(() => {
@@ -368,7 +387,7 @@ function ManualEventForm({
   const DATE_PRESETS = [
     { label: '+1 mese', date: plus1Date, onPress: () => setCustomDateRelative(1) },
     { label: '+2 mesi', date: plus2Date, onPress: () => setCustomDateRelative(2) },
-    { label: 'Fine semestre', date: dynamicSemesterEnd, onPress: () => setRepeatUntilDate(dynamicSemesterEnd) },
+    { label: 'Fine semestre', date: dynamicSemesterEnd, onPress: () => setCustomRepeatUntilDate(dynamicSemesterEnd) },
   ];
 
   // Converti stringa repeatUntilDate in oggetto Date per il DateTimePicker nativo
@@ -683,7 +702,7 @@ function ManualEventForm({
                           const yyyy = selectedDate.getFullYear();
                           const mm = String(selectedDate.getMonth() + 1).padStart(2, '0');
                           const dd = String(selectedDate.getDate()).padStart(2, '0');
-                          setRepeatUntilDate(`${yyyy}-${mm}-${dd}`);
+                          setCustomRepeatUntilDate(`${yyyy}-${mm}-${dd}`);
                         }
                       }}
                     />
@@ -842,7 +861,7 @@ function ManualEventForm({
                         setEndTime(ev.endTime);
                         setRepetitionType(ev.repetitionType || 'semester');
                         setSingleDate(ev.startDate || getDateForDayIndex(ev.dayIndex).dateStr);
-                        setRepeatUntilDate(ev.repeatUntilDate || dynamicSemesterEnd);
+                        setCustomRepeatUntilDate(ev.repeatUntilDate || null);
                         scrollRef.current?.scrollTo({ y: 0, animated: true });
                       }}
                       onDeleteManual={() => {

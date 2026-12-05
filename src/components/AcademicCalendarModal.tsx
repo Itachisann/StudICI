@@ -121,42 +121,68 @@ export const AcademicCalendarModal: React.FC<AcademicCalendarModalProps> = ({
     idx: number,
     total: number,
     iconName: keyof typeof Ionicons.glyphMap,
-    iconColor: string
+    iconColor: string,
+    opts?: { connectedPrev?: boolean; connectedNext?: boolean }
   ) => {
     const badge = getPeriodBadge(period, todayIso, theme.accent);
     const isLast = idx === total - 1;
     const isSingleDay = period.startDate === period.endDate;
+    const connectedPrev = Boolean(opts?.connectedPrev);
+    const connectedNext = Boolean(opts?.connectedNext);
+    const lineColor = `${iconColor}99`;
+
     return (
       <View key={period.id}>
-        <View style={styles.periodRow}>
-          <View
-            style={[
-              styles.rowIconBox,
-              { backgroundColor: `${iconColor}1c`, borderColor: `${iconColor}38` },
-            ]}
-          >
-            <Ionicons name={iconName} size={15} color={iconColor} />
-          </View>
-          <View style={styles.rowBody}>
-            <Text style={styles.rowTitle}>{period.label}</Text>
-            <Text style={styles.rowSub}>
-              {isSingleDay
-                ? period.startDisplay
-                : `${period.startDisplay} – ${period.endDisplay}`}
-            </Text>
-          </View>
-          <View
-            style={[
-              styles.statusPill,
-              { backgroundColor: badge.bg, borderColor: badge.border },
-            ]}
-          >
-            <Text style={[styles.statusPillText, { color: badge.color }]}>
-              {badge.text}
-            </Text>
+        <View style={styles.periodRowOuter}>
+          {connectedPrev && (
+            <View
+              pointerEvents="none"
+              style={[styles.bridgeLineTop, { backgroundColor: lineColor }]}
+            />
+          )}
+          {connectedNext && (
+            <View
+              pointerEvents="none"
+              style={[styles.bridgeLineBottom, { backgroundColor: lineColor }]}
+            />
+          )}
+          <View style={styles.periodRow}>
+            <View
+              style={[
+                styles.rowIconBox,
+                { backgroundColor: `${iconColor}1c`, borderColor: `${iconColor}38` },
+              ]}
+            >
+              <Ionicons name={iconName} size={15} color={iconColor} />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>{period.label}</Text>
+              <Text style={styles.rowSub}>
+                {isSingleDay
+                  ? period.startDisplay
+                  : `${period.startDisplay} – ${period.endDisplay}`}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.statusPill,
+                { backgroundColor: badge.bg, borderColor: badge.border },
+              ]}
+            >
+              <Text style={[styles.statusPillText, { color: badge.color }]}>
+                {badge.text}
+              </Text>
+            </View>
           </View>
         </View>
-        {!isLast && <View style={styles.rowDivider} />}
+        {!isLast && (
+          <View
+            style={[
+              styles.rowDivider,
+              connectedNext && styles.rowDividerBridge,
+            ]}
+          />
+        )}
       </View>
     );
   };
@@ -172,14 +198,14 @@ export const AcademicCalendarModal: React.FC<AcademicCalendarModalProps> = ({
         {!calendar ? (
           <View style={styles.loadingWrap}>
             <ActivityIndicator size="large" color={theme.primary} />
-            <Text style={styles.loadingText}>Carico il calendario didattico...</Text>
+            <Text style={styles.loadingText}>Carico il calendario accademico...</Text>
           </View>
         ) : (
           <ScrollView
             style={styles.scroll}
             contentContainerStyle={[
               styles.scrollContent,
-              { paddingBottom: Math.max(insets.bottom + 48, 72) },
+              { paddingBottom: Math.max(insets.bottom + 56, 84) },
             ]}
             showsVerticalScrollIndicator={false}
             refreshControl={
@@ -296,15 +322,25 @@ export const AcademicCalendarModal: React.FC<AcademicCalendarModalProps> = ({
               <>
                 <Text style={styles.sectionHeader}>CHIUSURE E FESTIVITÀ</Text>
                 <View style={styles.groupedCard}>
-                  {closuresAndHolidays.map((p, i) =>
-                    renderPeriodRow(
+                  {closuresAndHolidays.map((p, i) => {
+                    const prev = i > 0 ? closuresAndHolidays[i - 1] : null;
+                    const next =
+                      i < closuresAndHolidays.length - 1 ? closuresAndHolidays[i + 1] : null;
+                    const connectedPrev = prev
+                      ? diffDaysIso(prev.endDate, p.startDate) <= 1
+                      : false;
+                    const connectedNext = next
+                      ? diffDaysIso(p.endDate, next.startDate) <= 1
+                      : false;
+                    return renderPeriodRow(
                       p,
                       i,
                       closuresAndHolidays.length,
                       p.isHoliday ? 'sparkles-outline' : 'sunny-outline',
-                      '#38bdf8'
-                    )
-                  )}
+                      '#38bdf8',
+                      { connectedPrev, connectedNext }
+                    );
+                  })}
                 </View>
               </>
             )}
@@ -346,17 +382,17 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 40,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 48,
   },
   heroCard: {
     backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     borderWidth: 1,
     borderColor: UNIFORM_MODAL_CARD_BORDER,
-    padding: 15,
-    marginBottom: 8,
+    padding: 18,
+    marginBottom: 10,
   },
   heroTopRow: {
     flexDirection: 'row',
@@ -436,15 +472,15 @@ const styles = StyleSheet.create({
     color: '#8e8e93',
     letterSpacing: 0.4,
     marginLeft: 6,
-    marginTop: 18,
-    marginBottom: 7,
+    marginTop: 20,
+    marginBottom: 8,
   },
   sectionFootnote: {
     fontSize: 11.5,
     color: '#71717a',
     marginLeft: 6,
     marginRight: 6,
-    marginTop: 6,
+    marginTop: 8,
     lineHeight: 16,
   },
   groupedCard: {
@@ -454,12 +490,31 @@ const styles = StyleSheet.create({
     borderColor: UNIFORM_MODAL_CARD_BORDER,
     overflow: 'hidden',
   },
+  periodRowOuter: {
+    position: 'relative',
+  },
+  bridgeLineTop: {
+    position: 'absolute',
+    left: 31,
+    width: 2,
+    top: 0,
+    bottom: '50%',
+    marginBottom: 16,
+  },
+  bridgeLineBottom: {
+    position: 'absolute',
+    left: 31,
+    width: 2,
+    top: '50%',
+    marginTop: 16,
+    bottom: 0,
+  },
   periodRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 11,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 12,
   },
   rowIconBox: {
     width: 32,
@@ -468,6 +523,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    zIndex: 2,
   },
   rowBody: {
     flex: 1,
@@ -496,7 +552,10 @@ const styles = StyleSheet.create({
   rowDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    marginLeft: 57,
+    marginLeft: 60,
+  },
+  rowDividerBridge: {
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
   },
   sourceButton: {
     flexDirection: 'row',

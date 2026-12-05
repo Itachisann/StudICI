@@ -1,6 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { calculateLessonDuration } from './attendance';
 import { ClassEvent } from './scraper';
+import {
+  getAcademicSemesterEndDate,
+  getCachedAcademicCalendarSync,
+} from './academicCalendar';
 
 export type ManualEventRepetition = 'semester' | 'custom_date' | 'single';
 
@@ -60,12 +64,13 @@ export function notifyManualEventsChanged(): void {
 }
 
 /**
- * Calcola la data stimata di fine semestre universitario a Sapienza:
- * - Se ci troviamo nel I semestre (Settembre - Febbraio): fine ~ 28 Febbraio.
- * - Se ci troviamo nel II semestre (Marzo - Luglio): fine ~ 31 Luglio.
- * - Agosto: fine ~ 28 Febbraio dell'anno successivo.
+ * Restituisce la data di fine del semestre corrente basandosi sui cicli di lezioni
+ * del calendario didattico (in memoria), con fallback euristico se non ancora caricato.
  */
 export function getDefaultSemesterEndDate(fromDate: Date = new Date()): string {
+  const fromCalendar = getAcademicSemesterEndDate(getCachedAcademicCalendarSync(), fromDate);
+  if (fromCalendar) return fromCalendar;
+
   const year = fromDate.getFullYear();
   const month = fromDate.getMonth(); // 0 = Jan, 1 = Feb, ..., 11 = Dec
 

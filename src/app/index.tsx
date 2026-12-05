@@ -54,12 +54,13 @@ import {
   UNIFORM_MODAL_CARD_BORDER,
   MAX_CONTENT_WIDTH,
 } from "@/constants/theme";
-import { hasDateInfo } from "../utils/aiParser";
 import {
   AcademicCalendarData,
   fetchAcademicCalendar,
+  formatLectureCycleBannerText,
   getAcademicPeriodStatus,
   getCachedAcademicCalendarSync,
+  getCurrentLectureCycle,
 } from "../utils/academicCalendar";
 import { ACCENT_COLORS, getSubjectColor, getManualSubjectColor } from "../utils/subjectColors";
 import {
@@ -1257,6 +1258,10 @@ export default function ScheduleScreen() {
     () => getAcademicPeriodStatus(academicCalendar, schedule?.info?.semester),
     [academicCalendar, schedule?.info?.semester],
   );
+  const lectureCycleBannerText = useMemo(
+    () => formatLectureCycleBannerText(getCurrentLectureCycle(academicCalendar)),
+    [academicCalendar],
+  );
 
   const isCurrentClass = useCallback(
     (cls: ClassEvent, dayIdx: number) => {
@@ -1554,17 +1559,15 @@ export default function ScheduleScreen() {
                   ? `Anteprima ${academicStatus.scheduleSemesterNumber ? `${academicStatus.scheduleSemesterNumber}° Semestre` : "prossimo semestre"} · Lezioni dal ${academicStatus.scheduleStartDisplay}${academicStatus.scheduleStartsInDays ? ` (tra ${academicStatus.scheduleStartsInDays}g)` : ""}`
                   : academicStatus.scheduleRelation === "archive"
                     ? `Lezioni concluse · Orario consultabile sotto${academicStatus.nextPeriod ? ` · ${academicStatus.nextPeriod.label} dal ${academicStatus.nextPeriod.startDisplay}` : ""}`
-                    : schedule?.info?.semester && hasDateInfo(schedule.info.semester)
-                      ? schedule.info.semester
-                      : academicStatus.nextPeriod
-                        ? `${academicStatus.nextPeriod.label} dal ${academicStatus.nextPeriod.startDisplay}`
-                        : "Nessuna lezione attiva oggi"}
+                    : academicStatus.nextPeriod
+                      ? `${academicStatus.nextPeriod.label} dal ${academicStatus.nextPeriod.startDisplay}`
+                      : lectureCycleBannerText || "Nessuna lezione attiva oggi"}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={15} color="#71717a" style={{ marginLeft: 6 }} />
           </TouchableOpacity>
         </View>
-      ) : schedule?.info?.semester && hasDateInfo(schedule.info.semester) ? (
+      ) : lectureCycleBannerText ? (
         <View style={styles.centeredCardContainer}>
           <TouchableOpacity
             activeOpacity={0.78}
@@ -1575,9 +1578,9 @@ export default function ScheduleScreen() {
               <Ionicons name="calendar" size={16} color="#ffffff" />
             </View>
             <View style={styles.semesterContent}>
-              <Text style={[styles.semesterTitle, { color: theme.accent }]}>CALENDARIO DIDATTICO</Text>
+              <Text style={[styles.semesterTitle, { color: theme.accent }]}>CALENDARIO ACCADEMICO</Text>
               <Text style={styles.semesterValue} numberOfLines={2}>
-                {schedule.info.semester}
+                {lectureCycleBannerText}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={15} color="#71717a" style={{ marginLeft: 6 }} />
@@ -2027,7 +2030,6 @@ export default function ScheduleScreen() {
         visible={manualModalVisible}
         editingEvent={editingManualEvent}
         initialDayIndex={selectedDay}
-        semesterText={schedule?.info?.semester}
         tabUrl={selectedTab?.url}
         channelName={selectedTab?.name}
         existingEvents={manualEvents}

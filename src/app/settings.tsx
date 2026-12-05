@@ -51,7 +51,6 @@ import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
-import { AcademicCalendarModal } from "../components/AcademicCalendarModal";
 import { AlarmsConfigModal } from "../components/AlarmsConfigModal";
 import { CommuterConfigModal } from "../components/CommuterConfigModal";
 import { CourseDownloadView } from "../components/CourseDownloadView";
@@ -66,12 +65,6 @@ import { StudentInfoModal } from "../components/StudentInfoModal";
 import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
 import { parseTabHierarchy } from "../components/YearChannelSelector";
 import { CommuterConfig } from "../types/commuter";
-import {
-  AcademicCalendarData,
-  fetchAcademicCalendar,
-  getAcademicPeriodStatus,
-  getCachedAcademicCalendarSync,
-} from "../utils/academicCalendar";
 import { FriendsSnapshot } from "../types/commuterRoom";
 import {
   ensureMyFriendProfile,
@@ -563,27 +556,6 @@ export default function ProfiloScreen() {
     degreesLengthRef.current = degrees.length;
   }, [degrees.length]);
   const [courseModalVisible, setCourseModalVisible] = useState(false);
-  const [academicCalendar, setAcademicCalendar] =
-    useState<AcademicCalendarData | null>(() => getCachedAcademicCalendarSync());
-  const [academicCalendarModalVisible, setAcademicCalendarModalVisible] =
-    useState(false);
-
-  useEffect(() => {
-    let active = true;
-    fetchAcademicCalendar()
-      .then((cal) => {
-        if (active) setAcademicCalendar(cal);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const academicStatus = useMemo(
-    () => getAcademicPeriodStatus(academicCalendar),
-    [academicCalendar],
-  );
   const [channelModalVisible, setChannelModalVisible] = useState(false);
   const [selectedTabForSpecifiche, setSelectedTabForSpecifiche] =
     useState<Tab | null>(null);
@@ -3300,70 +3272,6 @@ export default function ProfiloScreen() {
             <Text style={styles.rowTitle}>Specifiche</Text>
             <Text style={styles.rowDetail} numberOfLines={1}>
               {defaultTabLabel}
-            </Text>
-            <Ionicons name="chevron-forward" size={15} color="#48484a" />
-          </TouchableOpacity>
-
-          <View style={styles.separator} />
-
-          {/* Riga 3: Calendario Accademico (Lezioni, Sessioni Esami, Lauree) */}
-          <TouchableOpacity
-            style={styles.tableRow}
-            activeOpacity={0.7}
-            onPress={() => setAcademicCalendarModalVisible(true)}
-          >
-            <View
-              style={[
-                styles.iconBox,
-                {
-                  backgroundColor:
-                    academicStatus.kind === "exam_session"
-                      ? "rgba(245, 158, 11, 0.16)"
-                      : academicStatus.kind === "suspension" ||
-                          academicStatus.kind === "holiday_break"
-                        ? "rgba(56, 189, 248, 0.16)"
-                        : theme.subtle,
-                  borderColor:
-                    academicStatus.kind === "exam_session"
-                      ? "rgba(245, 158, 11, 0.35)"
-                      : academicStatus.kind === "suspension" ||
-                          academicStatus.kind === "holiday_break"
-                        ? "rgba(56, 189, 248, 0.35)"
-                        : theme.border,
-                },
-              ]}
-            >
-              <Ionicons
-                name={
-                  academicStatus.kind === "exam_session"
-                    ? "school-outline"
-                    : "calendar-outline"
-                }
-                size={16}
-                color={
-                  academicStatus.kind === "exam_session"
-                    ? "#f59e0b"
-                    : academicStatus.kind === "suspension" ||
-                        academicStatus.kind === "holiday_break"
-                      ? "#38bdf8"
-                      : theme.accent
-                }
-              />
-            </View>
-            <Text style={styles.rowTitle}>Calendario accademico</Text>
-            <Text
-              style={[
-                styles.rowDetail,
-                academicStatus.kind === "exam_session"
-                  ? { color: "#f59e0b", fontWeight: "600" }
-                  : academicStatus.kind === "suspension" ||
-                      academicStatus.kind === "holiday_break"
-                    ? { color: "#38bdf8", fontWeight: "600" }
-                    : null,
-              ]}
-              numberOfLines={1}
-            >
-              {academicStatus.shortBadge}
             </Text>
             <Ionicons name="chevron-forward" size={15} color="#48484a" />
           </TouchableOpacity>
@@ -6225,12 +6133,6 @@ export default function ProfiloScreen() {
         </View>
       </NativeSheetModal>
       )}
-      <AcademicCalendarModal
-        visible={academicCalendarModalVisible}
-        onClose={() => setAcademicCalendarModalVisible(false)}
-        calendar={academicCalendar}
-        onCalendarUpdated={setAcademicCalendar}
-      />
 
       {studentModalVisible && (
         <StudentInfoModal

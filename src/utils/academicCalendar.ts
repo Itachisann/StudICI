@@ -3,7 +3,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const ICI_STUDENTI_URL = 'https://ici.web.uniroma1.it/it/studenti-iscritti';
 export const ICI_CALENDAR_URL = 'https://ici.web.uniroma1.it/node/57';
-const CALENDAR_CACHE_KEY = 'academic_calendar_v3';
+const CALENDAR_CACHE_KEY = 'academic_calendar_v5';
+const SAPIENZA_CLOSURES_INDEX_URL = 'https://www.uniroma1.it/it/pagina/asilo-nido';
+const SAPIENZA_CLOSURES_URL_PATTERN = (year: number) =>
+  `https://www.uniroma1.it/it/pagina/calendario-chiusure-anno-${year}`;
 const CALENDAR_TTL_MS = 24 * 60 * 60 * 1000; // 24 ore
 
 export interface DateRangePeriod {
@@ -118,6 +121,12 @@ export function formatIsoDateShort(iso: string, includeYear = false): string {
   const day = parseInt(m[3], 10);
   const monthStr = SHORT_MONTH_NAMES[monthIdx] || m[2];
   return includeYear ? `${day} ${monthStr} ${year}` : `${day} ${monthStr}`;
+}
+
+export function formatIsoDateSlash(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
 export function diffDaysIso(fromIso: string, toIso: string): number {
@@ -269,9 +278,9 @@ export function buildSapienzaHolidays(
     });
 }
 
-function decodeHtmlEntities(str: string): string {
-  return str
-    .replace(/&nbsp;/gi, ' ')
+function decodeHtmlEntities(str: string, preserveNewlines = false): string {
+  const decoded = str
+    .replace(/&nbsp;|\u00a0/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&rsquo;|&#39;|&apos;/gi, "'")
     .replace(/&ldquo;|&rdquo;|&quot;/gi, '"')
@@ -284,9 +293,17 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&ograve;/gi, 'ò')
     .replace(/&ugrave;/gi, 'ù')
     .replace(/&deg;/gi, '°')
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(parseInt(code, 10)))
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(parseInt(code, 10)));
+
+  if (preserveNewlines) {
+    return decoded
+      .split(/\r?\n/)
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  return decoded.replace(/\s+/g, ' ').trim();
 }
 
 function stripTags(html: string): string {
@@ -301,8 +318,8 @@ function parseItalianDateToIso(raw: string, fallbackYear?: number): string | nul
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
 
-  // Formato numerico: DD/MM/YYYY o DD-MM-YYYY
-  const numMatch = clean.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/);
+  // Formato numerico: DD/MM/YYYY, DD-MM-YYYY o DD.MM.YYYY
+  const numMatch = clean.match(/\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/);
   if (numMatch) {
     const d = parseInt(numMatch[1], 10);
     const m = parseInt(numMatch[2], 10);
@@ -418,7 +435,10 @@ export function parseAcademicCalendarHtml(
     html
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]+>/g, '\n')
+      .replace(/<\/(p|li|div|tr|h\d|br)\s*>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+    true
   );
 
   const ayMatch =
@@ -663,6 +683,218 @@ const FALLBACK_CALENDAR_2026_2027: AcademicCalendarData = {
   holidays: buildSapienzaHolidays(2026, 2027, FALLBACK_SUSPENSIONS_2026_2027),
 };
 
+interface ParsedSapienzaClosures {
+  ranges: { label: string; startDate: string; endDate: string }[];
+  days: string[];
+}
+
+function discoverSapienzaClosuresUrlsFromIndexHtml(html: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = linkRegex.exec(html)) !== null) {
+    const href = match[1].trim();
+    const text = stripTags(match[2]).toLowerCase();
+    const hrefLower = href.toLowerCase();
+    if (
+      hrefLower.includes('calendario-chiusure') ||
+      (text.includes('calendario') && text.includes('chiusur') && !hrefLower.startsWith('#'))
+    ) {
+      const fullUrl = href.startsWith('http')
+        ? href
+        : `https://www.uniroma1.it${href.startsWith('/') ? '' : '/'}${href}`;
+      if (!seen.has(fullUrl)) {
+        seen.add(fullUrl);
+        urls.push(fullUrl);
+      }
+    }
+  }
+  return urls;
+}
+
+/**
+ * Estrae da una pagina "Calendario chiusure anno YYYY" di uniroma1.it i singoli giorni di chiusura (ponti)
+ * e i periodi (vacanze natalizie/estive), ignorando il testo non pertinente.
+ */
+export function parseSapienzaClosuresHtml(html: string): ParsedSapienzaClosures {
+  // Limita l'estrazione al corpo principale dell'articolo per evitare date in footer o sidebar
+  const bodyStart = html.indexOf('field-name-field-body');
+  let scopedHtml = html;
+  if (bodyStart !== -1) {
+    const endMarkers = ['group-box-destro-wrapper', 'class="a2a_kit', '</article>'];
+    let bodyEnd = html.length;
+    for (const marker of endMarkers) {
+      const idx = html.indexOf(marker, bodyStart);
+      if (idx !== -1 && idx < bodyEnd) bodyEnd = idx;
+    }
+    scopedHtml = html.slice(bodyStart, bodyEnd);
+  }
+
+  const text = decodeHtmlEntities(
+    scopedHtml
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<\/(p|li|div|tr|h\d)\s*>/gi, '\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+    true
+  );
+
+  const lines = text
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const ranges: ParsedSapienzaClosures['ranges'] = [];
+  const days: string[] = [];
+
+  const titleYearMatch =
+    text.match(/per\s+l['’]?\s*anno\s+(\d{4})/i) ||
+    html.match(/calendario\s+chiusure\s+(?:anno\s+)?(\d{4})/i);
+  const pageYear = titleYearMatch ? parseInt(titleYearMatch[1], 10) : undefined;
+
+  const rangeRe =
+    /(?:vacanze|chiusur[ae]|sospensione)\s+([a-zà-ù'\s]+?)\s+dal(?:l['’])?\s+([^\n;]+?)\s+al(?:l['’])?\s+(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}\s*°?\s+[a-z]+(?:\s+\d{4})?)/i;
+
+  for (const line of lines) {
+    if (/determinazione|aggiornamento|copyright|per\s+l['’]?\s*anno\s+\d{4}/i.test(line)) {
+      continue;
+    }
+
+    const r = line.match(rangeRe);
+    if (r) {
+      const endIso = parseItalianDateToIso(r[3].replace(/°/g, ''), pageYear);
+      const endYear = endIso ? parseInt(endIso.slice(0, 4), 10) : pageYear;
+      const startIso = parseItalianDateToIso(r[2].replace(/°/g, ''), endYear);
+      if (startIso && endIso) {
+        const kind = r[1].toLowerCase();
+        const label = kind.includes('natal')
+          ? 'Chiusura Natalizia'
+          : kind.includes('estiv')
+            ? 'Chiusura Estiva'
+            : kind.includes('pasqu')
+              ? 'Sospensione Pasquale'
+              : `Chiusura (${r[1].trim()})`;
+        ranges.push({
+          label,
+          startDate: startIso,
+          endDate: endIso,
+        });
+      }
+      continue;
+    }
+
+    // Singolo giorno / ponte (es. "1° giugno 2026", "7 dicembre 2026", "lunedì 7 dicembre 2026")
+    const cleanedLine = line.replace(/(\d{1,2})\s*°/g, '$1');
+    const dayIso = parseItalianDateToIso(cleanedLine, pageYear);
+    if (dayIso && !/\bdal\b|\bal\b/i.test(cleanedLine)) {
+      days.push(dayIso);
+    }
+  }
+  return { ranges, days };
+}
+
+/**
+ * Integra nel calendario i giorni di chiusura ufficiali Sapienza (ponti e vacanze) pubblicati
+ * nelle pagine "calendario-chiusure-anno-YYYY" (con discovery automatica da /it/pagina/asilo-nido)
+ * per gli anni coperti dall'A.A. Le pagine non ancora pubblicate (404) vengono ignorate e restano
+ * le chiusure derivate automaticamente.
+ */
+async function mergeOfficialSapienzaClosures(cal: AcademicCalendarData): Promise<AcademicCalendarData> {
+  const [startYear, endYear] = cal.academicYear.split('/').map((n) => parseInt(n, 10));
+  if (!startYear || !endYear) return cal;
+  const windowStart = `${startYear}-09-01`;
+  const windowEnd = `${endYear}-09-30`;
+
+  const candidateUrls = new Set<string>([
+    SAPIENZA_CLOSURES_URL_PATTERN(startYear),
+    SAPIENZA_CLOSURES_URL_PATTERN(endYear),
+  ]);
+
+  // Discovery aggiuntiva dalla pagina indice Uniroma1 in caso di cambio slug/URL nei prossimi anni
+  try {
+    const indexRes = await axios.get<string>(SAPIENZA_CLOSURES_INDEX_URL, { timeout: 6000 });
+    discoverSapienzaClosuresUrlsFromIndexHtml(indexRes.data).forEach((u) => {
+      candidateUrls.add(u);
+    });
+  } catch {}
+
+  const results = await Promise.all(
+    Array.from(candidateUrls).map(async (url) => {
+      try {
+        const res = await axios.get<string>(url, { timeout: 8000 });
+        return parseSapienzaClosuresHtml(res.data);
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const rangesMap = new Map<string, { label: string; startDate: string; endDate: string }>();
+  const daysSet = new Set<string>();
+  results.forEach((r) => {
+    r?.ranges.forEach((rng) => {
+      rangesMap.set(`${rng.startDate}|${rng.endDate}|${rng.label}`, rng);
+    });
+    r?.days.forEach((d) => daysSet.add(d));
+  });
+
+  const ranges = Array.from(rangesMap.values());
+  const days = Array.from(daysSet);
+  if (ranges.length === 0 && days.length === 0) return cal;
+
+  let suspensions = [...cal.suspensions];
+  ranges
+    .filter((r) => r.endDate >= windowStart && r.startDate <= windowEnd)
+    .forEach((r) => {
+      // Sostituisci l'eventuale chiusura derivata dello stesso tipo con quella ufficiale
+      suspensions = suspensions.filter(
+        (s) => !(s.id.startsWith('closure-') && s.label === r.label)
+      );
+      if (!suspensions.some((s) => s.startDate === r.startDate && s.endDate === r.endDate)) {
+        suspensions.push({
+          id: `official-${r.startDate}`,
+          label: r.label,
+          shortLabel: r.label,
+          startDate: r.startDate,
+          endDate: r.endDate,
+          startDisplay: formatIsoDateShort(r.startDate, true),
+          endDisplay: formatIsoDateShort(r.endDate, true),
+        });
+      }
+    });
+  suspensions.sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+  const baseHolidays = buildSapienzaHolidays(startYear, endYear, suspensions);
+  const bridgeHolidays: DateRangePeriod[] = days
+    .filter(
+      (iso) =>
+        iso >= windowStart &&
+        iso <= windowEnd &&
+        !baseHolidays.some((h) => h.startDate === iso) &&
+        !suspensions.some((s) => iso >= s.startDate && iso <= s.endDate)
+    )
+    .map((iso) => ({
+      id: `bridge-${iso}`,
+      label: 'Ponte · Chiusura Sapienza',
+      shortLabel: 'Ponte',
+      startDate: iso,
+      endDate: iso,
+      startDisplay: formatIsoDateShort(iso, true),
+      endDisplay: formatIsoDateShort(iso, true),
+      isHoliday: true,
+    }));
+
+  return {
+    ...cal,
+    suspensions,
+    holidays: [...baseHolidays, ...bridgeHolidays].sort((a, b) =>
+      a.startDate.localeCompare(b.startDate)
+    ),
+  };
+}
+
 let memoryCalendarCache: AcademicCalendarData | null = null;
 let inflightCalendarPromise: Promise<AcademicCalendarData> | null = null;
 
@@ -764,6 +996,9 @@ export async function fetchAcademicCalendar(forceRefresh = false): Promise<Acade
         }
 
         if (chosen.lectures.length > 0 || chosen.examSessions.length > 0) {
+          try {
+            chosen = await mergeOfficialSapienzaClosures(chosen);
+          } catch {}
           memoryCalendarCache = chosen;
           AsyncStorage.setItem(CALENDAR_CACHE_KEY, JSON.stringify(chosen)).catch(() => {});
           return chosen;
@@ -1033,4 +1268,51 @@ export function getAcademicPeriodStatus(
     scheduleStartDisplay: schedMeta.startDate ? formatIsoDateShort(schedMeta.startDate) : undefined,
     scheduleStartsInDays,
   };
+}
+
+/**
+ * Restituisce il ciclo di lezioni corrente (o prossimo imminente se siamo in pausa/sessione
+ * tra due semestri, oppure l'ultimo concluso a fine anno accademico) dal calendario didattico.
+ */
+export function getCurrentLectureCycle(
+  calendar: AcademicCalendarData | null,
+  nowDate: Date = new Date()
+): DateRangePeriod | null {
+  if (!calendar || !Array.isArray(calendar.lectures) || calendar.lectures.length === 0) {
+    return null;
+  }
+  const todayIso = formatLocalIsoDate(nowDate);
+  const sorted = [...calendar.lectures].sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const active = sorted.find((p) => todayIso >= p.startDate && todayIso <= p.endDate);
+  if (active) return active;
+  const upcoming = sorted.find((p) => p.startDate > todayIso);
+  if (upcoming) return upcoming;
+  return sorted[sorted.length - 1] || null;
+}
+
+/**
+ * Formatta un ciclo di lezioni nel formato standard della card "CALENDARIO DIDATTICO":
+ * es. "1° Semestre · Lezioni dal 24/09/2026 al 22/12/2026".
+ */
+export function formatLectureCycleBannerText(cycle: DateRangePeriod | null): string {
+  if (!cycle) return '';
+  return `${cycle.label} · Lezioni dal ${formatIsoDateSlash(cycle.startDate)} al ${formatIsoDateSlash(cycle.endDate)}`;
+}
+
+/**
+ * Restituisce la data di fine del semestre corrente (o prossimo imminente) in formato YYYY-MM-DD
+ * basandosi esclusivamente sui cicli di lezioni del calendario didattico.
+ */
+export function getAcademicSemesterEndDate(
+  calendar: AcademicCalendarData | null,
+  nowDate: Date = new Date()
+): string | null {
+  const cal = calendar || memoryCalendarCache;
+  if (!cal || !Array.isArray(cal.lectures) || cal.lectures.length === 0) return null;
+  const todayIso = formatLocalIsoDate(nowDate);
+  const cycle = getCurrentLectureCycle(cal, nowDate);
+  if (cycle && cycle.endDate >= todayIso) {
+    return cycle.endDate;
+  }
+  return null;
 }

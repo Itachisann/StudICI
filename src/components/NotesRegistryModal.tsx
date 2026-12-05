@@ -59,7 +59,20 @@ const formatDayTitle = (dayIndex?: number, dateStr?: string): string => {
   if (dateStr) {
     try {
       const [, m, d] = dateStr.split('-').map(Number);
-      const months = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
+      const months = [
+        'Gennaio',
+        'Febbraio',
+        'Marzo',
+        'Aprile',
+        'Maggio',
+        'Giugno',
+        'Luglio',
+        'Agosto',
+        'Settembre',
+        'Ottobre',
+        'Novembre',
+        'Dicembre',
+      ];
       const dayName = typeof dayIndex === 'number' && DAYS_NAMES[dayIndex] ? DAYS_NAMES[dayIndex] : '';
       return `${dayName ? `${dayName} ` : ''}${d} ${months[m - 1]}`;
     } catch {}

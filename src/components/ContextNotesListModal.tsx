@@ -65,7 +65,20 @@ export const ContextNotesListModal: React.FC<ContextNotesListModalProps> = ({
     if (!dateStr) return '';
     try {
       const [, m, d] = dateStr.split('-').map(Number);
-      const months = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
+      const months = [
+        'Gennaio',
+        'Febbraio',
+        'Marzo',
+        'Aprile',
+        'Maggio',
+        'Giugno',
+        'Luglio',
+        'Agosto',
+        'Settembre',
+        'Ottobre',
+        'Novembre',
+        'Dicembre',
+      ];
       return `${dayName ? `${dayName} ` : ''}${d} ${months[m - 1]}`;
     } catch {
       return dateStr;
@@ -131,11 +144,21 @@ export const ContextNotesListModal: React.FC<ContextNotesListModalProps> = ({
         isPastReminder = d.getTime() <= nowTs;
         const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         const dayNum = d.getDate();
-        const monthShort = [
-          'Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu',
-          'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic',
+        const monthName = [
+          'Gennaio',
+          'Febbraio',
+          'Marzo',
+          'Aprile',
+          'Maggio',
+          'Giugno',
+          'Luglio',
+          'Agosto',
+          'Settembre',
+          'Ottobre',
+          'Novembre',
+          'Dicembre',
         ][d.getMonth()];
-        reminderDateFormatted = `${dayNum} ${monthShort} • ${timeStr}`;
+        reminderDateFormatted = `${dayNum} ${monthName} • ${timeStr}`;
       } catch {}
     }
 

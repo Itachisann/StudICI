@@ -88,6 +88,20 @@ export interface NoteEditModalProps {
 }
 
 const DAYS_NAMES = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
+const MONTH_NAMES = [
+  'Gennaio',
+  'Febbraio',
+  'Marzo',
+  'Aprile',
+  'Maggio',
+  'Giugno',
+  'Luglio',
+  'Agosto',
+  'Settembre',
+  'Ottobre',
+  'Novembre',
+  'Dicembre',
+];
 
 const formatReminderTargetPretty = (d: Date): string => {
   try {
@@ -107,8 +121,7 @@ const formatReminderTargetPretty = (d: Date): string => {
     if (isTomorrow) return 'Domani';
 
     const dayName = DAYS_NAMES[(d.getDay() + 6) % 7];
-    const months = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
-    return `${dayName} ${d.getDate()} ${months[d.getMonth()]}`;
+    return `${dayName} ${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
   } catch {
     return '';
   }
@@ -162,8 +175,7 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
     if (!dateStr) return '';
     try {
       const [, m, d] = dateStr.split('-').map(Number);
-      const months = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
-      return `${DAYS_NAMES[dayIndex]} ${d} ${months[m - 1]}`;
+      return `${DAYS_NAMES[dayIndex]} ${d} ${MONTH_NAMES[m - 1]}`;
     } catch {
       return dateStr;
     }
@@ -428,7 +440,7 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
       const d = new Date(reminderDisplayIso);
       const isPast = d.getTime() <= nowTs;
       const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      const datePretty = `${d.getDate()} ${['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'][d.getMonth()]}`;
+      const datePretty = `${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
       reminderPreviewText = `${datePretty} alle ore ${timeStr}${isPast ? ' (Orario già trascorso)' : ''}`;
     } catch {}
   }

@@ -5990,9 +5990,9 @@ export default function ViaggioScreen() {
                                     paddingHorizontal: 8,
                                     paddingVertical: 5,
                                     borderRadius: 9,
-                                    backgroundColor: "rgba(56, 189, 248, 0.13)",
-                                    borderWidth: 1,
-                                    borderColor: "rgba(56, 189, 248, 0.38)",
+                                    backgroundColor: "#191f2e",
+                                    borderWidth: 1.5,
+                                    borderColor: "rgba(96, 165, 250, 0.45)",
                                     gap: 5,
                                     maxWidth: "100%",
                                   }}
@@ -6000,13 +6000,13 @@ export default function ViaggioScreen() {
                                   <Ionicons
                                     name="sparkles"
                                     size={11}
-                                    color="#38bdf8"
+                                    color="#60a5fa"
                                   />
                                   <Text
                                     style={{
                                       fontSize: 10.5,
                                       fontWeight: "700",
-                                      color: "#7dd3fc",
+                                      color: "#93c5fd",
                                     }}
                                     numberOfLines={1}
                                   >
@@ -9993,11 +9993,10 @@ export default function ViaggioScreen() {
                                                     paddingHorizontal: 8,
                                                     paddingVertical: 5,
                                                     borderRadius: 9,
-                                                    backgroundColor:
-                                                      "rgba(56, 189, 248, 0.13)",
-                                                    borderWidth: 1,
+                                                    backgroundColor: "#191f2e",
+                                                    borderWidth: 1.5,
                                                     borderColor:
-                                                      "rgba(56, 189, 248, 0.38)",
+                                                      "rgba(96, 165, 250, 0.45)",
                                                     gap: 5,
                                                     maxWidth: "100%",
                                                   }}
@@ -10005,13 +10004,13 @@ export default function ViaggioScreen() {
                                                   <Ionicons
                                                     name="sparkles"
                                                     size={11}
-                                                    color="#38bdf8"
+                                                    color="#60a5fa"
                                                   />
                                                   <Text
                                                     style={{
                                                       fontSize: 10.5,
                                                       fontWeight: "700",
-                                                      color: "#7dd3fc",
+                                                      color: "#93c5fd",
                                                     }}
                                                     numberOfLines={1}
                                                   >
