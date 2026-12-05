@@ -151,6 +151,39 @@ const CURATED_LINE_PALETTE = [
   '#2563eb',
 ];
 
+// Cache in-memory delle corse live osservate di recente per tratta (TTL 90 min):
+// impedisce che un mezzo appena partito (es. 492 o linee circolari) sparisca da tutte le liste
+// quando Transitous/GTFS-RT lo rimuove dal feed o pastDepUrl satura numItineraries.
+const OBSERVED_LIVE_DEPARTURES_TTL_MS = 90 * 60 * 1000;
+const observedLiveDeparturesCache = new Map<
+  string,
+  { savedAt: number; item: TransitDepartureItem }[]
+>();
+
+function makeObservedDepKey(dep: TransitDepartureItem): string {
+  return `${dep.line.trim().toLowerCase()}|${(dep.scheduledTime || dep.estimatedTime || '').trim()}`;
+}
+
+function recordObservedLiveDepartures(
+  routeKey: string,
+  items: TransitDepartureItem[],
+): void {
+  if (!routeKey || items.length === 0) return;
+  const nowMs = Date.now();
+  const prev = (observedLiveDeparturesCache.get(routeKey) || []).filter(
+    (e) => nowMs - e.savedAt < OBSERVED_LIVE_DEPARTURES_TTL_MS,
+  );
+  const byKey = new Map<string, { savedAt: number; item: TransitDepartureItem }>();
+  for (const e of prev) {
+    byKey.set(makeObservedDepKey(e.item), e);
+  }
+  for (const dep of items) {
+    byKey.set(makeObservedDepKey(dep), { savedAt: nowMs, item: dep });
+  }
+  const merged = Array.from(byKey.values()).slice(-40);
+  observedLiveDeparturesCache.set(routeKey, merged);
+}
+
 // Cache in-memory + persistente per le direzioni reali (capolinea di giro) delle linee circolari/anello GTFS
 const circularTurnaroundCache = new Map<string, string>();
 const circularTurnaroundInFlight = new Map<string, Promise<string>>();
@@ -1192,6 +1225,13 @@ function formatIsoToHHMM(isoStr?: string): string {
   }
 }
 
+function formatLocalIsoDate(d: Date): string {
+  const yy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
 function resolveDateWithDayOffset(targetDate?: string, dayOffset = 0): string {
   const base =
     targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
@@ -2113,7 +2153,7 @@ export async function getStationTransitBoard(options: {
     );
     const isQueryToday = (() => {
       if (!targetDate) return true;
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = formatLocalIsoDate(new Date());
       return targetDate.trim() === todayIso;
     })();
 
@@ -2138,18 +2178,21 @@ export async function getStationTransitBoard(options: {
     ]);
     const planUrl = `https://api.transitous.org/api/v5/plan?fromPlace=${effectiveOrigin.lat.toFixed(5)},${effectiveOrigin.lng.toFixed(5)}&toPlace=${effectiveDest.lat.toFixed(5)},${effectiveDest.lng.toFixed(5)}&time=${encodeURIComponent(queryIso)}${useArriveBy ? '&arriveBy=true' : ''}&numItineraries=20&detailedTransfers=false`;
 
-    // Query parallela dedicata alle corse precedenti (-30 min) così non satura i risultati futuri su corridoi frequenti
+    // Query parallela dedicata alle corse passate (-28 min, 25 itinerari): attiva SOLO in modalità live
+    // (anche in ritorno / arriveBy), così copre densamente anche i corridoi ad alta frequenza fino a 1 min fa
+    // senza saturare numItineraries su corse di 50-60 min prima.
     let pastDepUrl: string | null = null;
-    if (!fastTimingOnly && !useArriveBy && (isLiveContext || queryTimeForApi === 'now')) {
-      const anchorM = queryTimeForApi === 'now' ? nowMins : minDepMins;
+    if (!fastTimingOnly && (isLiveContext || queryTimeForApi === 'now')) {
+      const anchorM = nowMins;
       if (anchorM >= 0) {
-        const lookbackM = (anchorM - 30 + 1440) % 1440;
-        let pastDate = isLiveContext && queryTimeForApi === 'now' ? undefined : targetDate;
-        if (anchorM < 30) {
+        const lookbackOffset = 28;
+        const lookbackM = (anchorM - lookbackOffset + 1440) % 1440;
+        let pastDate = undefined;
+        if (anchorM < lookbackOffset) {
           pastDate = resolveDateWithDayOffset(pastDate, -1);
         }
         const pastIso = buildQueryIsoTime(pastDate, minsToHHMM(lookbackM));
-        pastDepUrl = `https://api.transitous.org/api/v5/plan?fromPlace=${effectiveOrigin.lat.toFixed(5)},${effectiveOrigin.lng.toFixed(5)}&toPlace=${effectiveDest.lat.toFixed(5)},${effectiveDest.lng.toFixed(5)}&time=${encodeURIComponent(pastIso)}&numItineraries=12&detailedTransfers=false`;
+        pastDepUrl = `https://api.transitous.org/api/v5/plan?fromPlace=${effectiveOrigin.lat.toFixed(5)},${effectiveOrigin.lng.toFixed(5)}&toPlace=${effectiveDest.lat.toFixed(5)},${effectiveDest.lng.toFixed(5)}&time=${encodeURIComponent(pastIso)}&numItineraries=25&detailedTransfers=false`;
       }
     }
 
@@ -2479,7 +2522,7 @@ export async function getStationTransitBoard(options: {
       const nowClockDate = new Date();
       const nowClockMins =
         nowClockDate.getHours() * 60 + nowClockDate.getMinutes();
-      const todayIsoStr = nowClockDate.toISOString().slice(0, 10);
+      const todayIsoStr = formatLocalIsoDate(nowClockDate);
       const isTargetDayToday =
         resolvedTripDate.toDateString() === nowClockDate.toDateString();
 
@@ -3100,7 +3143,7 @@ export async function getStationTransitBoard(options: {
               ? signedClockDiffMins(nowClockMins, refCheckM)
               : 9999;
           const isWithinLiveTrafficWindow =
-            isTargetDayToday && diffFromNowM >= -35 && diffFromNowM <= 65;
+            isTargetDayToday && diffFromNowM >= -35 && diffFromNowM <= 75;
 
           const fluency = analyzeTransitRouteFluency({
             mode: tlMode,
@@ -3271,29 +3314,72 @@ export async function getStationTransitBoard(options: {
         const isRealtimeFeed = transferLegDetails.some((l) => Boolean(l.isLive));
         const isLive = isRealtimeFeed;
 
-        const totalLiveDelayMins = transferLegDetails.reduce(
-          (acc, l) => acc + (l.liveDelayMinutes || 0),
-          0
-        );
-        const totalTrafficDelayMins = transferLegDetails.reduce(
-          (acc, l) => acc + (l.trafficDelayMinutes || 0),
-          0
-        );
-        const depTrafficMins = isRealtimeFeed
-          ? 0
-          : Math.max(0, signedClockDiffMins(schedDepMins, estDepMins));
-        const rideTrafficMins = Math.max(0, totalTrafficDelayMins - depTrafficMins);
-
         const schedArrM = parseHHMMToMins(scheduledArrivalTime);
         const estArrM = parseHHMMToMins(arrivalTime);
-        const arrShiftMins =
+        const signedArrShiftMins =
           schedArrM >= 0 && estArrM >= 0
-            ? Math.max(0, signedClockDiffMins(schedArrM, estArrM))
+            ? signedClockDiffMins(schedArrM, estArrM)
             : 0;
-        const depShiftMins =
+        const signedDepShiftMins =
           schedDepMins >= 0 && estDepMins >= 0
-            ? Math.max(0, signedClockDiffMins(schedDepMins, estDepMins))
+            ? signedClockDiffMins(schedDepMins, estDepMins)
             : 0;
+
+        // Calcolo coerente e senza duplicazioni improprie tra singola tratta e soluzioni con cambio:
+        // - Ogni singola tratta (transferLegDetails[i]) conserva i propri liveDelayMinutes e trafficDelayMinutes esatti.
+        // - A livello di soluzione complessiva, il ritardo/anticipo e il traffico sono riconciliati con lo
+        //   scostamento reale di partenza/arrivo, evitando somme incoerenti (es. -6m tratta 1 + 4m tratta 2 = -2m
+        //   su una partenza anticipata di -6m, o live + traffico > ritardo reale di arrivo).
+        let totalTrafficDelayMins = 0;
+        let totalLiveDelayMins = 0;
+
+        if (transferLegDetails.length <= 1) {
+          totalLiveDelayMins = firstLegDetail?.liveDelayMinutes || 0;
+          totalTrafficDelayMins = Math.max(0, firstLegDetail?.trafficDelayMinutes || 0);
+        } else {
+          const rawTrafficSum = transferLegDetails.reduce(
+            (acc, l) => acc + Math.max(0, l.trafficDelayMinutes || 0),
+            0
+          );
+          // Non sommare traffico oltre lo scostamento effettivo di arrivo (se c'è ritardo netto)
+          totalTrafficDelayMins =
+            signedArrShiftMins > 0
+              ? Math.min(rawTrafficSum, signedArrShiftMins)
+              : signedArrShiftMins < 0
+                ? 0
+                : rawTrafficSum;
+
+          if (isRealtimeFeed) {
+            if (signedArrShiftMins > 0) {
+              // Quota live netta = scostamento arrivo complessivo meno la quota traffico
+              const netLive = signedArrShiftMins - totalTrafficDelayMins;
+              totalLiveDelayMins =
+                netLive > 0
+                  ? netLive
+                  : signedDepShiftMins !== 0
+                    ? signedDepShiftMins
+                    : 0;
+            } else if (signedArrShiftMins < 0) {
+              // Arrivo netto in anticipo
+              totalLiveDelayMins = signedArrShiftMins;
+            } else if (signedDepShiftMins !== 0) {
+              // Arrivo invariato (assorbito dall'attesa al cambio), ma partenza spostata
+              totalLiveDelayMins = signedDepShiftMins;
+            } else {
+              totalLiveDelayMins = 0;
+            }
+          } else {
+            totalLiveDelayMins = 0;
+          }
+        }
+
+        const depTrafficMins = isRealtimeFeed
+          ? 0
+          : Math.max(0, signedDepShiftMins);
+        const rideTrafficMins = Math.max(0, totalTrafficDelayMins - depTrafficMins);
+
+        const arrShiftMins = Math.max(0, signedArrShiftMins);
+        const depShiftMins = Math.max(0, signedDepShiftMins);
         const delayMins = Math.max(arrShiftMins, depShiftMins, totalTrafficDelayMins);
 
         const fluencyRank: Record<'scorrevole' | 'moderato' | 'rallentamenti' | 'intenso', number> = {
@@ -3304,10 +3390,16 @@ export async function getStationTransitBoard(options: {
         };
         let worstFluency: 'scorrevole' | 'moderato' | 'rallentamenti' | 'intenso' = 'scorrevole';
         let worstCondition = firstLegDetail?.trafficCondition || '';
+        let worstTrafficMins = -1;
         for (const l of transferLegDetails) {
           const st = l.trafficFluency || 'scorrevole';
-          if (fluencyRank[st] > fluencyRank[worstFluency]) {
+          const lTraffic = Math.max(0, l.trafficDelayMinutes || 0);
+          if (
+            fluencyRank[st] > fluencyRank[worstFluency] ||
+            (fluencyRank[st] === fluencyRank[worstFluency] && lTraffic > worstTrafficMins)
+          ) {
             worstFluency = st;
+            worstTrafficMins = lTraffic;
             worstCondition = l.trafficCondition || worstCondition;
           }
         }
@@ -3503,12 +3595,44 @@ export async function getStationTransitBoard(options: {
       // tenendo sempre conto del tempo reale a piedi fino alla fermata di salita (walkBeforeMinutes).
       let filteredPending = candidatePending;
       let pastPending: typeof candidatePending = [];
+      let resolvedDynamicPastWindowMins = 15;
       const isNowQuery = isLiveContext || targetTime === 'now';
-      if (minDepMins > 0 || isNowQuery) {
-        const filterRefMins = isNowQuery ? nowMins : minDepMins;
+      const hasPastAnchor = minDepMins > 0 || isNowQuery || constraintMins > 0;
+      if (hasPastAnchor) {
+        const filterRefMins = isNowQuery
+          ? nowMins
+          : minDepMins > 0
+            ? minDepMins
+            : Math.max(0, constraintMins - 30);
         const effectiveMinOrigin = isNowQuery
           ? Math.max(nowMins, minDepMins > 0 ? unwrapMinutesFromRef(minDepMins, nowMins) : 0)
-          : minDepMins;
+          : minDepMins > 0
+            ? minDepMins
+            : Math.max(0, constraintMins - 30);
+
+        // Finestra dinamica per "Corse passate": parte da 15 minuti e si estende automaticamente
+        // fino alla durata massima effettiva delle corse della fascia (considerando ritardi e orario di arrivo).
+        let maxEffectiveDurationMins = 15;
+        for (const item of candidatePending) {
+          const baseTripMins = Math.max(
+            item.draft.totalDoorToDoorMinutes || 0,
+            item.draft.durationMinutes || 0,
+            item.draft.inVehicleMinutes || 0
+          );
+          const extraDelayMins = Math.max(
+            0,
+            item.draft.delayMinutes || 0,
+            item.draft.liveDelayMinutes || 0,
+            item.draft.trafficDelayMinutes || 0
+          );
+          const effectiveSpan = baseTripMins + extraDelayMins;
+          if (effectiveSpan > maxEffectiveDurationMins) {
+            maxEffectiveDurationMins = effectiveSpan;
+          }
+        }
+        const dynamicPastWindowMins = Math.min(90, Math.max(15, maxEffectiveDurationMins));
+        resolvedDynamicPastWindowMins = dynamicPastWindowMins;
+
         const afterMinDep: typeof candidatePending = [];
         const pastLookback: typeof candidatePending = [];
         for (const item of candidatePending) {
@@ -3517,21 +3641,48 @@ export async function getStationTransitBoard(options: {
             filterRefMins
           );
           if (depM < 0) continue;
+          const arrStr = item.draft.arrivalTime || item.draft.alightingTime;
+          const rawArrM = parseHHMMToMins(arrStr);
+          const arrM =
+            rawArrM >= 0
+              ? unwrapMinutesFromRef(rawArrM, filterRefMins)
+              : depM + Math.max(5, item.draft.durationMinutes || 10);
           const leaveM = depM - (item.draft.walkBeforeMinutes || 0);
           const isDelayedPendingArrival = Boolean(
             (item.draft.delayMinutes > 0 || (item.draft.liveDelayMinutes ?? 0) > 0) &&
               depM >= effectiveMinOrigin
           );
-          if (leaveM >= effectiveMinOrigin || isDelayedPendingArrival) {
+          // In live (isNowQuery) una corsa passa in "Corse passate" solo quando il mezzo è effettivamente
+          // partito dalla fermata (depM < effectiveMinOrigin), non in anticipo per il walkBeforeMinutes.
+          const isStillUpcoming = isNowQuery
+            ? depM >= effectiveMinOrigin
+            : leaveM >= effectiveMinOrigin || isDelayedPendingArrival;
+          if (isStillUpcoming) {
             afterMinDep.push(item);
-          } else if (isNowQuery && depM >= effectiveMinOrigin - 30) {
+          } else if (
+            isNowQuery &&
+            (depM >= effectiveMinOrigin - dynamicPastWindowMins ||
+              arrM >= effectiveMinOrigin)
+          ) {
             pastLookback.push(item);
           }
         }
         if (afterMinDep.length > 0) {
           filteredPending = afterMinDep;
         }
-        pastPending = pastLookback.slice(0, 10);
+        // Prende le ultime 12 corse passate più recenti (poi ordinate meno recente -> più recente)
+        pastLookback.sort((a, b) => {
+          const aM = unwrapMinutesFromRef(
+            parseHHMMToMins(a.draft.estimatedTime || a.draft.scheduledTime),
+            filterRefMins
+          );
+          const bM = unwrapMinutesFromRef(
+            parseHHMMToMins(b.draft.estimatedTime || b.draft.scheduledTime),
+            filterRefMins
+          );
+          return bM - aM;
+        });
+        pastPending = pastLookback.slice(0, 12);
       }
 
       const resolveHeadsignsForItems = async (
@@ -3573,13 +3724,55 @@ export async function getStationTransitBoard(options: {
         );
       };
 
-      // Risolve in parallelo la direzione reale per corse future e corse passate negli ultimi 30 minuti
-      const [finalDepartures, pastDepartures] = await Promise.all([
+      // Risolve in parallelo la direzione reale per corse future e corse passate
+      const [finalDepartures, resolvedPastDepartures] = await Promise.all([
         resolveHeadsignsForItems(filteredPending),
         pastPending.length > 0
           ? resolveHeadsignsForItems(pastPending)
           : Promise.resolve([]),
       ]);
+
+      // In modalità live, integra in "Corse passate" anche eventuali mezzi osservati live negli ultimi minuti
+      // che sono appena partiti e non compaiono più nei risultati API (es. 492 o linee circolari),
+      // preservandone l'ultimo stato live reale fino al loro arrivo / finestra dinamica.
+      const pastDepartures: TransitDepartureItem[] = [...resolvedPastDepartures];
+      if (isNowQuery) {
+        const nowMs = Date.now();
+        const existingKeys = new Set<string>([
+          ...finalDepartures.map(makeObservedDepKey),
+          ...pastDepartures.map(makeObservedDepKey),
+        ]);
+        const cachedObserved = (observedLiveDeparturesCache.get(baseCacheKey) || []).filter(
+          (e) => nowMs - e.savedAt < OBSERVED_LIVE_DEPARTURES_TTL_MS,
+        );
+        for (const entry of cachedObserved) {
+          const dep = entry.item;
+          const k = makeObservedDepKey(dep);
+          if (existingKeys.has(k)) continue;
+          const depM = unwrapMinutesFromRef(
+            parseHHMMToMins(dep.estimatedTime || dep.scheduledTime),
+            nowMins,
+          );
+          if (depM < 0 || depM >= nowMins) continue;
+          const rawArrM = parseHHMMToMins(dep.arrivalTime || dep.alightingTime);
+          const arrM =
+            rawArrM >= 0
+              ? unwrapMinutesFromRef(rawArrM, nowMins)
+              : depM + Math.max(5, dep.durationMinutes || 10);
+          if (
+            depM >= nowMins - resolvedDynamicPastWindowMins ||
+            arrM >= nowMins
+          ) {
+            pastDepartures.push(dep);
+            existingKeys.add(k);
+          }
+        }
+        // Aggiorna l'archivio sessione con tutti i mezzi live appena osservati
+        recordObservedLiveDepartures(baseCacheKey, [
+          ...finalDepartures,
+          ...pastDepartures,
+        ]);
+      }
 
       const sortClockRef = isLiveContext
         ? nowMins
@@ -3590,12 +3783,13 @@ export async function getStationTransitBoard(options: {
             : nowMins;
 
       if (pastDepartures.length > 1) {
+        // Ordina "Corse passate" dalla meno recente alla più recente (ordine cronologico crescente)
         pastDepartures.sort((a, b) => {
           const aTimeStr = a.estimatedTime || a.scheduledTime;
           const bTimeStr = b.estimatedTime || b.scheduledTime;
           const aDep = unwrapMinutesFromRef(parseHHMMToMins(aTimeStr), sortClockRef);
           const bDep = unwrapMinutesFromRef(parseHHMMToMins(bTimeStr), sortClockRef);
-          return bDep - aDep;
+          return aDep - bDep;
         });
       }
 
@@ -3747,7 +3941,7 @@ function compactDepartureForRecentStorage(dep: TransitDepartureItem): TransitDep
 
 function pruneExpiredRecentEntries(entries: RecentTransitEntry[]): RecentTransitEntry[] {
   const now = Date.now();
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = formatLocalIsoDate(new Date());
   return entries.filter(
     (e) =>
       e &&
@@ -3802,7 +3996,7 @@ export async function recordRecentTransitDeparture(
   departure: TransitDepartureItem
 ): Promise<RecentTransitEntry[]> {
   const tripKey = buildRecentTripKey(stationName, destinationName);
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = formatLocalIsoDate(new Date());
   const sig = getDepartureMatchSignature(departure);
   const all = await loadAllRecentEntries();
 

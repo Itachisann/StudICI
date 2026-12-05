@@ -9,7 +9,12 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { CARD_RADIUS, UNIFORM_MODAL_BG } from "@/constants/theme";
+import {
+  CARD_RADIUS,
+  UNIFORM_MODAL_BG,
+  UNIFORM_MODAL_CARD_BG,
+  UNIFORM_MODAL_CARD_BORDER,
+} from "@/constants/theme";
 import { NativeSheetModal } from "./NativeSheetModal";
 
 interface StudentInfoModalProps {
@@ -149,11 +154,11 @@ const styles = StyleSheet.create({
     marginTop: 22,
   },
   groupedCard: {
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     overflow: "hidden",
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   inputRow: {
     flexDirection: "row",

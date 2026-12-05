@@ -1,4 +1,9 @@
-import { AppTheme, CARD_RADIUS } from "@/constants/theme";
+import {
+  AppTheme,
+  CARD_RADIUS,
+  UNIFORM_MODAL_CARD_BG,
+  UNIFORM_MODAL_CARD_BORDER,
+} from "@/constants/theme";
 import { DisruptionCategory, DisruptionEvent } from "@/types/disruptions";
 import {
   formatDisruptionModalTimeWindow,
@@ -1501,10 +1506,10 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   card: {
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     padding: 14,
     marginBottom: 10,
   },

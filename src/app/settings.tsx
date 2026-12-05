@@ -2,6 +2,8 @@ import {
   AppTheme,
   CARD_RADIUS,
   UNIFORM_MODAL_BG,
+  UNIFORM_MODAL_CARD_BG,
+  UNIFORM_MODAL_CARD_BORDER,
   UNIFORM_SCREEN_BG,
 } from "@/constants/theme";
 import { useTheme } from "@/context/ThemeContext";
@@ -13,6 +15,7 @@ import * as Clipboard from "expo-clipboard";
 import Constants, { ExecutionEnvironment } from "expo-constants";
 import { useIsFocused } from "@react-navigation/native";
 import { router, useFocusEffect } from "expo-router";
+import { INPUT_TEXT_STYLE } from "@/constants/inputField";
 import * as Sharing from "expo-sharing";
 import * as WebBrowser from "expo-web-browser";
 import {
@@ -48,6 +51,7 @@ import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
+import { AcademicCalendarModal } from "../components/AcademicCalendarModal";
 import { AlarmsConfigModal } from "../components/AlarmsConfigModal";
 import { CommuterConfigModal } from "../components/CommuterConfigModal";
 import { CourseDownloadView } from "../components/CourseDownloadView";
@@ -62,6 +66,12 @@ import { StudentInfoModal } from "../components/StudentInfoModal";
 import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
 import { parseTabHierarchy } from "../components/YearChannelSelector";
 import { CommuterConfig } from "../types/commuter";
+import {
+  AcademicCalendarData,
+  fetchAcademicCalendar,
+  getAcademicPeriodStatus,
+  getCachedAcademicCalendarSync,
+} from "../utils/academicCalendar";
 import { FriendsSnapshot } from "../types/commuterRoom";
 import {
   ensureMyFriendProfile,
@@ -349,7 +359,7 @@ function CalendarAlertSection({
         )}
       </View>
 
-      <View style={styles.groupedCard}>
+      <View style={styles.modalGroupedCard}>
         {options.map((opt, idx) => {
           const isSelected = config.alertType === opt.type;
           const isLastOption = idx === options.length - 1;
@@ -553,6 +563,27 @@ export default function ProfiloScreen() {
     degreesLengthRef.current = degrees.length;
   }, [degrees.length]);
   const [courseModalVisible, setCourseModalVisible] = useState(false);
+  const [academicCalendar, setAcademicCalendar] =
+    useState<AcademicCalendarData | null>(() => getCachedAcademicCalendarSync());
+  const [academicCalendarModalVisible, setAcademicCalendarModalVisible] =
+    useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchAcademicCalendar()
+      .then((cal) => {
+        if (active) setAcademicCalendar(cal);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const academicStatus = useMemo(
+    () => getAcademicPeriodStatus(academicCalendar),
+    [academicCalendar],
+  );
   const [channelModalVisible, setChannelModalVisible] = useState(false);
   const [selectedTabForSpecifiche, setSelectedTabForSpecifiche] =
     useState<Tab | null>(null);
@@ -3272,6 +3303,70 @@ export default function ProfiloScreen() {
             </Text>
             <Ionicons name="chevron-forward" size={15} color="#48484a" />
           </TouchableOpacity>
+
+          <View style={styles.separator} />
+
+          {/* Riga 3: Calendario Accademico (Lezioni, Sessioni Esami, Lauree) */}
+          <TouchableOpacity
+            style={styles.tableRow}
+            activeOpacity={0.7}
+            onPress={() => setAcademicCalendarModalVisible(true)}
+          >
+            <View
+              style={[
+                styles.iconBox,
+                {
+                  backgroundColor:
+                    academicStatus.kind === "exam_session"
+                      ? "rgba(245, 158, 11, 0.16)"
+                      : academicStatus.kind === "suspension" ||
+                          academicStatus.kind === "holiday_break"
+                        ? "rgba(56, 189, 248, 0.16)"
+                        : theme.subtle,
+                  borderColor:
+                    academicStatus.kind === "exam_session"
+                      ? "rgba(245, 158, 11, 0.35)"
+                      : academicStatus.kind === "suspension" ||
+                          academicStatus.kind === "holiday_break"
+                        ? "rgba(56, 189, 248, 0.35)"
+                        : theme.border,
+                },
+              ]}
+            >
+              <Ionicons
+                name={
+                  academicStatus.kind === "exam_session"
+                    ? "school-outline"
+                    : "calendar-outline"
+                }
+                size={16}
+                color={
+                  academicStatus.kind === "exam_session"
+                    ? "#f59e0b"
+                    : academicStatus.kind === "suspension" ||
+                        academicStatus.kind === "holiday_break"
+                      ? "#38bdf8"
+                      : theme.accent
+                }
+              />
+            </View>
+            <Text style={styles.rowTitle}>Calendario accademico</Text>
+            <Text
+              style={[
+                styles.rowDetail,
+                academicStatus.kind === "exam_session"
+                  ? { color: "#f59e0b", fontWeight: "600" }
+                  : academicStatus.kind === "suspension" ||
+                      academicStatus.kind === "holiday_break"
+                    ? { color: "#38bdf8", fontWeight: "600" }
+                    : null,
+              ]}
+              numberOfLines={1}
+            >
+              {academicStatus.shortBadge}
+            </Text>
+            <Ionicons name="chevron-forward" size={15} color="#48484a" />
+          </TouchableOpacity>
         </View>
         <Text style={styles.sectionFooter}>
           Modifica il corso di laurea e il canale/anno predefinito per
@@ -4688,7 +4783,7 @@ export default function ProfiloScreen() {
 
             {/* Box 2: I MIEI DISPOSITIVI */}
             <Text style={styles.sectionHeader}>I MIEI DISPOSITIVI</Text>
-            <View style={styles.groupedCard}>
+            <View style={styles.modalGroupedCard}>
               {/* Card: Questo Dispositivo */}
               <View style={styles.deviceRow}>
                 <View
@@ -4823,7 +4918,7 @@ export default function ProfiloScreen() {
             <Text style={[styles.sectionHeader, { marginTop: 24 }]}>
               COLLEGA DISPOSITIVO
             </Text>
-            <View style={styles.groupedCard}>
+            <View style={styles.modalGroupedCard}>
               {pairedDevices?.isSlave ? (
                 <View style={styles.cloudSlaveNoticeBox}>
                   <View
@@ -5242,7 +5337,7 @@ export default function ProfiloScreen() {
                   <Text style={styles.sectionHeader}>
                     SINCRONIZZAZIONE LEZIONI
                   </Text>
-                  <View style={styles.groupedCard}>
+                  <View style={styles.modalGroupedCard}>
                     {/* Switch Abilita */}
                     <View style={styles.cloudAutoSyncRow}>
                       <View style={{ flex: 1, paddingRight: 10 }}>
@@ -5292,7 +5387,7 @@ export default function ProfiloScreen() {
                   <Text style={styles.sectionHeader}>
                     NOME CALENDARIO LEZIONI
                   </Text>
-                  <View style={styles.groupedCard}>
+                  <View style={styles.modalGroupedCard}>
                     <View style={{ padding: 16 }}>
                       <Text
                         style={{
@@ -5502,7 +5597,7 @@ export default function ProfiloScreen() {
                   <Text style={styles.sectionHeader}>
                     SINCRONIZZAZIONE TRENI
                   </Text>
-                  <View style={styles.groupedCard}>
+                  <View style={styles.modalGroupedCard}>
                     {/* Switch Abilita */}
                     <View style={styles.cloudAutoSyncRow}>
                       <View style={{ flex: 1, paddingRight: 10 }}>
@@ -5696,7 +5791,7 @@ export default function ProfiloScreen() {
                       ? "NOME CALENDARIO TRENI ANDATA"
                       : "NOME CALENDARIO TRENI"}
                   </Text>
-                  <View style={styles.groupedCard}>
+                  <View style={styles.modalGroupedCard}>
                     <View style={{ padding: 16 }}>
                       <Text
                         style={{
@@ -5903,7 +5998,7 @@ export default function ProfiloScreen() {
                       <Text style={styles.sectionHeader}>
                         NOME CALENDARIO TRENI RITORNO
                       </Text>
-                      <View style={styles.groupedCard}>
+                      <View style={styles.modalGroupedCard}>
                         <View style={{ padding: 16 }}>
                           <Text
                             style={{
@@ -6130,6 +6225,13 @@ export default function ProfiloScreen() {
         </View>
       </NativeSheetModal>
       )}
+      <AcademicCalendarModal
+        visible={academicCalendarModalVisible}
+        onClose={() => setAcademicCalendarModalVisible(false)}
+        calendar={academicCalendar}
+        onCalendarUpdated={setAcademicCalendar}
+      />
+
       {studentModalVisible && (
         <StudentInfoModal
           visible={studentModalVisible}
@@ -7154,10 +7256,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   batchCardContainer: {
-    backgroundColor: "rgba(255, 255, 255, 0.04)",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(255, 255, 255, 0.12)",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     padding: 12,
     marginBottom: 16,
   },
@@ -7247,12 +7349,12 @@ const styles = StyleSheet.create({
     width: "100%",
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(255, 255, 255, 0.1)",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   docItemCardTitle: {
     fontSize: 15,
@@ -7300,10 +7402,10 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   modalCardGroup: {
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(255, 255, 255, 0.1)",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     overflow: "hidden",
     marginBottom: 10,
   },
@@ -7373,6 +7475,13 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "rgba(255, 255, 255, 0.08)",
+  },
+  modalGroupedCard: {
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    borderRadius: CARD_RADIUS.card,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   tableRow: {
     flexDirection: "row",
@@ -7490,14 +7599,14 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   modalItem: {
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     padding: 14,
     borderRadius: CARD_RADIUS.card,
     marginBottom: 10,
     flexDirection: "row",
     alignItems: "center",
     borderWidth: 1,
-    borderColor: "#27272a",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   modalItemSelected: {
     borderColor: SAPIENZA_RED,
@@ -7766,11 +7875,11 @@ const styles = StyleSheet.create({
   addPastAttendanceBanner: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     padding: 12,
     borderRadius: CARD_RADIUS.card,
     borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginBottom: 14,
   },
   addPastIconBox: {
@@ -7796,12 +7905,12 @@ const styles = StyleSheet.create({
   attendanceHistoryItem: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 12,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   attendanceDateSquircle: {
     width: 48,
@@ -7983,13 +8092,13 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   cloudStatusCard: {
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 20,
     alignItems: "center",
     marginBottom: 20,
-    borderWidth: 0.5,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   cloudIconCircle: {
     width: 60,
@@ -8029,12 +8138,12 @@ const styles = StyleSheet.create({
     fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
   },
   devicesSection: {
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 16,
     marginBottom: 16,
-    borderWidth: 0.5,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   devicesHeaderRow: {
     flexDirection: "row",
@@ -8175,10 +8284,10 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
   cloudHeroCard: {
-    backgroundColor: "#1c1c1e",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     overflow: "hidden",
     marginBottom: 8,
   },
@@ -8346,8 +8455,7 @@ const styles = StyleSheet.create({
   },
   cloudRestoreInput: {
     flex: 1,
-    color: "#ffffff",
-    fontSize: 15,
+    ...INPUT_TEXT_STYLE,
     paddingVertical: 4,
     marginRight: 6,
   },

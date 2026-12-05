@@ -18,7 +18,7 @@ import {
   DateTimePicker,
   type DateTimePickerChangeEvent,
 } from '@expo/ui/community/datetime-picker';
-import { CARD_RADIUS, UNIFORM_MODAL_BG } from '../constants/theme';
+import { CARD_RADIUS, UNIFORM_MODAL_BG, UNIFORM_MODAL_CARD_BG, UNIFORM_MODAL_CARD_BORDER } from '../constants/theme';
 import { NativeSheetModal } from './NativeSheetModal';
 import { NativeActionButton } from './NativeActionButton';
 import { useTheme } from '../context/ThemeContext';
@@ -907,11 +907,11 @@ const styles = StyleSheet.create({
   /* Segmented Bar Tipologia */
   typeSelectorRow: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 3,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginBottom: 2,
   },
   typeSelectorBtn: {
@@ -953,12 +953,12 @@ const styles = StyleSheet.create({
   contextCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     borderCurve: 'continuous',
     padding: 13,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   contextIconSquircle: {
     width: 42,
@@ -1001,11 +1001,11 @@ const styles = StyleSheet.create({
 
   /* Sezione Card Base (Stile Inset iOS) */
   cardSection: {
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     borderCurve: 'continuous',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     overflow: 'hidden',
   },
 

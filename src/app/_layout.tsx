@@ -4,6 +4,7 @@ import { Tabs as ExpoTabs, router } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
+import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { NativeTabs } from '@/components/bottom-tabs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -97,6 +98,8 @@ const renderExpoTabBarBackground = () => (
 
 function AppLayoutContent() {
   const { theme } = useTheme();
+  const [fontsLoaded, fontError] = useFonts(Ionicons.font);
+  const areFontsReady = fontsLoaded || Boolean(fontError);
   const [degreeUrl, setDegreeUrl] = useState<string | null>(null);
   const [degreeName, setDegreeName] = useState<string>('');
   const [isReady, setIsReady] = useState(false);
@@ -313,16 +316,16 @@ function AppLayoutContent() {
     };
   }, [degreeUrl, startupCheckDone, handleStrikeNotificationResponse]);
 
-  // Nasconde la splash solo quando i dati iniziali sono pronti e la prima schermata è stata montata
+  // Nasconde la splash solo quando i dati iniziali e i font delle icone sono pronti
   useEffect(() => {
-    if (!isReady) return;
+    if (!isReady || !areFontsReady) return;
     const frame = requestAnimationFrame(() => {
       setTimeout(() => {
         SplashScreen.hide();
       }, 60);
     });
     return () => cancelAnimationFrame(frame);
-  }, [isReady, startupCheckDone, degreeUrl]);
+  }, [isReady, areFontsReady, startupCheckDone, degreeUrl]);
 
   // Mantiene tutte e 4 le schermate montate e visivamente pronte in memoria (freezeOnBlur: false, lazy: false)
   // per evitare il flash nero causato dalla sospensione React Freeze/Suspense prima del cambio tab nativo.
@@ -360,7 +363,7 @@ function AppLayoutContent() {
     [theme.primary, degreeUrl],
   );
 
-  if (!isReady) {
+  if (!isReady || !areFontsReady) {
     return (
       <GestureHandlerRootView style={{ flex: 1, backgroundColor: UNIFORM_SCREEN_BG }} />
     );

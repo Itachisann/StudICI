@@ -36,9 +36,12 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import Reanimated, {
+  Easing as ReanimatedEasing,
   interpolate,
   interpolateColor,
   useAnimatedStyle,
+  useSharedValue,
+  withTiming,
 } from "react-native-reanimated";
 import {
   AnimatedStrikethroughText,
@@ -52,7 +55,14 @@ import {
   UNIFORM_SCREEN_BG,
 } from "@/constants/theme";
 import { useTheme } from "@/context/ThemeContext";
+import { AcademicCalendarModal } from "../components/AcademicCalendarModal";
 import { CommuterConfigModal } from "../components/CommuterConfigModal";
+import {
+  AcademicCalendarData,
+  fetchAcademicCalendar,
+  getAcademicPeriodStatus,
+  getCachedAcademicCalendarSync,
+} from "../utils/academicCalendar";
 import { FriendsSheet } from "../components/FriendsSheet";
 import { DisruptionsRegistryModal } from "../components/DisruptionsRegistryModal";
 import { NativeActionButton } from "../components/NativeActionButton";
@@ -62,7 +72,11 @@ import {
   OptimalTransitTimingUpdate,
   TransitBoardCard,
 } from "../components/TransitBoardCard";
-import { clearTransitBoardMemoryCache } from "../utils/transitBoardService";
+import {
+  clearTransitBoardMemoryCache,
+  getLineBadgeColor,
+  getTransitModeIcon,
+} from "../utils/transitBoardService";
 import { CommuterConfig, CommuterItinerary, TripLeg } from "../types/commuter";
 import { FriendsSnapshot } from "../types/commuterRoom";
 import { DisruptionCategory, DisruptionEvent } from "../types/disruptions";
@@ -494,6 +508,45 @@ interface AdjacentDayMemoProps {
   renderContent: () => React.ReactNode;
 }
 
+function AnimatedTrainChipsDropdown({
+  visible,
+  children,
+}: {
+  visible: boolean;
+  children: React.ReactNode;
+}) {
+  const progress = useSharedValue(visible ? 1 : 0);
+
+  useEffect(() => {
+    progress.value = withTiming(visible ? 1 : 0, {
+      duration: visible ? 260 : 180,
+      easing: ReanimatedEasing.out(ReanimatedEasing.cubic),
+    });
+  }, [visible, progress]);
+
+  const animStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    maxHeight: interpolate(progress.value, [0, 1], [0, 62]),
+    transform: [{ translateY: interpolate(progress.value, [0, 1], [-8, 0]) }],
+    overflow: "hidden",
+  }));
+
+  return <Reanimated.View style={animStyle}>{children}</Reanimated.View>;
+}
+
+function extractSingleRecommendedLine(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const firstPart = raw
+    .split(/[/,•·|—]/)
+    .map((s) => s.trim())
+    .filter(Boolean)[0];
+  if (!firstPart) return undefined;
+  const cleaned = firstPart
+    .replace(/^(?:bus|tram|linee?|mezzo|mezzi)\s+/i, "")
+    .trim();
+  return cleaned || firstPart;
+}
+
 function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
   const details = leg.details;
   if (
@@ -509,10 +562,8 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
   const delayMins = Math.max(0, details.trafficDelayMinutes ?? 0);
   const baseMins = details.trafficBaselineMinutes;
   const routeName = details.carRouteName;
-  const routeRoadsDetail = details.carRouteRoadsDetail;
   const routeMode = details.carRouteSelectionMode || "auto";
   const totalRoutes = details.carRoutesTotalCount ?? 1;
-  const altHint = details.carAltRouteHint;
 
   const isIntense = fluency === "intenso";
   const isSlow = fluency === "rallentamenti";
@@ -569,14 +620,11 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
         ? "TRAFFICO MODERATO"
         : "TRAFFICO SCORREVOLE";
 
-  const summaryLine =
-    delayMins > 0
-      ? baseMins
-        ? `+${delayMins} min rispetto al tempo base di ${baseMins} min`
-        : `+${delayMins} min rispetto al tempo base`
-      : baseMins
-        ? `Strada libera • tempo base ${baseMins} min`
-        : details.trafficCondition || "Strada libera senza rallentamenti";
+  const summaryLine = baseMins
+    ? `Solitamente ${baseMins} min`
+    : delayMins > 0
+      ? "Rallentamenti sulla tratta"
+      : details.trafficCondition || "Strada libera";
 
   return (
     <View style={[styles.trafficAlertBox, boxStyle]}>
@@ -624,11 +672,6 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
             />
             <Text style={styles.carActiveRoadName} numberOfLines={1}>
               {routeName}
-              {routeRoadsDetail ? (
-                <Text style={styles.carActiveRoadSecondary}>
-                  {` · ${routeRoadsDetail}`}
-                </Text>
-              ) : null}
             </Text>
             {totalRoutes > 1 && (
               <View
@@ -652,11 +695,6 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
               </View>
             )}
           </View>
-          {altHint ? (
-            <Text style={styles.carAltRouteHintText} numberOfLines={2}>
-              {altHint}
-            </Text>
-          ) : null}
         </View>
       ) : null}
     </View>
@@ -828,6 +866,27 @@ export default function ViaggioScreen() {
   const [disruptionsLoading, setDisruptionsLoading] = useState<boolean>(false);
   const [disruptionsModalVisible, setDisruptionsModalVisible] =
     useState<boolean>(false);
+  const [academicCalendar, setAcademicCalendar] =
+    useState<AcademicCalendarData | null>(() => getCachedAcademicCalendarSync());
+  const [academicCalendarModalVisible, setAcademicCalendarModalVisible] =
+    useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchAcademicCalendar()
+      .then((cal) => {
+        if (active) setAcademicCalendar(cal);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const academicStatus = useMemo(
+    () => getAcademicPeriodStatus(academicCalendar, schedule?.info?.semester),
+    [academicCalendar, schedule?.info?.semester],
+  );
   const [disruptionsInitialFilter, setDisruptionsInitialFilter] = useState<
     "all" | "train" | "walk" | "transit"
   >("all");
@@ -884,6 +943,30 @@ export default function ViaggioScreen() {
       ? { [`outbound_${initialTodayDayIdx}_auto`]: initialStartupSeed.itinerary }
       : {},
   );
+  // Traccia le coppie `${direction}_${dayIdx}` già sincronizzate in questa sessione
+  // (evita di mostrare card stantie da disco o stati preliminari prima del sync reale al cambio giorno)
+  const syncedSessionKeysRef = useRef<Set<string>>(
+    new Set(
+      initialStartupSeed?.itinerary ? [`outbound_${initialTodayDayIdx}`] : [],
+    ),
+  );
+  const [syncedSessionKeysMap, setSyncedSessionKeysMap] = useState<
+    Record<string, true>
+  >(() =>
+    initialStartupSeed?.itinerary
+      ? { [`outbound_${initialTodayDayIdx}`]: true }
+      : {},
+  );
+  const markSessionKeySynced = useCallback((key: string) => {
+    syncedSessionKeysRef.current.add(key);
+    setSyncedSessionKeysMap((prev) =>
+      prev[key] ? prev : { ...prev, [key]: true },
+    );
+  }, []);
+  const clearSyncedSessionKeys = useCallback(() => {
+    syncedSessionKeysRef.current.clear();
+    setSyncedSessionKeysMap({});
+  }, []);
   const [itinerariesByDay, setItinerariesByDay] = useState<{
     [key: string | number]: CommuterItinerary | null;
   }>(() =>
@@ -1333,6 +1416,33 @@ export default function ViaggioScreen() {
       setDisruptionsLoading(false);
     }
   }, []);
+
+  const nextReturnTrainForBoard = useMemo(() => {
+    if (
+      direction !== "return" ||
+      !itinerary?.liveTrain ||
+      !itinerary?.availableTrains ||
+      itinerary.availableTrains.length < 2
+    ) {
+      return undefined;
+    }
+    const curClean = itinerary.liveTrain.trainNumber.replace(/\D/g, "");
+    const curIdx = itinerary.availableTrains.findIndex(
+      (t) => t.trainNumber.replace(/\D/g, "") === curClean,
+    );
+    if (curIdx < 0 || curIdx + 1 >= itinerary.availableTrains.length) {
+      return undefined;
+    }
+    const nextTr = itinerary.availableTrains[curIdx + 1];
+    if (!nextTr) return undefined;
+    const nextDepTime = isSelectedDayToday
+      ? nextTr.departureTimeActual || nextTr.departureTimePlanned || ""
+      : nextTr.departureTimePlanned || "";
+    return {
+      trainNumber: nextTr.trainNumber,
+      departureTime: nextDepTime,
+    };
+  }, [direction, itinerary, isSelectedDayToday]);
 
   const trainStatus = useMemo<TrainStatusResult | null>(() => {
     if (!liveTrain) return null;
@@ -2040,7 +2150,6 @@ export default function ViaggioScreen() {
           })
           .catch(() => {});
 
-        const activeCacheKey = `${effDir}_${effDayIdx}_${effClassIdx ?? "auto"}`;
         const itin = await computeCommuterItinerary({
           config: currentConfig,
           scheduleData: sched,
@@ -2053,27 +2162,6 @@ export default function ViaggioScreen() {
           selectedTrainNumber: effTrainNum || undefined,
           forceRefresh: isRefresh && !silent,
           excludedLessonIds: currentExcludedSet,
-          onPreliminaryItinerary: (prelimItin) => {
-            if (
-              requestId !== loadRequestIdRef.current ||
-              effDayIdx !== activeDayIdxRef.current ||
-              effDir !== directionRef.current
-            ) {
-              return;
-            }
-            if (!itinerariesCacheRef.current[activeCacheKey]) {
-              setConfig(currentConfig);
-              setManualEvents(currentManuals);
-              setExcludedLessons(currentExcluded);
-              setDefaultTabUrl(defaultTab);
-              setSchedule(sched);
-              setScheduleHydrated(true);
-              setItinerary((prev) =>
-                prev && prev.direction === effDir ? prev : prelimItin,
-              );
-              setLoading(false);
-            }
-          },
         });
 
         if (
@@ -2154,6 +2242,7 @@ export default function ViaggioScreen() {
             );
           }
         }
+        markSessionKeySynced(`${effDir}_${effDayIdx}`);
         setItinerary(itin);
         setItinerariesByDay((prev) => ({
           ...prev,
@@ -2176,7 +2265,11 @@ export default function ViaggioScreen() {
             if (activeDayIdxRef.current !== effDayIdx) {
               return;
             }
-            if (!itinerariesCacheRef.current[oppCacheKey]) {
+            const oppSessionKey = `${oppDir}_${effDayIdx}`;
+            if (
+              !itinerariesCacheRef.current[oppCacheKey] ||
+              !syncedSessionKeysRef.current.has(oppSessionKey)
+            ) {
               const oppCtx = resolveViaggioTargetContext({
                 effDayIdx,
                 direction: oppDir,
@@ -2200,14 +2293,13 @@ export default function ViaggioScreen() {
                 excludedLessonIds: currentExcludedSet,
               })
                 .then((oppItin) => {
-                  if (!itinerariesCacheRef.current[oppCacheKey]) {
-                    itinerariesCacheRef.current[oppCacheKey] = oppItin;
-                    savePersistedItineraryEntry(oppCacheKey, oppItin);
-                    setItinerariesByDay((prev) => ({
-                      ...prev,
-                      [`${oppDir}_${effDayIdx}`]: oppItin,
-                    }));
-                  }
+                  itinerariesCacheRef.current[oppCacheKey] = oppItin;
+                  markSessionKeySynced(oppSessionKey);
+                  savePersistedItineraryEntry(oppCacheKey, oppItin);
+                  setItinerariesByDay((prev) => ({
+                    ...prev,
+                    [oppSessionKey]: oppItin,
+                  }));
                 })
                 .catch(() => {});
             }
@@ -2236,10 +2328,14 @@ export default function ViaggioScreen() {
                 for (const adjDayIdx of orderedOtherDays) {
                   if (activeDayIdxRef.current !== effDayIdx) return;
                   const adjKey = `${effDir}_${adjDayIdx}_auto`;
-                  if (itinerariesCacheRef.current[adjKey]) {
+                  const adjSessionKey = `${effDir}_${adjDayIdx}`;
+                  if (
+                    itinerariesCacheRef.current[adjKey] &&
+                    syncedSessionKeysRef.current.has(adjSessionKey)
+                  ) {
                     const existing = itinerariesCacheRef.current[adjKey]!;
                     batchedUpdates[adjDayIdx] = existing;
-                    batchedUpdates[`${effDir}_${adjDayIdx}`] = existing;
+                    batchedUpdates[adjSessionKey] = existing;
                     continue;
                   }
                   try {
@@ -2265,12 +2361,11 @@ export default function ViaggioScreen() {
                       forceRefresh: false,
                       excludedLessonIds: currentExcludedSet,
                     });
-                    if (!itinerariesCacheRef.current[adjKey]) {
-                      itinerariesCacheRef.current[adjKey] = adjItin;
-                      savePersistedItineraryEntry(adjKey, adjItin);
-                      batchedUpdates[adjDayIdx] = adjItin;
-                      batchedUpdates[`${effDir}_${adjDayIdx}`] = adjItin;
-                    }
+                    itinerariesCacheRef.current[adjKey] = adjItin;
+                    markSessionKeySynced(adjSessionKey);
+                    savePersistedItineraryEntry(adjKey, adjItin);
+                    batchedUpdates[adjDayIdx] = adjItin;
+                    batchedUpdates[adjSessionKey] = adjItin;
                   } catch {
                     // ignora errori di prefetch in background
                   }
@@ -2299,13 +2394,14 @@ export default function ViaggioScreen() {
         }
       }
     },
-    [],
+    [markSessionKeySynced],
   );
 
   useEffect(() => {
     const unsub = subscribeToManualEventsChanges(() => {
       manualsCacheRef.current = null;
       itinerariesCacheRef.current = {};
+      clearSyncedSessionKeys();
       clearPersistedItinerariesCache();
       invalidateViaggioStartupSnapshot();
       getManualEvents()
@@ -2317,12 +2413,13 @@ export default function ViaggioScreen() {
         .catch(() => {});
     });
     return () => unsub();
-  }, [loadData]);
+  }, [loadData, clearSyncedSessionKeys]);
 
   useEffect(() => {
     const unsub = subscribeToExcludedLessonsChanges(() => {
       excludedCacheRef.current = null;
       itinerariesCacheRef.current = {};
+      clearSyncedSessionKeys();
       clearPersistedItinerariesCache();
       invalidateViaggioStartupSnapshot();
       getExcludedLessons()
@@ -2334,7 +2431,7 @@ export default function ViaggioScreen() {
         .catch(() => {});
     });
     return () => unsub();
-  }, [loadData]);
+  }, [loadData, clearSyncedSessionKeys]);
 
   useEffect(() => {
     const unsub = subscribeToCommuterChanges((nextCfg) => {
@@ -2377,6 +2474,7 @@ export default function ViaggioScreen() {
         clearTransitCardMemoryCache();
         refreshLiveTrenitaliaCache();
         itinerariesCacheRef.current = {};
+      clearSyncedSessionKeys();
         setItinerariesByDay({});
         pendingTrainRef.current = null;
         setPendingTrainNumber(null);
@@ -2423,12 +2521,13 @@ export default function ViaggioScreen() {
           }
         } else {
           itinerariesCacheRef.current = {};
+          clearSyncedSessionKeys();
           loadData(false, true);
         }
       }
     });
     return () => unsub();
-  }, [loadData]);
+  }, [loadData, clearSyncedSessionKeys]);
 
   // Dati "vecchi": se l'app (o la tab) resta ferma oltre la soglia, la cache in memoria non viene più
   // mostrata (treni/ritardi di ore prima): si azzera tutto e compare "Calcolo tempi..." fino al ricalcolo.
@@ -2441,6 +2540,7 @@ export default function ViaggioScreen() {
     invalidateViaggioStartupSnapshot();
     clearPersistedItinerariesCache();
     itinerariesCacheRef.current = {};
+      clearSyncedSessionKeys();
     setItinerariesByDay({});
     pendingTrainRef.current = null;
     setPendingTrainNumber(null);
@@ -2458,7 +2558,7 @@ export default function ViaggioScreen() {
       handleDayPressRef.current(today);
     }
     loadData(false, false);
-  }, [loadData]);
+  }, [loadData, clearSyncedSessionKeys]);
 
   const isViaggioDataStale = useCallback(
     () => Date.now() - lastDataAtRef.current > VIAGGIO_STALE_DATA_MS,
@@ -2570,14 +2670,17 @@ export default function ViaggioScreen() {
       setSelectedTrainOffset(0);
       setSelectedTrainNumber(null);
       const cached = findCachedItineraryForContext(direction, dayIdx, null);
-      if (cached) {
+      const isFreshlySynced =
+        Boolean(cached) &&
+        syncedSessionKeysRef.current.has(`${direction}_${dayIdx}`);
+      if (isFreshlySynced && cached) {
         setItinerary(cached);
         setLoading(false);
       } else {
         setItinerary(null);
         setLoading(true);
       }
-      loadData(false, Boolean(cached), {
+      loadData(false, isFreshlySynced, {
         selectedDayIdx: dayIdx,
         selectedClassIndex: null,
         selectedTrainOffset: 0,
@@ -2643,14 +2746,17 @@ export default function ViaggioScreen() {
       selectedDayIdx,
       null,
     );
-    if (cached) {
+    const isFreshlySynced =
+      Boolean(cached) &&
+      syncedSessionKeysRef.current.has(`${newDir}_${selectedDayIdx}`);
+    if (isFreshlySynced && cached) {
       setItinerary(cached);
       setLoading(false);
     } else {
       setItinerary(null);
       setLoading(true);
     }
-    loadData(false, Boolean(cached), {
+    loadData(false, isFreshlySynced, {
       direction: newDir,
       selectedClassIndex: null,
       selectedTrainOffset: 0,
@@ -3177,6 +3283,7 @@ export default function ViaggioScreen() {
       clearTransitCardMemoryCache();
       refreshLiveTrenitaliaCache();
       itinerariesCacheRef.current = {};
+      clearSyncedSessionKeys();
       setItinerariesByDay({});
       pendingTrainRef.current = null;
       setPendingTrainNumber(null);
@@ -3216,6 +3323,7 @@ export default function ViaggioScreen() {
 
     if (smartReturnChanged) {
       itinerariesCacheRef.current = {};
+      clearSyncedSessionKeys();
       setItinerariesByDay({});
       setSelectedTrainOffset(0);
       setSelectedTrainNumber(null);
@@ -3375,6 +3483,7 @@ export default function ViaggioScreen() {
     configMutationSeqRef.current++;
     setConfig(newConfig);
     itinerariesCacheRef.current = {};
+      clearSyncedSessionKeys();
     setItinerariesByDay({});
 
     // Aggiornamento ottimistico immediato dello stato per garantire reattività istantanea nella UI
@@ -3690,6 +3799,7 @@ export default function ViaggioScreen() {
         );
         const curDet = currentLeg.details;
         const segDetailsChanged =
+          curDet?.transitLine !== update.line ||
           curDet?.walkBeforeMinutes !== update.walkBeforeMinutes ||
           curDet?.inVehicleMinutes !== update.inVehicleMinutes ||
           curDet?.walkAfterMinutes !== update.walkAfterMinutes ||
@@ -3722,6 +3832,7 @@ export default function ViaggioScreen() {
           durationMinutes: update.durationMinutes,
           details: {
             ...currentLeg.details,
+            transitLine: update.line || currentLeg.details?.transitLine,
             walkBeforeMinutes: update.walkBeforeMinutes,
             inVehicleMinutes: update.inVehicleMinutes,
             walkAfterMinutes: update.walkAfterMinutes,
@@ -4413,8 +4524,13 @@ export default function ViaggioScreen() {
     const rawCachedItin =
       itinerariesByDay[`${direction}_${w.dayIdx}`] ||
       itinerariesByDay[w.dayIdx];
+    const isAdjFreshlySynced = Boolean(
+      syncedSessionKeysMap[`${direction}_${w.dayIdx}`],
+    );
     const cachedItin =
-      rawCachedItin?.direction === direction ? rawCachedItin : null;
+      isAdjFreshlySynced && rawCachedItin?.direction === direction
+        ? rawCachedItin
+        : null;
 
     const adjDateObj = getWeekdayDate(w.dayIdx);
     const adjDateIso = `${adjDateObj.getFullYear()}-${String(adjDateObj.getMonth() + 1).padStart(2, "0")}-${String(adjDateObj.getDate()).padStart(2, "0")}`;
@@ -4693,23 +4809,55 @@ export default function ViaggioScreen() {
                             : cachedItin.targetLecture.room}
                         </Text>
                       </View>
-                      <View style={styles.heroLectureMetaItem}>
-                        <Ionicons
-                          name="time-outline"
-                          size={12}
-                          color="#94a3b8"
-                          style={{ marginTop: 2 }}
-                        />
-                        <Text style={styles.heroLectureDetails}>
-                          {direction === "outbound"
-                            ? cachedItin.targetLecture.startTime
-                              ? `Inizio ore ${cachedItin.targetLecture.startTime}`
-                              : "Orario non disponibile"
-                            : cachedItin.targetLecture.endTime
-                              ? `Fine ore ${cachedItin.targetLecture.endTime}`
-                              : "Orario non disponibile"}
-                        </Text>
-                      </View>
+                      {(() => {
+                        const nowM =
+                          new Date().getHours() * 60 + new Date().getMinutes();
+                        const lecEndM = cachedItin.targetLecture?.endTime
+                          ? parseTimeToMinutes(cachedItin.targetLecture.endTime)
+                          : 0;
+                        const isAdjLectureFinished = Boolean(
+                          isPageToday && lecEndM > 0 && nowM >= lecEndM,
+                        );
+                        if (isAdjLectureFinished) {
+                          return (
+                            <View style={styles.heroLectureMetaItem}>
+                              <Ionicons
+                                name="checkmark-circle-outline"
+                                size={12}
+                                color={theme.accent}
+                                style={{ marginTop: 2 }}
+                              />
+                              <Text
+                                style={[
+                                  styles.heroLectureDetails,
+                                  { color: theme.accent },
+                                ]}
+                              >
+                                Terminata · Treni da adesso
+                              </Text>
+                            </View>
+                          );
+                        }
+                        return (
+                          <View style={styles.heroLectureMetaItem}>
+                            <Ionicons
+                              name="time-outline"
+                              size={12}
+                              color="#94a3b8"
+                              style={{ marginTop: 2 }}
+                            />
+                            <Text style={styles.heroLectureDetails}>
+                              {direction === "outbound"
+                                ? cachedItin.targetLecture?.startTime
+                                  ? `Inizio ore ${cachedItin.targetLecture.startTime}`
+                                  : "Orario non disponibile"
+                                : cachedItin.targetLecture?.endTime
+                                  ? `Fine ore ${cachedItin.targetLecture.endTime}`
+                                  : "Orario non disponibile"}
+                            </Text>
+                          </View>
+                        );
+                      })()}
                     </View>
                   ) : (
                     <View style={styles.heroLectureMetaRow}>
@@ -4921,33 +5069,81 @@ export default function ViaggioScreen() {
                           {cachedItin.liveTrain.trainNumber}
                         </Text>
                       </View>
-                      <View
-                        style={[
-                          styles.trainStatusPill,
-                          {
-                            backgroundColor: "rgba(148, 163, 184, 0.12)",
-                            borderColor: "rgba(148, 163, 184, 0.25)",
-                          },
-                        ]}
-                      >
-                        <Ionicons
-                          name="calendar-outline"
-                          size={12}
-                          color="#94a3b8"
-                          style={{ marginRight: 4 }}
-                        />
-                        <Text
-                          style={[
-                            styles.trainStatusPillText,
-                            { color: "#94a3b8" },
-                          ]}
-                        >
-                          {isPageToday
-                            ? cachedItin.liveTrain.statusDescription ||
-                              "Programmato"
-                            : "Programmato"}
-                        </Text>
-                      </View>
+                      {(() => {
+                        const adjStationName =
+                          direction === "outbound"
+                            ? config?.departureStation.shortName ||
+                              config?.departureStation.name ||
+                              ""
+                            : config
+                              ? getRomeStationName(
+                                  config,
+                                  cachedItin.liveTrain,
+                                  "return",
+                                )
+                              : "";
+                        const adjStatus = isPageToday
+                          ? evaluateTrainStatus(
+                              cachedItin.liveTrain,
+                              new Date(),
+                              adjStationName,
+                            )
+                          : null;
+                        const delayPill = isPageToday
+                          ? adjStatus?.delayBadge
+                          : undefined;
+                        const pillBg = delayPill
+                          ? delayPill.bg
+                          : adjStatus
+                            ? adjStatus.badgeBg
+                            : "rgba(148, 163, 184, 0.12)";
+                        const pillBorder = delayPill
+                          ? delayPill.border
+                          : adjStatus
+                            ? adjStatus.badgeBorder
+                            : "rgba(148, 163, 184, 0.25)";
+                        const pillColor = delayPill
+                          ? delayPill.color
+                          : adjStatus
+                            ? adjStatus.badgeColor
+                            : "#94a3b8";
+                        const pillIcon = (
+                          delayPill?.iconName ||
+                          adjStatus?.iconName ||
+                          "calendar-outline"
+                        ) as keyof typeof Ionicons.glyphMap;
+                        const pillLabel = delayPill
+                          ? delayPill.label
+                          : adjStatus
+                            ? adjStatus.badgeLabel
+                            : "Programmato";
+                        return (
+                          <View
+                            style={[
+                              styles.trainStatusPill,
+                              {
+                                backgroundColor: pillBg,
+                                borderColor: pillBorder,
+                              },
+                            ]}
+                          >
+                            <Ionicons
+                              name={pillIcon}
+                              size={12}
+                              color={pillColor}
+                              style={{ marginRight: 4 }}
+                            />
+                            <Text
+                              style={[
+                                styles.trainStatusPillText,
+                                { color: pillColor },
+                              ]}
+                            >
+                              {pillLabel}
+                            </Text>
+                          </View>
+                        );
+                      })()}
                     </View>
                     {cachedItin.liveTrain.durationMinutes ? (
                       <View style={styles.durationBadge}>
@@ -5010,10 +5206,40 @@ export default function ViaggioScreen() {
                             )
                           : ""}
                     </Text>
-                    <Text style={styles.trainTimeText}>
-                      {cachedItin.liveTrain.departureTimePlanned ||
-                        cachedItin.liveTrain.departureTimeActual}
-                    </Text>
+                    {(() => {
+                      const lt = cachedItin.liveTrain;
+                      const depPlan = lt.departureTimePlanned || lt.departureTimeActual || "";
+                      const depAct = lt.departureTimeActual || depPlan;
+                      const depDelay =
+                        isPageToday &&
+                        depPlan &&
+                        depAct &&
+                        parseTimeToMinutes(depAct) > parseTimeToMinutes(depPlan);
+                      return (
+                        <>
+                          <Text
+                            style={[
+                              styles.trainTimeText,
+                              depDelay ? { color: "#f59e0b" } : null,
+                            ]}
+                          >
+                            {isPageToday ? depAct : depPlan}
+                          </Text>
+                          {depDelay ? (
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: "600",
+                                color: "#94a3b8",
+                                marginTop: 1,
+                              }}
+                            >
+                              prog. {depPlan}
+                            </Text>
+                          ) : null}
+                        </>
+                      );
+                    })()}
                   </View>
                   <View
                     style={[
@@ -5050,10 +5276,52 @@ export default function ViaggioScreen() {
                         : config?.departureStation.shortName ||
                           config?.departureStation.name}
                     </Text>
-                    <Text style={styles.trainTimeText}>
-                      {cachedItin.liveTrain.arrivalTimePlanned ||
-                        cachedItin.liveTrain.arrivalTimeActual}
-                    </Text>
+                    {(() => {
+                      const lt = cachedItin.liveTrain;
+                      const arrPlan = lt.arrivalTimePlanned || lt.arrivalTimeActual || "";
+                      const arrAct = lt.arrivalTimeActual || arrPlan;
+                      const arrPlanM = parseTimeToMinutes(arrPlan);
+                      const arrActM = parseTimeToMinutes(arrAct);
+                      const arrDelayed =
+                        isPageToday && arrPlan && arrAct && arrActM > arrPlanM;
+                      const arrEarly =
+                        isPageToday &&
+                        arrPlan &&
+                        arrAct &&
+                        arrActM < arrPlanM &&
+                        Boolean(lt.canPredictEarlyArrival);
+                      return (
+                        <>
+                          <Text
+                            style={[
+                              styles.trainTimeText,
+                              arrDelayed
+                                ? { color: "#f59e0b" }
+                                : arrEarly
+                                  ? { color: "#34d399" }
+                                  : null,
+                            ]}
+                          >
+                            {isPageToday && (arrDelayed || arrEarly)
+                              ? arrAct
+                              : arrPlan}
+                          </Text>
+                          {(arrDelayed || arrEarly) && arrPlan ? (
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: "600",
+                                color: "#94a3b8",
+                                marginTop: 1,
+                                textAlign: "right",
+                              }}
+                            >
+                              prog. {arrPlan}
+                            </Text>
+                          ) : null}
+                        </>
+                      );
+                    })()}
                   </View>
                 </View>
                 <TrainRouteProgress
@@ -5579,9 +5847,7 @@ export default function ViaggioScreen() {
                             {leg.durationMinutes > 0 && (
                               <View style={styles.durationBadgeContainer}>
                                 <Text style={styles.stepDurationText}>
-                                  {isTransitStep
-                                    ? `~${formatDuration(leg.durationMinutes)}`
-                                    : formatDuration(leg.durationMinutes)}
+                                  {formatDuration(leg.durationMinutes)}
                                 </Text>
                               </View>
                             )}
@@ -5687,50 +5953,123 @@ export default function ViaggioScreen() {
                                 </View>
                               );
                             })()}
-                          {isTransitStep && (
-                            <View
-                              style={{
-                                flexDirection: "row",
-                                flexWrap: "wrap",
-                                alignItems: "center",
-                                marginTop: 7,
-                              }}
-                            >
+                          {isTransitStep && (() => {
+                            const recLine = extractSingleRecommendedLine(
+                              leg.details?.transitLine,
+                            );
+                            const recMode =
+                              leg.details?.transitMode === "bus" ||
+                              leg.details?.transitMode === "metro" ||
+                              leg.details?.transitMode === "tram"
+                                ? leg.details.transitMode
+                                : undefined;
+                            const recColor = recLine
+                              ? getLineBadgeColor(recLine, recMode)
+                              : "#38bdf8";
+                            const recIcon = getTransitModeIcon(
+                              recMode,
+                              recLine,
+                            );
+                            const depT =
+                              leg.details?.busDepartureTime || leg.startTime;
+                            const arrT =
+                              leg.details?.busAlightingTime || leg.endTime;
+                            const rideM = leg.details?.inVehicleMinutes;
+                            return (
                               <View
                                 style={{
                                   flexDirection: "row",
                                   alignItems: "center",
-                                  paddingHorizontal: 8,
-                                  paddingVertical: 3.5,
-                                  borderRadius: 6,
-                                  backgroundColor: "#191f2e",
-                                  borderWidth: 1,
-                                  borderColor: "rgba(96, 165, 250, 0.45)",
+                                  marginTop: 7,
                                 }}
                               >
-                                <Ionicons
-                                  name="bus-outline"
-                                  size={11}
-                                  color="#60a5fa"
-                                  style={{ marginRight: 4 }}
-                                />
-                                <Text
+                                <View
                                   style={{
-                                    fontSize: 10.5,
-                                    fontWeight: "700",
-                                    color: "#93c5fd",
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 5,
+                                    borderRadius: 9,
+                                    backgroundColor: "rgba(56, 189, 248, 0.13)",
+                                    borderWidth: 1,
+                                    borderColor: "rgba(56, 189, 248, 0.38)",
+                                    gap: 5,
+                                    maxWidth: "100%",
                                   }}
                                 >
-                                  Consigliato{" "}
-                                  {leg.details?.busDepartureTime ||
-                                    leg.startTime}{" "}
-                                  →{" "}
-                                  {leg.details?.busAlightingTime ||
-                                    leg.endTime}
-                                </Text>
+                                  <Ionicons
+                                    name="sparkles"
+                                    size={11}
+                                    color="#38bdf8"
+                                  />
+                                  <Text
+                                    style={{
+                                      fontSize: 10.5,
+                                      fontWeight: "700",
+                                      color: "#7dd3fc",
+                                    }}
+                                    numberOfLines={1}
+                                  >
+                                    Consigliato
+                                  </Text>
+                                  {recLine ? (
+                                    <View
+                                      style={{
+                                        flexDirection: "row",
+                                        alignItems: "center",
+                                        backgroundColor: recColor,
+                                        paddingHorizontal: 5.5,
+                                        paddingVertical: 1.5,
+                                        borderRadius: 5,
+                                        gap: 3,
+                                      }}
+                                    >
+                                      <Ionicons
+                                        name={recIcon}
+                                        size={9.5}
+                                        color="#ffffff"
+                                      />
+                                      <Text
+                                        style={{
+                                          fontSize: 10,
+                                          fontWeight: "800",
+                                          color: "#ffffff",
+                                        }}
+                                        numberOfLines={1}
+                                      >
+                                        {recLine}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                  <Text
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: "800",
+                                      color: "#ffffff",
+                                      fontVariant: ["tabular-nums"],
+                                      flexShrink: 1,
+                                    }}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.8}
+                                  >
+                                    {depT} → {arrT}
+                                    {rideM ? (
+                                      <Text
+                                        style={{
+                                          fontSize: 10,
+                                          fontWeight: "600",
+                                          color: "#93c5fd",
+                                        }}
+                                      >
+                                        {` (${rideM}m)`}
+                                      </Text>
+                                    ) : null}
+                                  </Text>
+                                </View>
                               </View>
-                            </View>
-                          )}
+                            );
+                          })()}
                         </View>
                       </View>
                     );
@@ -6308,6 +6647,93 @@ export default function ViaggioScreen() {
                   >
                     {isCurrentDayPage ? (
                       <View>
+                        {!academicStatus.isLecturesActiveToday && (
+                          <TouchableOpacity
+                            activeOpacity={0.78}
+                            onPress={() => setAcademicCalendarModalVisible(true)}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              backgroundColor: "#1c1c1e",
+                              borderRadius: 14,
+                              paddingVertical: 10,
+                              paddingHorizontal: 12,
+                              marginBottom: 12,
+                              borderWidth: 1,
+                              borderColor:
+                                academicStatus.kind === "exam_session"
+                                  ? "rgba(245, 158, 11, 0.38)"
+                                  : "rgba(56, 189, 248, 0.35)",
+                            }}
+                          >
+                            <View
+                              style={{
+                                width: 32,
+                                height: 32,
+                                borderRadius: 9,
+                                alignItems: "center",
+                                justifyContent: "center",
+                                marginRight: 10,
+                                backgroundColor:
+                                  academicStatus.kind === "exam_session"
+                                    ? "rgba(245, 158, 11, 0.18)"
+                                    : "rgba(56, 189, 248, 0.18)",
+                              }}
+                            >
+                              <Ionicons
+                                name={
+                                  academicStatus.kind === "exam_session"
+                                    ? "school"
+                                    : "pause-circle"
+                                }
+                                size={16}
+                                color={
+                                  academicStatus.kind === "exam_session"
+                                    ? "#f59e0b"
+                                    : "#38bdf8"
+                                }
+                              />
+                            </View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: "700",
+                                  letterSpacing: 0.6,
+                                  color:
+                                    academicStatus.kind === "exam_session"
+                                      ? "#f59e0b"
+                                      : "#38bdf8",
+                                }}
+                                numberOfLines={1}
+                              >
+                                {academicStatus.title.toUpperCase()}
+                                {academicStatus.dateRangeLabel
+                                  ? ` · ${academicStatus.dateRangeLabel.toUpperCase()}`
+                                  : ""}
+                              </Text>
+                              <Text
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: "600",
+                                  color: "#e4e4e7",
+                                  marginTop: 2,
+                                }}
+                                numberOfLines={2}
+                              >
+                                {academicStatus.scheduleRelation === "preview"
+                                  ? `Simulazione anteprima ${academicStatus.scheduleSemesterNumber ? `${academicStatus.scheduleSemesterNumber}° Sem.` : "prossimo sem."} · Lezioni dal ${academicStatus.scheduleStartDisplay}`
+                                  : "Nessuna lezione attiva oggi · Simulazione sull'orario pubblicato"}
+                              </Text>
+                            </View>
+                            <Ionicons
+                              name="chevron-forward"
+                              size={15}
+                              color="#71717a"
+                              style={{ marginLeft: 6 }}
+                            />
+                          </TouchableOpacity>
+                        )}
                         {(isWeekend || scheduleHydrated || dayClasses.length > 0) &&
                           (config !== null || itinerary !== null || !loading) && (
                           <View style={styles.lecturesSection}>
@@ -8311,10 +8737,16 @@ export default function ViaggioScreen() {
                                   </TouchableOpacity>
                                 </View>
 
-                                {/* Chips Treni Alternativi - Binario Liquid Glass */}
-                                {itinerary.availableTrains &&
-                                  itinerary.availableTrains.length > 1 && (
-                                    <View style={styles.trainChipsTrack}>
+                                {/* Chips Treni Alternativi - Binario Liquid Glass con animazione a tendina */}
+                                <AnimatedTrainChipsDropdown
+                                  visible={Boolean(
+                                    itinerary.availableTrains &&
+                                      itinerary.availableTrains.length > 1,
+                                  )}
+                                >
+                                  {itinerary.availableTrains &&
+                                    itinerary.availableTrains.length > 1 && (
+                                      <View style={styles.trainChipsTrack}>
                                       <ScrollView
                                         ref={trainChipsScrollRef}
                                         horizontal
@@ -8687,9 +9119,10 @@ export default function ViaggioScreen() {
                                             </TouchableOpacity>
                                           );
                                         })}
-                                      </ScrollView>
-                                    </View>
-                                  )}
+                                        </ScrollView>
+                                      </View>
+                                    )}
+                                </AnimatedTrainChipsDropdown>
                               </View>
                             )}
 
@@ -8808,16 +9241,6 @@ export default function ViaggioScreen() {
                                           walkAfterMins,
                                       )
                                     : leg.endTime;
-                                const isVariableFollowUpStep =
-                                  leg.id === "station-wait-leg" ||
-                                  (leg.id === "lecture-leg" &&
-                                    (itinerary.lectureTimeStatus?.type ===
-                                      "late_arrival" ||
-                                      leg.details?.badgeText ===
-                                        "Lezione terminata")) ||
-                                  (leg.id === "leave-lecture-leg" &&
-                                    leg.details?.badgeText ===
-                                      "Lezione terminata");
 
                                 const renderWalkVerticalDashes = (
                                   count = 4,
@@ -8888,7 +9311,7 @@ export default function ViaggioScreen() {
                                                   },
                                                 ]}
                                               >
-                                                ~{walkBeforeStartStr}
+                                                {walkBeforeStartStr}
                                               </Text>
                                               <Text
                                                 numberOfLines={1}
@@ -8896,9 +9319,10 @@ export default function ViaggioScreen() {
                                                 style={[
                                                   styles.timeEndText,
                                                   {
-                                                    color: "#7dd3fc",
-                                                    fontSize: 10.5,
-                                                    fontWeight: "600",
+                                                    color:
+                                                      "rgba(125, 211, 252, 0.78)",
+                                                    fontSize: 9.5,
+                                                    fontWeight: "500",
                                                     letterSpacing: -0.3,
                                                     fontVariant: [
                                                       "tabular-nums",
@@ -8906,7 +9330,7 @@ export default function ViaggioScreen() {
                                                   },
                                                 ]}
                                               >
-                                                ~{walkBeforeEndStr}
+                                                {walkBeforeEndStr}
                                               </Text>
                                               <Text
                                                 numberOfLines={1}
@@ -9019,7 +9443,7 @@ export default function ViaggioScreen() {
                                                   },
                                                 ]}
                                               >
-                                                ~{walkAfterStartStr}
+                                                {walkAfterStartStr}
                                               </Text>
                                               <Text
                                                 numberOfLines={1}
@@ -9027,9 +9451,10 @@ export default function ViaggioScreen() {
                                                 style={[
                                                   styles.timeEndText,
                                                   {
-                                                    color: "#7dd3fc",
-                                                    fontSize: 10.5,
-                                                    fontWeight: "600",
+                                                    color:
+                                                      "rgba(125, 211, 252, 0.78)",
+                                                    fontSize: 9.5,
+                                                    fontWeight: "500",
                                                     letterSpacing: -0.3,
                                                     fontVariant: [
                                                       "tabular-nums",
@@ -9037,7 +9462,7 @@ export default function ViaggioScreen() {
                                                   },
                                                 ]}
                                               >
-                                                ~{walkAfterEndStr}
+                                                {walkAfterEndStr}
                                               </Text>
                                               <Text
                                                 numberOfLines={1}
@@ -9088,9 +9513,7 @@ export default function ViaggioScreen() {
                                             adjustsFontSizeToFit
                                             style={styles.timeStartText}
                                           >
-                                            {isVariableFollowUpStep
-                                              ? `~${leg.startTime}`
-                                              : leg.startTime}
+                                            {leg.startTime}
                                           </Text>
                                           {leg.endTime &&
                                             leg.endTime !== leg.startTime && (
@@ -9181,12 +9604,9 @@ export default function ViaggioScreen() {
                                                       styles.stepDurationText
                                                     }
                                                   >
-                                                    {isTransitStep ||
-                                                    isVariableFollowUpStep
-                                                      ? `~${formatDuration(leg.durationMinutes)}`
-                                                      : formatDuration(
-                                                          leg.durationMinutes,
-                                                        )}
+                                                    {formatDuration(
+                                                      leg.durationMinutes,
+                                                    )}
                                                   </Text>
                                                 </View>
                                               )}
@@ -9221,51 +9641,6 @@ export default function ViaggioScreen() {
                                                     : leg.subtitle
                                                 : leg.subtitle}
                                             </Text>
-
-                                            {isTransitStep && (
-                                              <View
-                                                style={{
-                                                  flexDirection: "row",
-                                                  flexWrap: "wrap",
-                                                  alignItems: "center",
-                                                  marginTop: 7,
-                                                }}
-                                              >
-                                                <View
-                                                  style={{
-                                                    flexDirection: "row",
-                                                    alignItems: "center",
-                                                    paddingHorizontal: 8,
-                                                    paddingVertical: 3.5,
-                                                    borderRadius: 6,
-                                                    backgroundColor: "#191f2e",
-                                                    borderWidth: 1,
-                                                    borderColor:
-                                                      "rgba(96, 165, 250, 0.45)",
-                                                  }}
-                                                >
-                                                  <Ionicons
-                                                    name="bus-outline"
-                                                    size={11}
-                                                    color="#60a5fa"
-                                                    style={{
-                                                      marginRight: 4,
-                                                    }}
-                                                  />
-                                                  <Text
-                                                    style={{
-                                                      fontSize: 10.5,
-                                                      fontWeight: "700",
-                                                      color: "#93c5fd",
-                                                    }}
-                                                  >
-                                                    Consigliato {busDepTimeStr}{" "}
-                                                    → {busAlightTimeStr} (
-                                                    {inVehicleMins}m)
-                                                  </Text>
-                                                </View>
-                                              </View>
-                                            )}
                                           </TouchableOpacity>
 
                                           {/* Segnalazione scioperi mezzi, manifestazioni o blocchi viabilità che impattano il percorso (identica graficamente alle card sciopero treni) */}
@@ -9549,6 +9924,160 @@ export default function ViaggioScreen() {
                                               </View>
                                             ))}
 
+                                          {isTransitStep && (() => {
+                                            if (
+                                              direction === "return" &&
+                                              itinerary.liveTrain &&
+                                              leg.endTime
+                                            ) {
+                                              const trainDepStr =
+                                                isSelectedDayToday
+                                                  ? itinerary.liveTrain
+                                                      .departureTimeActual ||
+                                                    itinerary.liveTrain
+                                                      .departureTimePlanned ||
+                                                    ""
+                                                  : itinerary.liveTrain
+                                                      .departureTimePlanned ||
+                                                    "";
+                                              const trainDepM =
+                                                parseTimeToMinutes(trainDepStr);
+                                              const rawArrM =
+                                                parseTimeToMinutes(leg.endTime);
+                                              if (trainDepM > 0 && rawArrM > 0) {
+                                                let arrM = rawArrM;
+                                                if (arrM < trainDepM - 720)
+                                                  arrM += 1440;
+                                                else if (arrM > trainDepM + 720)
+                                                  arrM -= 1440;
+                                                if (arrM > trainDepM) {
+                                                  return null;
+                                                }
+                                              }
+                                            }
+                                            const recLine =
+                                              extractSingleRecommendedLine(
+                                                leg.details?.transitLine,
+                                              );
+                                            const recMode =
+                                              leg.details?.transitMode ===
+                                                "bus" ||
+                                              leg.details?.transitMode ===
+                                                "metro" ||
+                                              leg.details?.transitMode ===
+                                                "tram"
+                                                ? leg.details.transitMode
+                                                : undefined;
+                                            const recColor = recLine
+                                              ? getLineBadgeColor(
+                                                  recLine,
+                                                  recMode,
+                                                )
+                                              : "#38bdf8";
+                                            const recIcon = getTransitModeIcon(
+                                              recMode,
+                                              recLine,
+                                            );
+                                            return (
+                                              <View
+                                                style={{
+                                                  flexDirection: "row",
+                                                  alignItems: "center",
+                                                  marginTop: 8,
+                                                }}
+                                              >
+                                                <View
+                                                  style={{
+                                                    flexDirection: "row",
+                                                    alignItems: "center",
+                                                    paddingHorizontal: 8,
+                                                    paddingVertical: 5,
+                                                    borderRadius: 9,
+                                                    backgroundColor:
+                                                      "rgba(56, 189, 248, 0.13)",
+                                                    borderWidth: 1,
+                                                    borderColor:
+                                                      "rgba(56, 189, 248, 0.38)",
+                                                    gap: 5,
+                                                    maxWidth: "100%",
+                                                  }}
+                                                >
+                                                  <Ionicons
+                                                    name="sparkles"
+                                                    size={11}
+                                                    color="#38bdf8"
+                                                  />
+                                                  <Text
+                                                    style={{
+                                                      fontSize: 10.5,
+                                                      fontWeight: "700",
+                                                      color: "#7dd3fc",
+                                                    }}
+                                                    numberOfLines={1}
+                                                  >
+                                                    Consigliato
+                                                  </Text>
+                                                  {recLine ? (
+                                                    <View
+                                                      style={{
+                                                        flexDirection: "row",
+                                                        alignItems: "center",
+                                                        backgroundColor:
+                                                          recColor,
+                                                        paddingHorizontal: 5.5,
+                                                        paddingVertical: 1.5,
+                                                        borderRadius: 5,
+                                                        gap: 3,
+                                                      }}
+                                                    >
+                                                      <Ionicons
+                                                        name={recIcon}
+                                                        size={9.5}
+                                                        color="#ffffff"
+                                                      />
+                                                      <Text
+                                                        style={{
+                                                          fontSize: 10,
+                                                          fontWeight: "800",
+                                                          color: "#ffffff",
+                                                        }}
+                                                        numberOfLines={1}
+                                                      >
+                                                        {recLine}
+                                                      </Text>
+                                                    </View>
+                                                  ) : null}
+                                                  <Text
+                                                    style={{
+                                                      fontSize: 11,
+                                                      fontWeight: "800",
+                                                      color: "#ffffff",
+                                                      fontVariant: [
+                                                        "tabular-nums",
+                                                      ],
+                                                      flexShrink: 1,
+                                                    }}
+                                                    numberOfLines={1}
+                                                    adjustsFontSizeToFit
+                                                    minimumFontScale={0.8}
+                                                  >
+                                                    {busDepTimeStr} →{" "}
+                                                    {busAlightTimeStr}
+                                                    <Text
+                                                      style={{
+                                                        fontSize: 10,
+                                                        fontWeight: "600",
+                                                        color: "#93c5fd",
+                                                      }}
+                                                    >
+                                                      {` (${inVehicleMins}m)`}
+                                                    </Text>
+                                                  </Text>
+                                                </View>
+                                              </View>
+                                            );
+                                          })()}
+
                                           {/* Tabellone Partenze & Linee Urbane (attivo con Mezzi Pubblici) */}
                                           {leg.type === "transit" &&
                                             config?.transitLeg
@@ -9807,6 +10336,12 @@ export default function ViaggioScreen() {
                                                   onOriginModeChange={
                                                     handleTransitOriginModeChange
                                                   }
+                                                  nextTrainOption={
+                                                    nextReturnTrainForBoard
+                                                  }
+                                                  onSelectNextTrain={
+                                                    handleSelectTrainChip
+                                                  }
                                                   theme={theme}
                                                 />
                                               );
@@ -9988,6 +10523,15 @@ export default function ViaggioScreen() {
             })}
           </Animated.ScrollView>
         )}
+
+        {/* Modal Calendario Accademico */}
+        <AcademicCalendarModal
+          visible={academicCalendarModalVisible}
+          onClose={() => setAcademicCalendarModalVisible(false)}
+          calendar={academicCalendar}
+          scheduleSemesterText={schedule?.info?.semester}
+          onCalendarUpdated={setAcademicCalendar}
+        />
 
         {/* Modal Impostazioni Pendolare */}
         {config && (

@@ -223,10 +223,11 @@ Per CIASCUNA cella analizza semanticamente il contenuto ed estrai con assoluta p
 1. "subject":
    - Il nome COMPLETO dell'insegnamento / materia.
    - NON troncare titoli composti (es: "Laboratorio di matematica", "Laboratorio di Calcolo Numerico", "Segnali deterministici e stocastici ed elaborazione dati e segnali biomedici I", "Analisi matematica 1").
-   - Escludi aula, docente, note, date e trattini decorativi.
+   - Escludi SEMPRE aula, codici edificio tra parentesi o in coda (es. "(RM031 AULA 4)"), docente, note, date e qualsiasi riga/sequenza di trattini o separatori decorativi ("---", "___", "===").
 
 2. "teacher":
    - Il nome completo del docente nel formato convenzionale "COGNOME Nome" (es. "PISTOIA Angela", "CAPUTO Domenico", "D'ORAZIO Annunziata", "RIZZUTO Emanuele").
+   - Rimuovi SEMPRE eventuali trattini/separatori decorativi ("---", "___"), codici edificio o nomi aula.
    - ATTENZIONE CRITICA: Parti o continuazioni della materia come "di calcolo numerico", "calcolo numerico", "laboratorio", "modulo", "canale" NON SONO DOCENTI. Fanno parte di "subject" e "teacher" deve essere "".
    - Se non indicato o assente, restituisci "".
 
@@ -305,7 +306,7 @@ export async function parseScheduleCells(cells: string[]): Promise<ParsedClass[]
   // 3. Lettura batch unica da AsyncStorage (multiGet) per le celle non ancora in RAM
   const toFetch: string[] = [];
   if (needStorageCheck.length > 0) {
-    const storageKeys = needStorageCheck.map(t => `cell_gemini_v8_${hashString(t)}`);
+    const storageKeys = needStorageCheck.map(t => `cell_gemini_v9_${hashString(t)}`);
     try {
       const pairs = await AsyncStorage.multiGet(storageKeys);
       for (let i = 0; i < needStorageCheck.length; i++) {
@@ -342,7 +343,7 @@ export async function parseScheduleCells(cells: string[]): Promise<ParsedClass[]
       chunks.map(async (chunk, chunkIdx) => {
         try {
           const prompt = buildCellsPrompt(chunk);
-          const aiText = await callGeminiJson(prompt, 6000, chunkIdx % 2);
+          const aiText = await callGeminiJson(prompt, 9000, chunkIdx % 2);
           const parsed: ParsedClass[] = JSON.parse(aiText);
 
           if (Array.isArray(parsed)) {
@@ -352,7 +353,7 @@ export async function parseScheduleCells(cells: string[]): Promise<ParsedClass[]
                 ? validateAndCleanClass(parsed[i], rawText)
                 : fallbackParse(rawText);
               memoryCellCache.set(rawText, item);
-              toSavePairs.push([`cell_gemini_v8_${hashString(rawText)}`, JSON.stringify(item)]);
+              toSavePairs.push([`cell_gemini_v9_${hashString(rawText)}`, JSON.stringify(item)]);
               resolvers.get(rawText)?.(item);
               inFlightCellPromises.delete(rawText);
             }
@@ -394,6 +395,53 @@ export async function parseScheduleCells(cells: string[]): Promise<ParsedClass[]
 }
 
 /**
+ * Rimuove sequenze decorative di trattini/separatori (es. "-----------", "_____", "=====")
+ * e punteggiatura orfana ai bordi.
+ */
+export function stripDecorativeSeparators(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/[-–—_=*~•·]{3,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—_|/•·:;,]+/, '')
+    .replace(/[\s\-–—_|/•·:;,]+$/, '')
+    .trim();
+}
+
+/**
+ * Pulisce il nome della materia da codici edificio/aula trapelati (es. "(RM031 AULA 4)", "(Aula 12)")
+ * e da eventuali separatori decorativi.
+ */
+export function cleanSubjectText(rawSubject: string): string {
+  if (!rawSubject) return '';
+  let s = rawSubject
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+  // Rimuovi parentesi contenenti codici edificio RMxxx o riferimenti ad aula/edificio/piano
+  s = s.replace(/\s*\([^)]*(?:\bRM\d{3}\b|\baula\b|\bedificio\b|\bpiano\b)[^)]*\)?/gi, ' ');
+  // Rimuovi eventuali tag edificio/aula non parentesizzati in coda (es. "- RM031 AULA 4")
+  s = s.replace(/\s*(?:[-–—|]\s*)?\bRM\d{3}\b(?:\s+(?:aula|lab|laboratorio)\b.*)?$/gi, ' ');
+  s = stripDecorativeSeparators(s);
+  return s.toUpperCase();
+}
+
+/**
+ * Pulisce il nome del docente da trattini decorativi, codici edificio, nomi aula e indirizzi.
+ */
+export function cleanTeacherText(rawTeacher: string): string {
+  if (!rawTeacher) return '';
+  let t = rawTeacher
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+  t = t.replace(/\s*\([^)]*(?:\bRM\d{3}\b|\baula\b|\bedificio\b|\bpiano\b)[^)]*\)?/gi, ' ');
+  t = t.replace(/\s*(?:via|viale|piazza|corso|largo)\s+[a-zA-Z0-9\s,]+$/i, ' ');
+  t = t.replace(/\s*\bRM\d{3}\b.*$/i, ' ');
+  t = stripDecorativeSeparators(t);
+  if (!/[a-zA-ZÀ-ÖØ-öø-ÿ]/.test(t)) return '';
+  return t;
+}
+
+/**
  * Valida ed effettua guardrail sui campi estratti, integrando regex per evitare errori o allucinazioni.
  */
 export function validateAndCleanClass(geminiParsed: ParsedClass, rawText: string = ''): ParsedClass {
@@ -404,14 +452,32 @@ export function validateAndCleanClass(geminiParsed: ParsedClass, rawText: string
   buildingCode = (buildingCode || '').toUpperCase().trim();
   address = (address || '').trim();
 
+  // 0. Estrai codice edificio e aula di sicurezza prima di ripulire subject/teacher
+  if (!buildingCode) {
+    const rmMatch = (rawText || subject || teacher).match(/\b(RM\d{3})\b/i);
+    if (rmMatch) buildingCode = rmMatch[1].toUpperCase();
+  }
+  if (!room) {
+    const sourceForRoom = rawText || subject || teacher;
+    const parenRoom = sourceForRoom.match(/\(([^)]*(?:\bRM\d{3}\b|\baula\b)[^)]*)\)/i)
+      || sourceForRoom.match(/\(([^)]+)\)/);
+    if (parenRoom) {
+      room = parenRoom[1].replace(/\bRM\d{3}\b/i, '').replace(/\baula\b/i, '').trim();
+    }
+  }
+
+  // Pulizia preliminare di separatori decorativi e residui di aula/edificio
+  teacher = cleanTeacherText(teacher);
+  subject = cleanSubjectText(subject);
+
   // 1. Guardrail contro parole di materia finite erroneamente nel docente
   if (teacher) {
     const leakedMatch = teacher.match(
       /^(di|del|della|delle|dei|degli|e|ed|in|per)\s+([a-zA-Zà-öø-ÿ0-9'\s]+?)\s+((?:(?:Prof\.|Prof\.ssa)\s+)?[A-ZÀ-ÖØ-ß]{2,}(?:\s+[A-ZÀ-ÖØ-ß]{2,})*\s+[A-ZÀ-ÖØ-öø-ÿ][a-zà-öø-ÿ]+.*)$/i
     );
     if (leakedMatch) {
-      subject = (subject + ' ' + leakedMatch[1] + ' ' + leakedMatch[2]).trim();
-      teacher = leakedMatch[3].trim();
+      subject = cleanSubjectText(subject + ' ' + leakedMatch[1] + ' ' + leakedMatch[2]);
+      teacher = cleanTeacherText(leakedMatch[3]);
     }
 
     // 1b. Se "teacher" non contiene affatto un docente, ma è una continuazione del subject
@@ -437,7 +503,7 @@ export function validateAndCleanClass(geminiParsed: ParsedClass, rawText: string
           const cleanFragment = teacher.replace(/^-\s*/, '').trim();
           const cleanSubj = subject.toLowerCase();
           if (!cleanSubj.includes(cleanFragment.toLowerCase())) {
-            subject = `${subject} ${cleanFragment}`.trim();
+            subject = cleanSubjectText(`${subject} ${cleanFragment}`);
           }
           teacher = '';
         }
@@ -445,30 +511,20 @@ export function validateAndCleanClass(geminiParsed: ParsedClass, rawText: string
     }
   }
 
-  // 2. Integrazione regex di sicurezza: estrai codice edificio se presente nel testo originale
-  if (!buildingCode && rawText) {
-    const rmMatch = rawText.match(/(RM\d{3})/i);
-    if (rmMatch) buildingCode = rmMatch[1].toUpperCase();
-  }
-
-  // 3. Normalizzazione nome aula secondo le convenzioni Sapienza
-  if (!room && rawText) {
-    const rMatch = rawText.match(/\(([^)]+)\)/);
-    if (rMatch) room = rMatch[1].replace(/RM\d{3}/i, '').replace(/aula/i, '').trim();
-  }
+  // 2. Normalizzazione nome aula secondo le convenzioni Sapienza
   if (room) {
     room = normalizeDisplayName(room);
   }
 
-  // 4. Indirizzo esplicito di sicurezza (es. Tiburtina 205 o Scarpa 14)
+  // 3. Indirizzo esplicito di sicurezza (es. Tiburtina 205 o Scarpa 14)
   if (!address && rawText) {
     if (/tiburtina\s*205/i.test(rawText)) address = 'Via Tiburtina 205, 00185 Roma';
     else if (/scarpa\s*14/i.test(rawText)) address = 'Via Antonio Scarpa 14, 00161 Roma';
   }
 
   return {
-    subject: subject.toUpperCase(),
-    teacher,
+    subject: cleanSubjectText(subject),
+    teacher: cleanTeacherText(teacher),
     room,
     buildingCode,
     address,
@@ -496,62 +552,60 @@ export function fallbackParse(cell: string): ParsedClass {
   if (/tiburtina\s*205/i.test(raw)) address = 'Via Tiburtina 205, 00185 Roma';
   else if (/scarpa\s*14/i.test(raw)) address = 'Via Antonio Scarpa 14, 00161 Roma';
 
-  // Se la cella ha più righe (es. da <br>), linea 1 è solitamente la materia
+  // Se la cella ha più righe (es. da <br>), filtra eventuali righe di soli separatori decorativi
   if (raw.includes('\n')) {
-    const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+    const lines = raw
+      .split('\n')
+      .map(l => stripDecorativeSeparators(l))
+      .filter(Boolean);
     if (lines.length >= 2) {
-      const subject = lines[0].toUpperCase();
-      const rest = lines.slice(1).join(' ');
-      
-      const roomMatch = rest.match(/\(([^)]+)\)/);
-      const room = roomMatch ? roomMatch[1].replace(/RM\d{3}/i, '').replace(/aula/i, '').trim() : '';
-      let teacher = rest.replace(/\(([^)]+)\)/, '').trim();
-      teacher = teacher.replace(/\s*(?:via|viale|piazza|corso|largo)\s+[a-zA-Z0-9\s,]+$/i, '').trim();
-      teacher = teacher.replace(/\s*RM\d{3}\b.*/i, '').trim();
+      const fullJoined = lines.join(' ');
+      const roomMatch =
+        fullJoined.match(/\(([^)]*(?:\bRM\d{3}\b|\baula\b)[^)]*)\)/i) ||
+        lines.slice(1).join(' ').match(/\(([^)]+)\)/) ||
+        lines[0].match(/\(([^)]+)\)/);
+      const room = roomMatch ? roomMatch[1].replace(/\bRM\d{3}\b/i, '').replace(/\baula\b/i, '').trim() : '';
+      const subject = cleanSubjectText(lines[0]);
+      const rest = lines.slice(1).join(' ').replace(/\(([^)]+)\)/g, ' ');
+      const teacher = cleanTeacherText(rest);
       return validateAndCleanClass({ subject, teacher, room, buildingCode, address }, cell);
     }
   }
 
-  const decoded = raw.replace(/\s+/g, ' ').trim();
+  const decoded = stripDecorativeSeparators(raw.replace(/\s+/g, ' '));
   
   // 1. "MATERIA (AULA) DOCENTE"
   const m1 = decoded.match(/^(.+?)\s*\(([^)]+)\)\s+(.+)$/);
   if (m1) {
-    let teacher = m1[3].trim();
-    teacher = teacher.replace(/\s*(?:via|viale|piazza|corso|largo)\s+[a-zA-Z0-9\s,]+$/i, '').trim();
-    teacher = teacher.replace(/\s*RM\d{3}\b.*/i, '').trim();
-    const room = m1[2].replace(/RM\d{3}/i, '').replace(/aula/i, '').trim();
-    return validateAndCleanClass({ subject: m1[1].trim().toUpperCase(), teacher, room, buildingCode, address }, cell);
+    const teacher = cleanTeacherText(m1[3]);
+    const room = m1[2].replace(/\bRM\d{3}\b/i, '').replace(/\baula\b/i, '').trim();
+    return validateAndCleanClass({ subject: cleanSubjectText(m1[1]), teacher, room, buildingCode, address }, cell);
   }
   
   // 2. "MATERIA DOCENTE (AULA)" con docente con cognome in MAIUSCOLO
   const mTeacherCaps = decoded.match(/^(.+?)\s+((?:(?:Prof\.|Prof\.ssa)\s+)?[A-ZÀ-ÖØ-ß]{2,}(?:\s+[A-ZÀ-ÖØ-ß]{2,})*\s+[A-ZÀ-ÖØ-öø-ÿ][a-zà-öø-ÿ]+(?:\s+[A-ZÀ-ÖØ-öø-ÿ][a-zà-öø-ÿ]+)*)\s*\(([^)]+)\)$/);
   if (mTeacherCaps) {
-    let teacher = mTeacherCaps[2].trim();
-    teacher = teacher.replace(/\s*(?:via|viale|piazza|corso|largo)\s+[a-zA-Z0-9\s,]+$/i, '').trim();
-    teacher = teacher.replace(/\s*RM\d{3}\b.*/i, '').trim();
-    const room = mTeacherCaps[3].replace(/RM\d{3}/i, '').replace(/aula/i, '').trim();
-    return validateAndCleanClass({ subject: mTeacherCaps[1].trim().toUpperCase(), teacher, room, buildingCode, address }, cell);
+    const teacher = cleanTeacherText(mTeacherCaps[2]);
+    const room = mTeacherCaps[3].replace(/\bRM\d{3}\b/i, '').replace(/\baula\b/i, '').trim();
+    return validateAndCleanClass({ subject: cleanSubjectText(mTeacherCaps[1]), teacher, room, buildingCode, address }, cell);
   }
 
   // Fallback 2: "MATERIA DOCENTE (AULA)" generico
   const m2 = decoded.match(/^(.+?)\s+([A-ZÀ-ÖØ-öø-ÿa-z'\s]+?)\s*\(([^)]+)\)$/);
   if (m2) {
-    let teacher = m2[2].trim();
-    teacher = teacher.replace(/\s*(?:via|viale|piazza|corso|largo)\s+[a-zA-Z0-9\s,]+$/i, '').trim();
-    teacher = teacher.replace(/\s*RM\d{3}\b.*/i, '').trim();
-    const room = m2[3].replace(/RM\d{3}/i, '').replace(/aula/i, '').trim();
-    return validateAndCleanClass({ subject: m2[1].trim().toUpperCase(), teacher, room, buildingCode, address }, cell);
+    const teacher = cleanTeacherText(m2[2]);
+    const room = m2[3].replace(/\bRM\d{3}\b/i, '').replace(/\baula\b/i, '').trim();
+    return validateAndCleanClass({ subject: cleanSubjectText(m2[1]), teacher, room, buildingCode, address }, cell);
   }
   
   // 3. "MATERIA (AULA)"
   const m3 = decoded.match(/^(.+?)\s*\(([^)]+)\)$/);
   if (m3) {
-    const room = m3[2].replace(/RM\d{3}/i, '').replace(/aula/i, '').trim();
-    return validateAndCleanClass({ subject: m3[1].trim().toUpperCase(), teacher: '', room, buildingCode, address }, cell);
+    const room = m3[2].replace(/\bRM\d{3}\b/i, '').replace(/\baula\b/i, '').trim();
+    return validateAndCleanClass({ subject: cleanSubjectText(m3[1]), teacher: '', room, buildingCode, address }, cell);
   }
 
-  return validateAndCleanClass({ subject: decoded.trim().toUpperCase(), teacher: '', room: '', buildingCode, address }, cell);
+  return validateAndCleanClass({ subject: cleanSubjectText(decoded), teacher: '', room: '', buildingCode, address }, cell);
 }
 
 export function hasDateInfo(text?: string): boolean {
@@ -836,6 +890,8 @@ function enrichHeaderResultWithRooms(
     if (!enrichedRooms[clean] && !enrichedRooms[canon]) {
       const resolved = resolveClassroom(room, headerLines + '\n' + mapTabText);
       const bCode = (resolved.buildingCode || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
+      // Inserisci in mappedRooms solo se l'intestazione/mappa ha effettivamente risolto un edificio reale
+      if (!bCode && !resolved.address) return;
       const addr = formatSapienzaAddress(resolved.address, bCode);
       const item: MappedClassroom = {
         key: canon,
@@ -875,6 +931,8 @@ export async function parseHeaderWithGemini(
       const clean = room.replace(/^aula\s+/i, '').toLowerCase().trim();
       if (!fallbackRooms[clean] && !fallbackRooms[`aula ${clean}`]) {
         const resolved = resolveClassroom(room, headerLines + '\n' + mapTabText);
+        // Aggiungi solo se risolto davvero da intestazione/mappa (mai sedi inventate)
+        if (!resolved.buildingCode && !resolved.address) return;
         const item: MappedClassroom = {
           key: clean,
           displayName: resolved.displayName,
@@ -902,7 +960,7 @@ export async function parseHeaderWithGemini(
     .replace(/\b(I{1,3}V?|IV|V|[1-5])\s*°?\s*anno\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const hashKey = `header_ai_v8_${hashString(normalizedForCourse)}`;
+  const hashKey = `header_ai_v9_${hashString(normalizedForCourse)}`;
 
   // 1. Controllo istantaneo in RAM (0ms) PRIMA di eseguire il parser deterministico fallback
   const memCached = memoryHeaderCache.get(hashKey);
@@ -1353,7 +1411,7 @@ export function extractClassroomsFromHeaderRows(
             key: cleanAula,
             displayName: dispName,
             building: buildingName,
-            address: address || 'Via del Castro Laurenziano 7a, 00161 Roma',
+            address: address || '',
           };
           result[cleanAula.toLowerCase()] = item;
           result[`aula ${cleanAula.toLowerCase()}`] = item;

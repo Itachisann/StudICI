@@ -13,7 +13,7 @@ import { DateTimePicker } from '@expo/ui/community/datetime-picker';
 import { NativeSheetModal } from './NativeSheetModal';
 import { NativeActionButton } from './NativeActionButton';
 import { useTheme } from '../context/ThemeContext';
-import { CARD_RADIUS, UNIFORM_MODAL_BG } from '../constants/theme';
+import { CARD_RADIUS, UNIFORM_MODAL_BG, UNIFORM_MODAL_CARD_BG, UNIFORM_MODAL_CARD_BORDER } from '../constants/theme';
 import { ClassEvent, ScheduleData } from '../utils/scraper';
 import {
   ManualClassEvent,
@@ -964,11 +964,11 @@ const styles = StyleSheet.create({
 
   /* Card Sezione Data */
   pickerSectionCard: {
-    backgroundColor: '#18181b',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 14,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.09)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginBottom: 14,
   },
 
@@ -1165,12 +1165,12 @@ const styles = StyleSheet.create({
   classCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#18181b',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginBottom: 8,
     overflow: 'hidden',
   },
@@ -1279,13 +1279,13 @@ const styles = StyleSheet.create({
 
   /* Empty State */
   emptyCard: {
-    backgroundColor: '#18181b',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 22,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginTop: 4,
   },
   emptyCardTitle: {

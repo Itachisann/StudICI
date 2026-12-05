@@ -69,8 +69,10 @@ export const TrainRouteProgress: React.FC<TrainRouteProgressProps> = ({
   const trainOriginCodeClean = (liveTrain.originStationCode || "").trim().toUpperCase();
 
   // Verifica se la stazione di salita dell'utente coincide con l'origine della corsa
+  // (se rawOrigin è vuoto/non ancora risolto offline, fallback pulito a singola stazione di partenza)
   const isOriginCommuter = Boolean(
     liveTrain.isOriginStation ||
+      !rawOrigin ||
       (depCodeClean && trainOriginCodeClean && depCodeClean === trainOriginCodeClean) ||
       isSameStation(rawOrigin, commuterDepartureStation)
   );

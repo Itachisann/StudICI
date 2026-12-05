@@ -207,6 +207,8 @@ export interface LiveTrainInfo {
   alertMessage?: string;
   capacityWarning?: string;
   notPurchasable?: boolean;
+  /** Identificativo GTFS Transitous/Motis della corsa (usato per risolvere origine reale e fermate complete su giorni futuri) */
+  transitousTripId?: string;
 }
 
 export interface TripLeg {

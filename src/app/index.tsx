@@ -37,6 +37,7 @@ import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
+import { AcademicCalendarModal } from "../components/AcademicCalendarModal";
 import { ClassroomModal } from "../components/ClassroomModal";
 import { ManualEventModal } from "../components/ManualEventModal";
 import { NativeActionButton } from "../components/NativeActionButton";
@@ -49,9 +50,17 @@ import {
   CARD_RADIUS,
   UNIFORM_SCREEN_BG,
   UNIFORM_MODAL_BG,
+  UNIFORM_MODAL_CARD_BG,
+  UNIFORM_MODAL_CARD_BORDER,
   MAX_CONTENT_WIDTH,
 } from "@/constants/theme";
 import { hasDateInfo } from "../utils/aiParser";
+import {
+  AcademicCalendarData,
+  fetchAcademicCalendar,
+  getAcademicPeriodStatus,
+  getCachedAcademicCalendarSync,
+} from "../utils/academicCalendar";
 import { ACCENT_COLORS, getSubjectColor, getManualSubjectColor } from "../utils/subjectColors";
 import {
   AttendanceRecord,
@@ -592,6 +601,10 @@ export default function ScheduleScreen() {
     Record<string, ScheduleData>
   >(() => initialCourseSeed?.schedules ?? {});
   const [alertsModalVisible, setAlertsModalVisible] = useState(false);
+  const [academicCalendar, setAcademicCalendar] =
+    useState<AcademicCalendarData | null>(() => getCachedAcademicCalendarSync());
+  const [academicCalendarModalVisible, setAcademicCalendarModalVisible] =
+    useState(false);
   const [selectedRoomModal, setSelectedRoomModal] =
     useState<ResolvedClassroom | null>(null);
   const [selectedRoomSubjects, setSelectedRoomSubjects] = useState<string[]>(
@@ -1228,8 +1241,26 @@ export default function ScheduleScreen() {
     return set;
   }, [schedule]);
 
+  useEffect(() => {
+    let active = true;
+    fetchAcademicCalendar()
+      .then((cal) => {
+        if (active) setAcademicCalendar(cal);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const academicStatus = useMemo(
+    () => getAcademicPeriodStatus(academicCalendar, schedule?.info?.semester),
+    [academicCalendar, schedule?.info?.semester],
+  );
+
   const isCurrentClass = useCallback(
     (cls: ClassEvent, dayIdx: number) => {
+      if (!academicStatus.isLecturesActiveToday) return false;
       if (dayIdx !== todayIdx) return false;
       const now = new Date();
       const jsDayNow = now.getDay();
@@ -1247,7 +1278,7 @@ export default function ScheduleScreen() {
 
       return currentMinutes >= startMinutes && currentMinutes < endMinutes;
     },
-    [todayIdx],
+    [todayIdx, academicStatus.isLecturesActiveToday],
   );
 
   const renderClassCard = (cls: ClassEvent, i: number, dayIdx: number) => {
@@ -1472,10 +1503,74 @@ export default function ScheduleScreen() {
         </View>
       ) : null}
 
-      {/* ── Periodo Didattico / Semestre (Mostrato solo se contiene informazioni sulla data) ── */}
-      {schedule?.info?.semester && hasDateInfo(schedule.info.semester) ? (
+      {/* ── Periodo Didattico / Stato Sessione Esami (toccabile per aprire il Calendario Accademico) ── */}
+      {!academicStatus.isLecturesActiveToday ? (
         <View style={styles.centeredCardContainer}>
-          <View style={[styles.semesterCard, { borderColor: theme.border }]}>
+          <TouchableOpacity
+            activeOpacity={0.78}
+            onPress={() => setAcademicCalendarModalVisible(true)}
+            style={[
+              styles.semesterCard,
+              {
+                borderColor:
+                  academicStatus.kind === "exam_session"
+                    ? "rgba(245, 158, 11, 0.42)"
+                    : "rgba(56, 189, 248, 0.38)",
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.semesterIconBox,
+                {
+                  backgroundColor:
+                    academicStatus.kind === "exam_session"
+                      ? "rgba(245, 158, 11, 0.2)"
+                      : "rgba(56, 189, 248, 0.2)",
+                },
+              ]}
+            >
+              <Ionicons
+                name={academicStatus.kind === "exam_session" ? "school" : "pause-circle"}
+                size={16}
+                color={academicStatus.kind === "exam_session" ? "#f59e0b" : "#38bdf8"}
+              />
+            </View>
+            <View style={styles.semesterContent}>
+              <Text
+                style={[
+                  styles.semesterTitle,
+                  {
+                    color:
+                      academicStatus.kind === "exam_session" ? "#f59e0b" : "#38bdf8",
+                  },
+                ]}
+              >
+                {academicStatus.title.toUpperCase()}
+                {academicStatus.dateRangeLabel ? ` · ${academicStatus.dateRangeLabel.toUpperCase()}` : ""}
+              </Text>
+              <Text style={styles.semesterValue} numberOfLines={2}>
+                {academicStatus.scheduleRelation === "preview"
+                  ? `Anteprima ${academicStatus.scheduleSemesterNumber ? `${academicStatus.scheduleSemesterNumber}° Semestre` : "prossimo semestre"} · Lezioni dal ${academicStatus.scheduleStartDisplay}${academicStatus.scheduleStartsInDays ? ` (tra ${academicStatus.scheduleStartsInDays}g)` : ""}`
+                  : academicStatus.scheduleRelation === "archive"
+                    ? `Lezioni concluse · Orario consultabile sotto${academicStatus.nextPeriod ? ` · ${academicStatus.nextPeriod.label} dal ${academicStatus.nextPeriod.startDisplay}` : ""}`
+                    : schedule?.info?.semester && hasDateInfo(schedule.info.semester)
+                      ? schedule.info.semester
+                      : academicStatus.nextPeriod
+                        ? `${academicStatus.nextPeriod.label} dal ${academicStatus.nextPeriod.startDisplay}`
+                        : "Nessuna lezione attiva oggi"}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={15} color="#71717a" style={{ marginLeft: 6 }} />
+          </TouchableOpacity>
+        </View>
+      ) : schedule?.info?.semester && hasDateInfo(schedule.info.semester) ? (
+        <View style={styles.centeredCardContainer}>
+          <TouchableOpacity
+            activeOpacity={0.78}
+            onPress={() => setAcademicCalendarModalVisible(true)}
+            style={[styles.semesterCard, { borderColor: theme.border }]}
+          >
             <View style={[styles.semesterIconBox, { backgroundColor: theme.primary }]}>
               <Ionicons name="calendar" size={16} color="#ffffff" />
             </View>
@@ -1485,7 +1580,8 @@ export default function ScheduleScreen() {
                 {schedule.info.semester}
               </Text>
             </View>
-          </View>
+            <Ionicons name="chevron-forward" size={15} color="#71717a" style={{ marginLeft: 6 }} />
+          </TouchableOpacity>
         </View>
       ) : null}
 
@@ -1908,6 +2004,15 @@ export default function ScheduleScreen() {
           </ScrollView>
         </View>
       </NativeSheetModal>
+
+      {/* Modal Calendario Accademico */}
+      <AcademicCalendarModal
+        visible={academicCalendarModalVisible}
+        onClose={() => setAcademicCalendarModalVisible(false)}
+        calendar={academicCalendar}
+        scheduleSemesterText={schedule?.info?.semester}
+        onCalendarUpdated={setAcademicCalendar}
+      />
 
       {/* Modal Mappe per l'aula */}
       <ClassroomModal
@@ -2680,12 +2785,12 @@ const styles = StyleSheet.create({
   },
   modalAlertItem: {
     flexDirection: "row",
-    backgroundColor: "#242426",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     marginBottom: 12,
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: "#2e2e32",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   alertItemAccent: {
     width: 4,

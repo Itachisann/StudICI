@@ -16,7 +16,8 @@ import { SwipeToDeleteRow } from './SwipeToDeleteRow';
 import { NoteItemContextMenu } from './NoteItemContextMenu';
 import { NativeActionButton } from './NativeActionButton';
 import { useTheme } from '../context/ThemeContext';
-import { CARD_RADIUS, UNIFORM_MODAL_BG } from '../constants/theme';
+import { CARD_RADIUS, UNIFORM_MODAL_BG, UNIFORM_MODAL_CARD_BG, UNIFORM_MODAL_CARD_BORDER } from '../constants/theme';
+import { INPUT_PLACEHOLDER_COLOR, INPUT_TEXT_STYLE } from '../constants/inputField';
 import {
   AppNote,
   deleteNote,
@@ -645,7 +646,7 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
           <TextInput
             style={styles.searchInput}
             placeholder="Cerca tra appunti, lezioni o compiti..."
-            placeholderTextColor="#64748b"
+            placeholderTextColor={INPUT_PLACEHOLDER_COLOR}
             value={searchQuery}
             onChangeText={setSearchQuery}
             clearButtonMode="while-editing"
@@ -773,12 +774,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     borderCurve: 'continuous',
     paddingVertical: 12,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginBottom: 10,
   },
   statBox: {
@@ -804,19 +805,18 @@ const styles = StyleSheet.create({
   searchBarBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     borderCurve: 'continuous',
     paddingHorizontal: 12,
     paddingVertical: Platform.OS === 'ios' ? 8 : 4,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginBottom: 10,
   },
   searchInput: {
     flex: 1,
-    color: '#ffffff',
-    fontSize: 13,
+    ...INPUT_TEXT_STYLE,
     padding: 0,
   },
   tabsRow: {
@@ -827,13 +827,13 @@ const styles = StyleSheet.create({
   tabBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardInner,
     borderCurve: 'continuous',
     paddingHorizontal: 12,
     paddingVertical: 6.5,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   tabBtnActive: {
     backgroundColor: '#2563eb',
@@ -853,18 +853,18 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   noteCard: {
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     borderCurve: 'continuous',
     padding: 14,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     gap: 8,
     width: '100%',
   },
   noteCardCompleted: {
     opacity: 0.65,
-    backgroundColor: '#131419',
+    backgroundColor: 'rgba(255, 255, 255, 0.015)',
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -1085,12 +1085,12 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   groupedNoteCard: {
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     borderCurve: 'continuous',
     padding: 13,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     gap: 6,
     width: '100%',
   },

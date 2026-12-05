@@ -38,8 +38,19 @@ import {
   usePreventRemove,
 } from "@react-navigation/native";
 import { NativeActionButton } from "./NativeActionButton";
+import { CommuterSegmented } from "./CommuterSegmented";
+import {
+  INPUT_PLACEHOLDER_COLOR,
+  INPUT_TEXT_STYLE,
+} from "@/constants/inputField";
 import { NativeSheetModal } from "./NativeSheetModal";
-import { CARD_RADIUS, UNIFORM_SCREEN_BG, UNIFORM_MODAL_BG } from "@/constants/theme";
+import {
+  CARD_RADIUS,
+  UNIFORM_MODAL_BG,
+  UNIFORM_MODAL_CARD_BG,
+  UNIFORM_MODAL_CARD_BORDER,
+  UNIFORM_SCREEN_BG,
+} from "@/constants/theme";
 import { StudICILogo } from "./StudICILogo";
 import { StationInfo } from "../types/commuter";
 import { isValidSyncCode, linkDeviceWithCode } from "../utils/cloudSync";
@@ -94,37 +105,67 @@ const QUICK_ARRIVAL_CODES = [
   "S08402", // Roma S. Pietro
 ];
 
-const ONBOARDING_STATION_ROW_HEIGHT = 72;
+const ONBOARDING_STATION_ROW_HEIGHT = 54;
 
 const OnboardingStationRow = React.memo(function OnboardingStationRow({
   station,
+  isSelected,
+  isFirst,
+  isLast,
   subtleBg,
   primaryColor,
+  accentColor,
   onSelect,
 }: {
   station: StationInfo;
+  isSelected: boolean;
+  isFirst: boolean;
+  isLast: boolean;
   subtleBg: string;
   primaryColor: string;
+  accentColor: string;
   onSelect: (st: StationInfo) => void;
 }) {
   return (
     <TouchableOpacity
-      style={styles.stationListItem}
-      activeOpacity={0.75}
+      style={[
+        styles.iosStationRow,
+        isFirst && styles.iosStationRowFirst,
+        isLast && styles.iosStationRowLast,
+        isSelected && { backgroundColor: `${primaryColor}20` },
+      ]}
+      activeOpacity={0.72}
       onPress={() => onSelect(station)}
     >
-      <View style={[styles.stationIconBadge, { backgroundColor: subtleBg }]}>
-        <Ionicons name="train" size={16} color={primaryColor} />
+      <View
+        style={[
+          styles.iosStationIconBox,
+          { backgroundColor: isSelected ? primaryColor : subtleBg },
+        ]}
+      >
+        <Ionicons
+          name={isSelected ? "train" : "train-outline"}
+          size={15}
+          color={isSelected ? "#ffffff" : accentColor}
+        />
       </View>
-      <View style={{ flex: 1 }}>
-        <Text style={styles.stationRowName} numberOfLines={1}>
-          {station.shortName || station.name}
-        </Text>
-        <Text style={styles.stationRowCode} numberOfLines={1}>
-          Codice RFI: {station.code}
+      <View style={styles.iosStationRowBody}>
+        <Text
+          style={[
+            styles.iosStationRowName,
+            isSelected && { color: "#ffffff", fontWeight: "700" },
+          ]}
+          numberOfLines={1}
+        >
+          {STATION_SHORT_NAMES[station.code] ||
+            station.shortName ||
+            station.name}
         </Text>
       </View>
-      <Ionicons name="chevron-forward" size={18} color="#71717a" />
+      {isSelected ? (
+        <Ionicons name="checkmark-circle" size={19} color={accentColor} />
+      ) : null}
+      {!isLast && <View style={styles.iosStationRowDivider} />}
     </TouchableOpacity>
   );
 });
@@ -663,8 +704,6 @@ function PostDownloadScreen() {
     calculatingDriving,
     departureStation,
     arrivalStation,
-    setDepartureStation,
-    setArrivalStation,
     stationPickerType,
     setStationPickerType,
     quickDepartureStations,
@@ -723,19 +762,6 @@ function PostDownloadScreen() {
     const sub = BackHandler.addEventListener("hardwareBackPress", onBackPress);
     return () => sub.remove();
   }, [currentPage, pagerRef]);
-
-  const isOtherDepartureSelected = Boolean(
-    departureStation &&
-    !quickDepartureStations.some(
-      (s: StationInfo) => s.code === departureStation.code,
-    ),
-  );
-  const isOtherArrivalSelected = Boolean(
-    arrivalStation &&
-    !quickArrivalStations.some(
-      (s: StationInfo) => s.code === arrivalStation.code,
-    ),
-  );
 
   const line1Width = scrollX.interpolate({
     inputRange: [0, screenWidth],
@@ -1023,528 +1049,179 @@ function PostDownloadScreen() {
                 </Text>
               </View>
 
-              {/* ── 1. LUOGO DI PARTENZA ── */}
-              <View style={styles.pillSection}>
-                <Text style={styles.pillSectionLabel}>LUOGO DI PARTENZA</Text>
+              {/* ── 1. LUOGO DI PARTENZA — stile moderno iOS ── */}
+              <View style={styles.iosCommuterCard}>
+                <View style={styles.iosSectionHeaderRow}>
+                  <View style={styles.iosCardHeaderLeft}>
+                    <View
+                      style={[
+                        styles.iosCardHeaderBadge,
+                        { backgroundColor: theme.subtle },
+                      ]}
+                    >
+                      <Ionicons
+                        name="home-outline"
+                        size={14}
+                        color={theme.accent}
+                      />
+                    </View>
+                    <Text style={styles.iosCardHeaderTitle}>
+                      LUOGO DI PARTENZA
+                    </Text>
+                  </View>
+                  {searchingPlaces ? (
+                    <ActivityIndicator size="small" color={theme.accent} />
+                  ) : null}
+                </View>
+
                 <View
                   style={[
-                    styles.iosPillInputWrapper,
-                    originAddress.trim().length >= 2 && {
+                    styles.iosPlaceSearchBar,
+                    placeSearchActive && {
                       borderColor: theme.primary,
-                      backgroundColor: "rgba(28, 28, 30, 0.95)",
+                      backgroundColor: "rgba(255,255,255,0.08)",
                     },
                   ]}
                 >
                   <Ionicons
-                    name="location"
-                    size={17}
-                    color={
-                      originAddress.trim().length >= 2
-                        ? theme.accent
-                        : "#71717a"
-                    }
+                    name="search"
+                    size={16}
+                    color={placeSearchActive ? theme.accent : "#8e8e93"}
                     style={{ marginRight: 8 }}
                   />
                   <TextInput
-                    style={styles.iosPillInput}
+                    style={styles.iosPlaceInput}
                     value={originAddress}
                     onFocus={() => setPlaceSearchActive(true)}
+                    onBlur={() =>
+                      setTimeout(() => setPlaceSearchActive(false), 250)
+                    }
                     onChangeText={(txt) => {
                       setPlaceSearchActive(true);
                       setOriginAddress(txt);
                       setOriginCoords(undefined);
                     }}
-                    placeholder="Inserisci indirizzo o città di partenza"
-                    placeholderTextColor="#636366"
+                    placeholder="Via, piazza o comune di partenza..."
+                    placeholderTextColor={INPUT_PLACEHOLDER_COLOR}
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                    returnKeyType="search"
                   />
-                  {searchingPlaces && (
-                    <ActivityIndicator
-                      size="small"
-                      color={theme.accent}
-                      style={{ marginLeft: 6 }}
-                    />
-                  )}
-                  {originAddress.length > 0 && !searchingPlaces && (
+                  {originAddress.length > 0 && (
                     <TouchableOpacity
+                      activeOpacity={0.7}
                       onPress={() => {
                         setOriginAddress("");
                         setOriginCoords(undefined);
                         setPlaceSuggestions([]);
                       }}
                       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      style={{ paddingLeft: 6 }}
                     >
-                      <Ionicons name="close-circle" size={18} color="#71717a" />
+                      <Ionicons name="close-circle" size={17} color="#636366" />
                     </TouchableOpacity>
                   )}
                 </View>
 
                 {placeSearchActive && placeSuggestions.length > 0 && (
-                  <View style={styles.suggestionsBox}>
-                    {placeSuggestions.map((place: PlaceSuggestion) => (
-                      <TouchableOpacity
-                        key={place.id}
-                        style={styles.suggestionRow}
-                        activeOpacity={0.7}
-                        onPress={() => handleSelectPlaceSuggestion(place)}
-                      >
-                        <Ionicons
-                          name="navigate-circle-outline"
-                          size={17}
-                          color={theme.accent}
-                          style={{ marginRight: 8 }}
-                        />
-                        <View style={{ flex: 1 }}>
-                          <Text
-                            style={styles.suggestionTitle}
-                            numberOfLines={1}
-                          >
-                            {place.title || place.label}
-                          </Text>
-                          {!!place.subtitle && (
-                            <Text
-                              style={styles.suggestionSub}
-                              numberOfLines={1}
-                            >
-                              {place.subtitle}
-                            </Text>
-                          )}
-                        </View>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
-              </View>
-
-              {/* ── 2. TRAGITTO VERSO LA STAZIONE (AUTO / NO MEZZI) ── */}
-              <View style={styles.pillSection}>
-                <Text style={styles.pillSectionLabel}>
-                  TRAGITTO VERSO LA STAZIONE
-                </Text>
-                <View style={styles.channelRowEqual}>
-                  <TouchableOpacity
-                    style={[
-                      styles.chipEqual,
-                      carMode === "yes" && [
-                        styles.chipActive,
-                        {
-                          backgroundColor: theme.bg,
-                          borderColor: theme.primary,
-                          shadowColor: theme.primary,
-                        },
-                      ],
-                    ]}
-                    activeOpacity={0.7}
-                    onPress={() => {
-                      setCarMode("yes");
-                      if (parkingBufferMinutes === null) {
-                        setParkingBufferMinutes(10);
-                      }
-                    }}
-                  >
-                    <Ionicons
-                      name={
-                        carMode === "yes"
-                          ? "checkmark-circle"
-                          : "car-sport-outline"
-                      }
-                      size={16}
-                      color={carMode === "yes" ? "#ffffff" : "#8e8e93"}
-                      style={{ marginRight: 6 }}
-                    />
-                    <Text
-                      style={[
-                        styles.chipText,
-                        carMode === "yes" && styles.chipTextActive,
-                      ]}
-                    >
-                      Auto
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.chipEqual,
-                      carMode === "no" && [
-                        styles.chipActive,
-                        {
-                          backgroundColor: theme.bg,
-                          borderColor: theme.primary,
-                          shadowColor: theme.primary,
-                        },
-                      ],
-                    ]}
-                    activeOpacity={0.7}
-                    onPress={() => {
-                      setCarMode("no");
-                      setParkingBufferMinutes(null);
-                    }}
-                  >
-                    <Ionicons
-                      name={
-                        carMode === "no" ? "checkmark-circle" : "walk-outline"
-                      }
-                      size={16}
-                      color={carMode === "no" ? "#ffffff" : "#8e8e93"}
-                      style={{ marginRight: 6 }}
-                    />
-                    <Text
-                      style={[
-                        styles.chipText,
-                        carMode === "no" && styles.chipTextActive,
-                      ]}
-                    >
-                      No mezzi
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {carMode === "yes" && (
-                  <View style={styles.subPillGroup}>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        width: "100%",
-                      }}
-                    >
-                      <View style={{ flex: 1, paddingRight: 12 }}>
-                        <Text
+                  <View style={styles.iosPlaceSuggestionsBox}>
+                    {placeSuggestions.map(
+                      (place: PlaceSuggestion, idx: number) => (
+                        <TouchableOpacity
+                          key={place.id}
                           style={[
-                            styles.subPillLabel,
-                            { marginBottom: 2, textAlign: "left" },
+                            styles.iosPlaceSuggestionRow,
+                            idx < placeSuggestions.length - 1 &&
+                              styles.iosPlaceSuggestionDivider,
                           ]}
+                          activeOpacity={0.7}
+                          onPress={() => handleSelectPlaceSuggestion(place)}
                         >
-                          MARGINE DI SICUREZZA
-                        </Text>
-                        <Text style={styles.intercityDesc}>
-                          Tempo per posteggiare e raggiungere il binario
-                        </Text>
-                      </View>
-                      <Switch
-                        value={(parkingBufferMinutes ?? 0) > 0}
-                        onValueChange={(val) =>
-                          setParkingBufferMinutes(val ? 10 : 0)
-                        }
-                        trackColor={{
-                          false: theme.border,
-                          true: theme.primary,
-                        }}
-                        thumbColor={
-                          Platform.OS === "android"
-                            ? (parkingBufferMinutes ?? 0) > 0
-                              ? theme.primary
-                              : "#94a3b8"
-                            : undefined
-                        }
-                        ios_backgroundColor={theme.border}
-                      />
-                    </View>
-
-                    {(parkingBufferMinutes ?? 0) > 0 && (
-                      <View
-                        style={[styles.timeBufferContainer, { marginTop: 10 }]}
-                      >
-                        <View style={styles.timeQuickRow}>
-                          {[5, 10, 15, 20].map((mins) => {
-                            const isSel = parkingBufferMinutes === mins;
-                            return (
-                              <TouchableOpacity
-                                key={mins}
-                                style={[
-                                  styles.timeQuickChip,
-                                  isSel && [
-                                    styles.chipActive,
-                                    {
-                                      backgroundColor: `${theme.primary}25`,
-                                      borderColor: theme.primary,
-                                      shadowColor: theme.primary,
-                                    },
-                                  ],
-                                ]}
-                                activeOpacity={0.7}
-                                onPress={() => setParkingBufferMinutes(mins)}
-                              >
-                                <Ionicons
-                                  name={
-                                    isSel ? "checkmark-circle" : "time-outline"
-                                  }
-                                  size={13}
-                                  color={isSel ? theme.accent : "#8e8e93"}
-                                  style={{ marginRight: 4 }}
-                                />
-                                <Text
-                                  style={[
-                                    styles.chipText,
-                                    isSel && [
-                                      styles.chipTextActive,
-                                      { color: theme.accent },
-                                    ],
-                                    { fontSize: 12 },
-                                  ]}
-                                  numberOfLines={1}
-                                >
-                                  {mins} min
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-
-                        <View style={styles.timeStepperCenteredRow}>
-                          <TouchableOpacity
-                            style={[
-                              styles.fineStepPill,
-                              (parkingBufferMinutes ?? 0) <= 1 && {
-                                opacity: 0.35,
-                              },
-                            ]}
-                            disabled={(parkingBufferMinutes ?? 0) <= 1}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            onPress={() =>
-                              setParkingBufferMinutes((p: number | null) =>
-                                Math.max(1, (p ?? 10) - 1),
-                              )
-                            }
-                          >
-                            <Ionicons name="remove" size={14} color="#ffffff" />
-                          </TouchableOpacity>
                           <View
                             style={[
-                              styles.fineStepValuePill,
-                              {
-                                borderColor: theme.primary,
-                                backgroundColor: theme.subtle,
-                                flexDirection: "row",
-                                alignItems: "center",
-                                justifyContent: "center",
-                              },
+                              styles.iosPlaceSuggestionPin,
+                              { backgroundColor: theme.subtle },
                             ]}
                           >
-                            <Text
-                              style={[
-                                styles.fineStepValueText,
-                                { color: theme.accent },
-                              ]}
-                            >
-                              {`${parkingBufferMinutes} min`}
-                            </Text>
+                            <Ionicons
+                              name="location"
+                              size={14}
+                              color={theme.accent}
+                            />
                           </View>
-                          <TouchableOpacity
-                            style={styles.fineStepPill}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            onPress={() =>
-                              setParkingBufferMinutes(
-                                (p: number | null) => (p ?? 10) + 1,
-                              )
-                            }
-                          >
-                            <Ionicons name="add" size={14} color="#ffffff" />
-                          </TouchableOpacity>
-                        </View>
-                      </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={styles.suggestionTitle}
+                              numberOfLines={1}
+                            >
+                              {place.title || place.label}
+                            </Text>
+                            {!!place.subtitle && (
+                              <Text
+                                style={styles.suggestionSub}
+                                numberOfLines={1}
+                              >
+                                {place.subtitle}
+                              </Text>
+                            )}
+                          </View>
+                          <Ionicons
+                            name="chevron-forward"
+                            size={14}
+                            color="#636366"
+                            style={{ marginLeft: 6 }}
+                          />
+                        </TouchableOpacity>
+                      ),
                     )}
                   </View>
                 )}
+
+                <Text style={styles.iosPlaceFootnote}>
+                  Usato per calcolare percorso stradale e tempi verso la
+                  stazione.
+                </Text>
               </View>
 
-              {/* ── 3. TRATTA FERROVIARIA (PARTENZA & ARRIVO) ── */}
-              <View style={styles.pillSection}>
-                <Text style={styles.pillSectionLabel}>
-                  STAZIONE DI PARTENZA
-                </Text>
-                <View style={styles.stationGrid}>
-                  {quickDepartureStations.map((st: StationInfo) => {
-                    const isSel = departureStation?.code === st.code;
-                    return (
-                      <TouchableOpacity
-                        key={st.code}
-                        style={[
-                          styles.stationGridItem,
-                          isSel && [
-                            styles.chipActive,
-                            {
-                              backgroundColor: `${theme.primary}25`,
-                              borderColor: theme.primary,
-                              shadowColor: theme.primary,
-                            },
-                          ],
-                        ]}
-                        activeOpacity={0.7}
-                        onPress={() => setDepartureStation(st)}
-                      >
-                        <Ionicons
-                          name={isSel ? "checkmark-circle" : "train-outline"}
-                          size={14}
-                          color={isSel ? theme.accent : "#8e8e93"}
-                          style={{ marginRight: 5 }}
-                        />
-                        <Text
-                          style={[
-                            styles.chipText,
-                            isSel && [
-                              styles.chipTextActive,
-                              { color: theme.accent },
-                            ],
-                          ]}
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.7}
-                        >
-                          {STATION_SHORT_NAMES[st.code] ||
-                            st.shortName ||
-                            st.name}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                  <TouchableOpacity
+              {/* ── 2. TRAGITTO VERSO LA STAZIONE — stile moderno iOS ── */}
+              <View style={styles.iosCommuterCard}>
+                <View style={styles.iosCardHeaderRow}>
+                  <View
                     style={[
-                      styles.stationGridItem,
-                      isOtherDepartureSelected
-                        ? [
-                            styles.chipActive,
-                            {
-                              backgroundColor: `${theme.primary}25`,
-                              borderColor: theme.primary,
-                              shadowColor: theme.primary,
-                              borderStyle: "solid",
-                            },
-                          ]
-                        : [
-                            styles.stationGridItemDashed,
-                            { borderColor: theme.primary },
-                          ],
+                      styles.iosCardHeaderBadge,
+                      { backgroundColor: theme.subtle },
                     ]}
-                    activeOpacity={0.7}
-                    onPress={() => setStationPickerType("departure")}
                   >
                     <Ionicons
-                      name={
-                        isOtherDepartureSelected ? "checkmark-circle" : "search"
-                      }
+                      name="car-outline"
                       size={14}
                       color={theme.accent}
-                      style={{ marginRight: 5 }}
                     />
-                    <Text
-                      style={[
-                        styles.chipText,
-                        isOtherDepartureSelected
-                          ? [styles.chipTextActive, { color: theme.accent }]
-                          : { color: theme.accent, fontWeight: "600" },
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.7}
-                    >
-                      {isOtherDepartureSelected
-                        ? STATION_SHORT_NAMES[departureStation?.code ?? ""] ||
-                          departureStation?.shortName ||
-                          departureStation?.name ||
-                          "Altro..."
-                        : "Altro..."}
-                    </Text>
-                  </TouchableOpacity>
+                  </View>
+                  <Text style={styles.iosCardHeaderTitle}>
+                    TRAGITTO VERSO LA STAZIONE
+                  </Text>
                 </View>
 
-                <Text style={[styles.pillSectionLabel, { marginTop: 18 }]}>
-                  STAZIONE DI ARRIVO (ROMA)
-                </Text>
-                <View style={styles.stationGrid}>
-                  {quickArrivalStations.map((st: StationInfo) => {
-                    const isSel = arrivalStation?.code === st.code;
-                    return (
-                      <TouchableOpacity
-                        key={st.code}
-                        style={[
-                          styles.stationGridItem,
-                          isSel && [
-                            styles.chipActive,
-                            {
-                              backgroundColor: `${theme.primary}25`,
-                              borderColor: theme.primary,
-                              shadowColor: theme.primary,
-                            },
-                          ],
-                        ]}
-                        activeOpacity={0.7}
-                        onPress={() => setArrivalStation(st)}
-                      >
-                        <Ionicons
-                          name={isSel ? "checkmark-circle" : "flag-outline"}
-                          size={14}
-                          color={isSel ? theme.accent : "#8e8e93"}
-                          style={{ marginRight: 5 }}
-                        />
-                        <Text
-                          style={[
-                            styles.chipText,
-                            isSel && [
-                              styles.chipTextActive,
-                              { color: theme.accent },
-                            ],
-                          ]}
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.7}
-                        >
-                          {STATION_SHORT_NAMES[st.code] ||
-                            st.shortName ||
-                            st.name}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                  <TouchableOpacity
-                    style={[
-                      styles.stationGridItem,
-                      isOtherArrivalSelected
-                        ? [
-                            styles.chipActive,
-                            {
-                              backgroundColor: `${theme.primary}25`,
-                              borderColor: theme.primary,
-                              shadowColor: theme.primary,
-                              borderStyle: "solid",
-                            },
-                          ]
-                        : [
-                            styles.stationGridItemDashed,
-                            { borderColor: theme.primary },
-                          ],
-                    ]}
-                    activeOpacity={0.7}
-                    onPress={() => setStationPickerType("arrival")}
-                  >
-                    <Ionicons
-                      name={
-                        isOtherArrivalSelected ? "checkmark-circle" : "search"
-                      }
-                      size={14}
-                      color={theme.accent}
-                      style={{ marginRight: 5 }}
-                    />
-                    <Text
-                      style={[
-                        styles.chipText,
-                        isOtherArrivalSelected
-                          ? [styles.chipTextActive, { color: theme.accent }]
-                          : { color: theme.accent, fontWeight: "600" },
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.7}
-                    >
-                      {isOtherArrivalSelected
-                        ? STATION_SHORT_NAMES[arrivalStation?.code ?? ""] ||
-                          arrivalStation?.shortName ||
-                          arrivalStation?.name ||
-                          "Altro..."
-                        : "Altro..."}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                <CommuterSegmented
+                  keyId="seg-onboarding-car"
+                  values={["Auto", "No mezzi"]}
+                  icons={["car-sport-outline", "walk-outline"]}
+                  selectedIndex={
+                    carMode === "yes" ? 0 : carMode === "no" ? 1 : -1
+                  }
+                  onChange={(idx) => {
+                    if (idx === 0) {
+                      setCarMode("yes");
+                    } else {
+                      setCarMode("no");
+                    }
+                    if (parkingBufferMinutes === null) {
+                      setParkingBufferMinutes(10);
+                    }
+                  }}
+                  theme={theme}
+                />
 
                 {/* Anteprima live distanza e tempi reali se auto=sì e origine+stazione scelte */}
                 {carMode === "yes" &&
@@ -1566,7 +1243,10 @@ function PostDownloadScreen() {
                         style={{ marginRight: 8 }}
                       />
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.liveRoutePreviewTitle}>
+                        <Text
+                          style={styles.liveRoutePreviewTitle}
+                          numberOfLines={1}
+                        >
                           {originAddress} ➔{" "}
                           {STATION_SHORT_NAMES[departureStation.code] ||
                             departureStation.shortName ||
@@ -1581,7 +1261,7 @@ function PostDownloadScreen() {
                           {calculatingDriving
                             ? "Calcolo distanza e tempi reali in corso..."
                             : drivingEstimate
-                              ? `${drivingEstimate.distanceKm || (drivingEstimate.distanceMeters ? (drivingEstimate.distanceMeters / 1000).toFixed(1) : 0)} km stradali • ~${drivingEstimate.durationMinutes} min • ${drivingEstimate.trafficCondition || "Viabilità attuale: traffico scorrevole"}`
+                              ? `${drivingEstimate.distanceKm || (drivingEstimate.distanceMeters ? (drivingEstimate.distanceMeters / 1000).toFixed(1) : 0)} km · ${drivingEstimate.durationMinutes} min`
                               : "Percorso stradale pronto"}
                         </Text>
                       </View>
@@ -1591,190 +1271,496 @@ function PostDownloadScreen() {
                     </View>
                   )}
 
-                {/* ── TOGGLE TRENI INTERCITY ── */}
-                <View style={styles.intercityCard}>
-                  <View style={{ flex: 1, marginRight: 12 }}>
-                    <Text style={styles.intercityTitle}>
-                      Includi treni Intercity
-                    </Text>
-                    <Text style={styles.intercityDesc}>
-                      Mostra anche i treni Intercity (IC)
-                    </Text>
+                {carMode !== null && (
+                  <View style={styles.iosTrainPrefsGroup}>
+                    <View style={styles.iosTrainPrefsRowBlock}>
+                      <View style={styles.iosTrainPrefsRowInner}>
+                        <View
+                          style={[
+                            styles.iosTrainPrefsIconBox,
+                            { backgroundColor: theme.subtle },
+                          ]}
+                        >
+                          <Ionicons
+                            name="time-outline"
+                            size={15}
+                            color={theme.accent}
+                          />
+                        </View>
+                        <View style={styles.iosTrainPrefsTextCol}>
+                          <Text style={styles.iosTrainPrefsTitle}>
+                            Margine di sicurezza
+                          </Text>
+                          <Text style={styles.iosTrainPrefsSub}>
+                            Tempo per posteggiare e raggiungere il binario
+                          </Text>
+                        </View>
+                        <Switch
+                          value={(parkingBufferMinutes ?? 0) > 0}
+                          onValueChange={(val) =>
+                            setParkingBufferMinutes(val ? 10 : 0)
+                          }
+                          trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                          thumbColor="#ffffff"
+                          ios_backgroundColor="#2c2c2e"
+                        />
+                      </View>
+
+                      {(parkingBufferMinutes ?? 0) > 0 && (
+                        <View
+                          style={[
+                            styles.timeBufferContainer,
+                            { marginTop: 12 },
+                          ]}
+                        >
+                          <View style={styles.timeQuickRow}>
+                            {[5, 10, 15, 20].map((mins) => {
+                              const isSel = parkingBufferMinutes === mins;
+                              return (
+                                <TouchableOpacity
+                                  key={mins}
+                                  style={[
+                                    styles.timeQuickChip,
+                                    isSel && [
+                                      styles.chipActive,
+                                      {
+                                        backgroundColor: `${theme.primary}25`,
+                                        borderColor: theme.primary,
+                                        shadowColor: theme.primary,
+                                      },
+                                    ],
+                                  ]}
+                                  activeOpacity={0.7}
+                                  hitSlop={{
+                                    top: 8,
+                                    bottom: 8,
+                                    left: 6,
+                                    right: 6,
+                                  }}
+                                  onPress={() => setParkingBufferMinutes(mins)}
+                                >
+                                  <Ionicons
+                                    name={
+                                      isSel
+                                        ? "checkmark-circle"
+                                        : "time-outline"
+                                    }
+                                    size={12}
+                                    color={isSel ? theme.accent : "#8e8e93"}
+                                    style={{ marginRight: 3 }}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.chipText,
+                                      isSel && [
+                                        styles.chipTextActive,
+                                        { color: theme.accent },
+                                      ],
+                                      { fontSize: 12 },
+                                    ]}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.78}
+                                  >
+                                    {`${mins} min`}
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+
+                          <View style={styles.timeStepperCenteredRow}>
+                            <TouchableOpacity
+                              style={[
+                                styles.fineStepPill,
+                                (parkingBufferMinutes ?? 0) <= 1 && {
+                                  opacity: 0.35,
+                                },
+                              ]}
+                              disabled={(parkingBufferMinutes ?? 0) <= 1}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              onPress={() =>
+                                setParkingBufferMinutes((p: number | null) =>
+                                  Math.max(1, (p ?? 10) - 1),
+                                )
+                              }
+                            >
+                              <Ionicons
+                                name="remove"
+                                size={15}
+                                color="#ffffff"
+                              />
+                            </TouchableOpacity>
+                            <View
+                              style={[
+                                styles.fineStepValuePill,
+                                {
+                                  borderColor: theme.primary,
+                                  backgroundColor: theme.subtle,
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.fineStepValueText,
+                                  { color: theme.accent },
+                                ]}
+                              >
+                                {`${parkingBufferMinutes} min`}
+                              </Text>
+                            </View>
+                            <TouchableOpacity
+                              style={styles.fineStepPill}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              onPress={() =>
+                                setParkingBufferMinutes(
+                                  (p: number | null) => (p ?? 10) + 1,
+                                )
+                              }
+                            >
+                              <Ionicons name="add" size={15} color="#ffffff" />
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      )}
+                    </View>
                   </View>
-                  <Switch
-                    value={Boolean(includeIntercity)}
-                    onValueChange={setIncludeIntercity}
-                    trackColor={{ false: theme.border, true: theme.primary }}
-                    thumbColor={
-                      Platform.OS === "android"
-                        ? includeIntercity
-                          ? theme.primary
-                          : "#94a3b8"
-                        : undefined
-                    }
-                    ios_backgroundColor={theme.border}
-                  />
+                )}
+              </View>
+
+              {/* ── 3. TRATTA IN TRENO — compatta stile iOS ── */}
+              <View style={styles.iosCommuterCard}>
+                <View style={styles.iosCardHeaderRow}>
+                  <View
+                    style={[
+                      styles.iosCardHeaderBadge,
+                      { backgroundColor: theme.subtle },
+                    ]}
+                  >
+                    <Ionicons
+                      name="train-outline"
+                      size={14}
+                      color={theme.accent}
+                    />
+                  </View>
+                  <Text style={styles.iosCardHeaderTitle}>TRATTA IN TRENO</Text>
                 </View>
 
-                {/* ── CONSIGLIO TRENO SMART ── */}
-                <View style={styles.subPillGroup}>
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      width: "100%",
-                    }}
+                <View
+                  style={[
+                    styles.iosTrainRouteCard,
+                    {
+                      backgroundColor: theme.cardTint,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                >
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => setStationPickerType("departure")}
+                    style={styles.iosTrainRouteSide}
                   >
-                    <View style={{ flex: 1, paddingRight: 12 }}>
-                      <Text
-                        style={[
-                          styles.subPillLabel,
-                          { marginBottom: 2, textAlign: "left" },
-                        ]}
-                      >
-                        CONSIGLIO TRENO SMART
+                    <View style={styles.iosTrainRouteLabelRow}>
+                      <Text style={styles.iosTrainRouteMicroLabel}>
+                        PARTENZA
                       </Text>
-                      <Text style={styles.intercityDesc}>
-                        Minuti massimi di lezione che puoi perdere (entrando in
-                        ritardo o uscendo prima) per un treno più comodo
-                      </Text>
+                      <Ionicons
+                        name="search"
+                        size={10}
+                        color={theme.accent}
+                        style={{ opacity: 0.85 }}
+                      />
                     </View>
-                    <Switch
-                      value={Boolean(
-                        smartTrainEnabled && maxEarlyLeaveMinutes > 0,
-                      )}
-                      onValueChange={(val) => {
-                        setSmartTrainEnabled(val);
-                        if (val && maxEarlyLeaveMinutes <= 0) {
-                          setMaxEarlyLeaveMinutes(15);
-                        }
-                      }}
-                      trackColor={{ false: theme.border, true: theme.primary }}
-                      thumbColor={
-                        Platform.OS === "android"
-                          ? smartTrainEnabled && maxEarlyLeaveMinutes > 0
-                            ? theme.primary
-                            : "#94a3b8"
-                          : undefined
-                      }
-                      ios_backgroundColor={theme.border}
+                    <Text
+                      style={[
+                        styles.iosTrainRouteStationName,
+                        !departureStation && { color: "#8e8e93" },
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
+                    >
+                      {departureStation
+                        ? STATION_SHORT_NAMES[departureStation.code] ||
+                          departureStation.shortName ||
+                          departureStation.name
+                        : "Seleziona"}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <View
+                    style={[
+                      styles.iosTrainRouteArrowCircle,
+                      {
+                        backgroundColor: theme.subtle,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="arrow-forward"
+                      size={14}
+                      color={theme.accent}
                     />
                   </View>
 
-                  {smartTrainEnabled && maxEarlyLeaveMinutes > 0 && (
-                    <View
-                      style={[styles.timeBufferContainer, { marginTop: 10 }]}
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => setStationPickerType("arrival")}
+                    style={[
+                      styles.iosTrainRouteSide,
+                      { alignItems: "flex-end" },
+                    ]}
+                  >
+                    <View style={styles.iosTrainRouteLabelRow}>
+                      <Ionicons
+                        name="search"
+                        size={10}
+                        color={theme.accent}
+                        style={{ opacity: 0.85 }}
+                      />
+                      <Text style={styles.iosTrainRouteMicroLabel}>ARRIVO</Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.iosTrainRouteStationName,
+                        { textAlign: "right" },
+                        !arrivalStation && { color: "#8e8e93" },
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
                     >
-                      <View style={styles.timeQuickRow}>
-                        {[10, 15, 20, 30].map((mins) => {
-                          const isSel = maxEarlyLeaveMinutes === mins;
-                          return (
-                            <TouchableOpacity
-                              key={mins}
-                              style={[
-                                styles.timeQuickChip,
-                                isSel && [
-                                  styles.chipActive,
-                                  {
-                                    backgroundColor: `${theme.primary}25`,
-                                    borderColor: theme.primary,
-                                    shadowColor: theme.primary,
-                                  },
-                                ],
-                              ]}
-                              activeOpacity={0.7}
-                              onPress={() => {
-                                setSmartTrainEnabled(true);
-                                setMaxEarlyLeaveMinutes(mins);
-                              }}
-                            >
-                              <Ionicons
-                                name={
-                                  isSel ? "checkmark-circle" : "time-outline"
-                                }
-                                size={13}
-                                color={isSel ? theme.accent : "#8e8e93"}
-                                style={{ marginRight: 4 }}
-                              />
-                              <Text
-                                style={[
-                                  styles.chipText,
-                                  isSel && [
-                                    styles.chipTextActive,
-                                    { color: theme.accent },
-                                  ],
-                                  { fontSize: 12 },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {`${mins}m`}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
+                      {arrivalStation
+                        ? STATION_SHORT_NAMES[arrivalStation.code] ||
+                          arrivalStation.shortName ||
+                          arrivalStation.name
+                        : "Seleziona"}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
 
-                      <View style={styles.timeStepperCenteredRow}>
-                        <TouchableOpacity
-                          style={[
-                            styles.fineStepPill,
-                            maxEarlyLeaveMinutes <= 1 && { opacity: 0.35 },
-                          ]}
-                          disabled={maxEarlyLeaveMinutes <= 1}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                          onPress={() =>
-                            setMaxEarlyLeaveMinutes((m: number) =>
-                              Math.max(1, (m || 15) - 1),
-                            )
+                <View style={styles.iosTrainPrefsGroup}>
+                  {/* Consiglio treno smart */}
+                  <View style={styles.iosTrainPrefsRowBlock}>
+                    <View style={styles.iosTrainPrefsRowInner}>
+                      <View
+                        style={[
+                          styles.iosTrainPrefsIconBox,
+                          {
+                            backgroundColor:
+                              smartTrainEnabled && maxEarlyLeaveMinutes > 0
+                                ? "rgba(245, 158, 11, 0.16)"
+                                : theme.subtle,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name="sparkles"
+                          size={14}
+                          color={
+                            smartTrainEnabled && maxEarlyLeaveMinutes > 0
+                              ? "#fbbf24"
+                              : theme.accent
                           }
-                        >
-                          <Ionicons name="remove" size={14} color="#ffffff" />
-                        </TouchableOpacity>
-                        <View
-                          style={[
-                            styles.fineStepValuePill,
-                            {
-                              borderColor: theme.primary,
-                              backgroundColor: theme.subtle,
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "center",
-                            },
-                          ]}
-                        >
-                          <Text
+                        />
+                      </View>
+                      <View style={styles.iosTrainPrefsTextCol}>
+                        <Text style={styles.iosTrainPrefsTitle}>
+                          Consiglio treno smart
+                        </Text>
+                        <Text style={styles.iosTrainPrefsSub}>
+                          Minuti massimi di lezione che puoi perdere per un
+                          treno più comodo
+                        </Text>
+                      </View>
+                      <Switch
+                        value={Boolean(
+                          smartTrainEnabled && maxEarlyLeaveMinutes > 0,
+                        )}
+                        onValueChange={(val) => {
+                          setSmartTrainEnabled(val);
+                          if (val && maxEarlyLeaveMinutes <= 0) {
+                            setMaxEarlyLeaveMinutes(15);
+                          }
+                        }}
+                        trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                        thumbColor="#ffffff"
+                        ios_backgroundColor="#2c2c2e"
+                      />
+                    </View>
+
+                    {smartTrainEnabled && maxEarlyLeaveMinutes > 0 && (
+                      <View
+                        style={[styles.timeBufferContainer, { marginTop: 12 }]}
+                      >
+                        <View style={styles.timeQuickRow}>
+                          {[10, 15, 20, 30].map((mins) => {
+                            const isSel = maxEarlyLeaveMinutes === mins;
+                            return (
+                              <TouchableOpacity
+                                key={mins}
+                                style={[
+                                  styles.timeQuickChip,
+                                  isSel && [
+                                    styles.chipActive,
+                                    {
+                                      backgroundColor: `${theme.primary}25`,
+                                      borderColor: theme.primary,
+                                      shadowColor: theme.primary,
+                                    },
+                                  ],
+                                ]}
+                                activeOpacity={0.7}
+                                hitSlop={{
+                                  top: 8,
+                                  bottom: 8,
+                                  left: 6,
+                                  right: 6,
+                                }}
+                                onPress={() => {
+                                  setSmartTrainEnabled(true);
+                                  setMaxEarlyLeaveMinutes(mins);
+                                }}
+                              >
+                                <Ionicons
+                                  name={
+                                    isSel ? "checkmark-circle" : "time-outline"
+                                  }
+                                  size={12}
+                                  color={isSel ? theme.accent : "#8e8e93"}
+                                  style={{ marginRight: 3 }}
+                                />
+                                <Text
+                                  style={[
+                                    styles.chipText,
+                                    isSel && [
+                                      styles.chipTextActive,
+                                      { color: theme.accent },
+                                    ],
+                                    { fontSize: 12 },
+                                  ]}
+                                  numberOfLines={1}
+                                  adjustsFontSizeToFit
+                                  minimumFontScale={0.78}
+                                >
+                                  {`${mins} min`}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+
+                        <View style={styles.timeStepperCenteredRow}>
+                          <TouchableOpacity
                             style={[
-                              styles.fineStepValueText,
-                              { color: theme.accent },
+                              styles.fineStepPill,
+                              maxEarlyLeaveMinutes <= 1 && { opacity: 0.35 },
+                            ]}
+                            disabled={maxEarlyLeaveMinutes <= 1}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            onPress={() =>
+                              setMaxEarlyLeaveMinutes((m: number) =>
+                                Math.max(1, (m || 15) - 1),
+                              )
+                            }
+                          >
+                            <Ionicons name="remove" size={15} color="#ffffff" />
+                          </TouchableOpacity>
+                          <View
+                            style={[
+                              styles.fineStepValuePill,
+                              {
+                                borderColor: theme.primary,
+                                backgroundColor: theme.subtle,
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "center",
+                              },
                             ]}
                           >
-                            {`${maxEarlyLeaveMinutes} min`}
-                          </Text>
+                            <Text
+                              style={[
+                                styles.fineStepValueText,
+                                { color: theme.accent },
+                              ]}
+                            >
+                              {`${maxEarlyLeaveMinutes} min`}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.fineStepPill}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            onPress={() =>
+                              setMaxEarlyLeaveMinutes(
+                                (m: number) => (m || 15) + 1,
+                              )
+                            }
+                          >
+                            <Ionicons name="add" size={15} color="#ffffff" />
+                          </TouchableOpacity>
                         </View>
-                        <TouchableOpacity
-                          style={styles.fineStepPill}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                          onPress={() =>
-                            setMaxEarlyLeaveMinutes(
-                              (m: number) => (m || 15) + 1,
-                            )
-                          }
-                        >
-                          <Ionicons name="add" size={14} color="#ffffff" />
-                        </TouchableOpacity>
                       </View>
+                    )}
+                  </View>
+
+                  <View style={styles.iosTrainPrefsDivider} />
+
+                  {/* Includi treni Intercity */}
+                  <View style={styles.iosTrainPrefsRow}>
+                    <View
+                      style={[
+                        styles.iosTrainPrefsIconBox,
+                        { backgroundColor: theme.subtle },
+                      ]}
+                    >
+                      <Ionicons
+                        name="speedometer-outline"
+                        size={15}
+                        color={theme.accent}
+                      />
                     </View>
-                  )}
+                    <View style={styles.iosTrainPrefsTextCol}>
+                      <Text style={styles.iosTrainPrefsTitle}>
+                        Includi treni Intercity
+                      </Text>
+                      <Text style={styles.iosTrainPrefsSub}>
+                        Mostra anche i treni Intercity (IC) tra le soluzioni
+                      </Text>
+                    </View>
+                    <Switch
+                      value={Boolean(includeIntercity)}
+                      onValueChange={setIncludeIntercity}
+                      trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                      thumbColor="#ffffff"
+                      ios_backgroundColor="#2c2c2e"
+                    />
+                  </View>
                 </View>
               </View>
 
-              {/* ── 4. TRAGITTO URBANO A ROMA ── */}
-              <View style={styles.pillSection}>
-                <Text style={styles.pillSectionLabel}>
-                  TRAGITTO URBANO A ROMA
-                </Text>
-                <View style={{ marginBottom: 4 }}>
+              {/* ── 4. TRAGITTO URBANO — stile moderno iOS ── */}
+              <View style={styles.iosCommuterCard}>
+                <View style={styles.iosCardHeaderRow}>
+                  <View
+                    style={[
+                      styles.iosCardHeaderBadge,
+                      { backgroundColor: theme.subtle },
+                    ]}
+                  >
+                    <Ionicons
+                      name="navigate-outline"
+                      size={14}
+                      color={theme.accent}
+                    />
+                  </View>
+                  <Text style={styles.iosCardHeaderTitle}>TRAGITTO URBANO</Text>
+                </View>
+
+                <View>
                   {isNativeIos ? (
                     <SegmentedControl
                       key={`seg-onboarding-urban-${theme.primary}`}
@@ -1868,193 +1854,240 @@ function PostDownloadScreen() {
                     </View>
                   )}
                 </View>
+
+                <View style={styles.iosTrainPrefsGroup}>
+                  <View style={styles.iosTrainPrefsRowBlock}>
+                    <View style={styles.iosTrainPrefsRowInner}>
+                      <View
+                        style={[
+                          styles.iosTrainPrefsIconBox,
+                          { backgroundColor: theme.subtle },
+                        ]}
+                      >
+                        <Ionicons
+                          name="time-outline"
+                          size={15}
+                          color={theme.accent}
+                        />
+                      </View>
+                      <View style={styles.iosTrainPrefsTextCol}>
+                        <Text style={styles.iosTrainPrefsTitle}>
+                          Anticipo in aula
+                        </Text>
+                        <Text style={styles.iosTrainPrefsSub}>
+                          Margine di sicurezza prima dell&apos;inizio della
+                          lezione
+                        </Text>
+                      </View>
+                      <Switch
+                        value={(bufferMinutes ?? 0) > 0}
+                        onValueChange={(val) => setBufferMinutes(val ? 10 : 0)}
+                        trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                        thumbColor="#ffffff"
+                        ios_backgroundColor="#2c2c2e"
+                      />
+                    </View>
+
+                    {(bufferMinutes ?? 0) > 0 && (
+                      <View
+                        style={[styles.timeBufferContainer, { marginTop: 12 }]}
+                      >
+                        <View style={styles.timeQuickRow}>
+                          {[5, 10, 15, 20].map((mins) => {
+                            const isSel = bufferMinutes === mins;
+                            return (
+                              <TouchableOpacity
+                                key={mins}
+                                style={[
+                                  styles.timeQuickChip,
+                                  isSel && [
+                                    styles.chipActive,
+                                    {
+                                      backgroundColor: `${theme.primary}25`,
+                                      borderColor: theme.primary,
+                                      shadowColor: theme.primary,
+                                    },
+                                  ],
+                                ]}
+                                activeOpacity={0.7}
+                                hitSlop={{
+                                  top: 8,
+                                  bottom: 8,
+                                  left: 6,
+                                  right: 6,
+                                }}
+                                onPress={() => setBufferMinutes(mins)}
+                              >
+                                <Ionicons
+                                  name={
+                                    isSel ? "checkmark-circle" : "time-outline"
+                                  }
+                                  size={12}
+                                  color={isSel ? theme.accent : "#8e8e93"}
+                                  style={{ marginRight: 3 }}
+                                />
+                                <Text
+                                  style={[
+                                    styles.chipText,
+                                    isSel && [
+                                      styles.chipTextActive,
+                                      { color: theme.accent },
+                                    ],
+                                    { fontSize: 12 },
+                                  ]}
+                                  numberOfLines={1}
+                                  adjustsFontSizeToFit
+                                  minimumFontScale={0.78}
+                                >
+                                  {`${mins} min`}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+
+                        <View style={styles.timeStepperCenteredRow}>
+                          <TouchableOpacity
+                            style={[
+                              styles.fineStepPill,
+                              (bufferMinutes ?? 0) <= 1 && { opacity: 0.35 },
+                            ]}
+                            disabled={(bufferMinutes ?? 0) <= 1}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            onPress={() =>
+                              setBufferMinutes((b: number) =>
+                                Math.max(1, (b ?? 10) - 1),
+                              )
+                            }
+                          >
+                            <Ionicons name="remove" size={15} color="#ffffff" />
+                          </TouchableOpacity>
+                          <View
+                            style={[
+                              styles.fineStepValuePill,
+                              {
+                                borderColor: theme.primary,
+                                backgroundColor: theme.subtle,
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "center",
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.fineStepValueText,
+                                { color: theme.accent },
+                              ]}
+                            >
+                              {`${bufferMinutes} min`}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.fineStepPill}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            onPress={() =>
+                              setBufferMinutes((b: number) => (b ?? 10) + 1)
+                            }
+                          >
+                            <Ionicons name="add" size={15} color="#ffffff" />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    )}
+                  </View>
+                </View>
               </View>
 
-              {/* ── 5. ANTICIPO DI SICUREZZA IN AULA ── */}
-              <View style={styles.pillSection}>
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    width: "100%",
-                  }}
-                >
-                  <View style={{ flex: 1, paddingRight: 12 }}>
-                    <Text
-                      style={[
-                        styles.pillSectionLabel,
-                        { marginBottom: 2, textAlign: "left" },
-                      ]}
-                    >
-                      ANTICIPO IN AULA
+              {/* ── 5. AVVISI SCIOPERI — stile moderno iOS ── */}
+              <View style={styles.iosCommuterCard}>
+                <View style={styles.iosCardHeaderRow}>
+                  <View
+                    style={[
+                      styles.iosCardHeaderBadge,
+                      { backgroundColor: "rgba(239, 68, 68, 0.16)" },
+                    ]}
+                  >
+                    <Ionicons
+                      name="megaphone-outline"
+                      size={14}
+                      color="#ef4444"
+                    />
+                  </View>
+                  <Text style={styles.iosCardHeaderTitle}>AVVISI SCIOPERI</Text>
+                </View>
+
+                <View style={styles.iosTrainPrefsRow}>
+                  <View
+                    style={[
+                      styles.iosTrainPrefsIconBox,
+                      { backgroundColor: "rgba(239, 68, 68, 0.14)" },
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        Platform.OS === "ios"
+                          ? "calendar-outline"
+                          : "notifications-outline"
+                      }
+                      size={15}
+                      color="#f87171"
+                    />
+                  </View>
+                  <View style={styles.iosTrainPrefsTextCol}>
+                    <Text style={styles.iosTrainPrefsTitle}>
+                      Avviso 7 giorni prima
                     </Text>
-                    <Text style={styles.intercityDesc}>
-                      Margine per entrare in sede prima della lezione
+                    <Text style={styles.iosTrainPrefsSub}>
+                      {Platform.OS === "ios"
+                        ? "Promemoria alle 09:00 una settimana prima"
+                        : "Notifica una settimana prima dello sciopero"}
                     </Text>
                   </View>
                   <Switch
-                    value={(bufferMinutes ?? 0) > 0}
-                    onValueChange={(val) => setBufferMinutes(val ? 10 : 0)}
-                    trackColor={{ false: theme.border, true: theme.primary }}
-                    thumbColor={
-                      Platform.OS === "android"
-                        ? (bufferMinutes ?? 0) > 0
-                          ? theme.primary
-                          : "#94a3b8"
-                        : undefined
-                    }
-                    ios_backgroundColor={theme.border}
+                    value={notify7DaysBefore}
+                    onValueChange={setNotify7DaysBefore}
+                    trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                    thumbColor="#ffffff"
+                    ios_backgroundColor="#2c2c2e"
                   />
                 </View>
 
-                {(bufferMinutes ?? 0) > 0 && (
-                  <View style={[styles.timeBufferContainer, { marginTop: 10 }]}>
-                    <View style={styles.timeQuickRow}>
-                      {[5, 10, 15, 20].map((mins) => {
-                        const isSel = bufferMinutes === mins;
-                        return (
-                          <TouchableOpacity
-                            key={mins}
-                            style={[
-                              styles.timeQuickChip,
-                              isSel && [
-                                styles.chipActive,
-                                {
-                                  backgroundColor: `${theme.primary}25`,
-                                  borderColor: theme.primary,
-                                  shadowColor: theme.primary,
-                                },
-                              ],
-                            ]}
-                            activeOpacity={0.7}
-                            onPress={() => setBufferMinutes(mins)}
-                          >
-                            <Ionicons
-                              name={
-                                isSel ? "checkmark-circle" : "time-outline"
-                              }
-                              size={13}
-                              color={isSel ? theme.accent : "#8e8e93"}
-                              style={{ marginRight: 4 }}
-                            />
-                            <Text
-                              style={[
-                                styles.chipText,
-                                isSel && [
-                                  styles.chipTextActive,
-                                  { color: theme.accent },
-                                ],
-                                { fontSize: 12 },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {mins} min
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
+                <View style={styles.iosTrainPrefsDivider} />
 
-                    <View style={styles.timeStepperCenteredRow}>
-                      <TouchableOpacity
-                        style={[
-                          styles.fineStepPill,
-                          (bufferMinutes ?? 0) <= 1 && { opacity: 0.35 },
-                        ]}
-                        disabled={(bufferMinutes ?? 0) <= 1}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        onPress={() =>
-                          setBufferMinutes((b: number) =>
-                            Math.max(1, (b ?? 10) - 1),
-                          )
-                        }
-                      >
-                        <Ionicons name="remove" size={14} color="#ffffff" />
-                      </TouchableOpacity>
-                      <View
-                        style={[
-                          styles.fineStepValuePill,
-                          {
-                            borderColor: theme.primary,
-                            backgroundColor: theme.subtle,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "center",
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.fineStepValueText,
-                            { color: theme.accent },
-                          ]}
-                        >
-                          {`${bufferMinutes} min`}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        style={styles.fineStepPill}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        onPress={() =>
-                          setBufferMinutes((b: number) => (b ?? 10) + 1)
-                        }
-                      >
-                        <Ionicons name="add" size={14} color="#ffffff" />
-                      </TouchableOpacity>
-                    </View>
+                <View style={styles.iosTrainPrefsRow}>
+                  <View
+                    style={[
+                      styles.iosTrainPrefsIconBox,
+                      { backgroundColor: "rgba(239, 68, 68, 0.14)" },
+                    ]}
+                  >
+                    <Ionicons name="alarm-outline" size={15} color="#f87171" />
                   </View>
-                )}
-              </View>
-
-              {/* 6. Avvisi Scioperi */}
-              <View style={styles.pillSection}>
-                <Text style={styles.pillSectionLabel}>
-                  6. AVVISI SCIOPERI
-                </Text>
-                <View style={styles.strikeAlertsCard}>
-                  <Text style={styles.strikeAlertsDesc}>
-                    {Platform.OS === "ios"
-                      ? 'Crea automaticamente eventi tutto il giorno nel calendario "StudICI - Scioperi" per scioperi e manifestazioni che impattano la tua tratta.'
-                      : "Invia notifiche automatiche per scioperi e manifestazioni che impattano la tua tratta."}
-                  </Text>
-                  <View style={styles.strikeAlertDivider} />
-                  <View style={styles.strikeAlertRow}>
-                    <Text style={styles.strikeAlertTitle}>
-                      {Platform.OS === "ios"
-                        ? "Avviso 7 giorni prima (09:00)"
-                        : "Avviso 7 giorni prima"}
+                  <View style={styles.iosTrainPrefsTextCol}>
+                    <Text style={styles.iosTrainPrefsTitle}>
+                      Avviso 1 giorno prima
                     </Text>
-                    <Switch
-                      value={notify7DaysBefore}
-                      onValueChange={setNotify7DaysBefore}
-                      trackColor={{
-                        false: "#3f3f46",
-                        true: theme.primary,
-                      }}
-                      thumbColor="#ffffff"
-                      ios_backgroundColor="#3f3f46"
-                    />
-                  </View>
-                  <View style={styles.strikeAlertDivider} />
-                  <View style={styles.strikeAlertRow}>
-                    <Text style={styles.strikeAlertTitle}>
+                    <Text style={styles.iosTrainPrefsSub}>
                       {Platform.OS === "ios"
-                        ? "Avviso 1 giorno prima (09:00)"
-                        : "Avviso 1 giorno prima"}
+                        ? "Promemoria alle 09:00 il giorno precedente"
+                        : "Notifica il giorno precedente allo sciopero"}
                     </Text>
-                    <Switch
-                      value={notify1DayBefore}
-                      onValueChange={setNotify1DayBefore}
-                      trackColor={{
-                        false: "#3f3f46",
-                        true: theme.primary,
-                      }}
-                      thumbColor="#ffffff"
-                      ios_backgroundColor="#3f3f46"
-                    />
                   </View>
+                  <Switch
+                    value={notify1DayBefore}
+                    onValueChange={setNotify1DayBefore}
+                    trackColor={{ false: "#2c2c2e", true: theme.primary }}
+                    thumbColor="#ffffff"
+                    ios_backgroundColor="#2c2c2e"
+                  />
                 </View>
+
+                <Text style={styles.iosPlaceFootnote}>
+                  {Platform.OS === "ios"
+                    ? 'Crea automaticamente eventi nel calendario "StudICI - Scioperi" per gli scioperi che impattano la tua tratta.'
+                    : "Invia notifiche automatiche per gli scioperi che impattano la tua tratta."}
+                </Text>
               </View>
             </ScrollView>
           </View>
@@ -2145,24 +2178,19 @@ function PostDownloadScreen() {
               pointerEvents={currentPage === 2 ? "auto" : "none"}
             >
               <NativeActionButton
-                label="Configura più tardi"
+                label="Salta"
                 onPress={() => finalizeOnboarding(false)}
-                variant="filled"
-                accentColor="#2c2c2e"
+                variant="glass"
                 glow={false}
+                accentColor={theme.primary}
                 style={{ flex: 1, height: 48, borderRadius: 24 }}
                 pillStyle={{
                   height: 48,
                   borderRadius: 24,
-                  paddingHorizontal: 12,
                   backgroundColor: "#2c2c2e",
-                  borderColor: "rgba(255, 255, 255, 0.15)",
+                  borderColor: "rgba(255, 255, 255, 0.12)",
                 }}
-                textStyle={{
-                  color: "#ffffff",
-                  fontSize: 13.5,
-                  fontWeight: "600",
-                }}
+                textStyle={{ fontSize: 14.5, fontWeight: "700" }}
               />
 
               <NativeActionButton
@@ -2230,7 +2258,7 @@ function PostDownloadScreen() {
                 style={{
                   width: "100%",
                   paddingTop: 8,
-                  paddingBottom: 8,
+                  paddingBottom: 10,
                 }}
               >
                 {searchingStations && (
@@ -2240,12 +2268,85 @@ function PostDownloadScreen() {
                     style={{ marginVertical: 6 }}
                   />
                 )}
-                <Text style={styles.stationCountHeader}>
+                {!stationSearchQuery.trim() && (
+                  <View style={{ marginBottom: 14 }}>
+                    <Text style={styles.iosStationGroupLabel}>
+                      SCELTA RAPIDA
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      keyboardShouldPersistTaps="always"
+                      contentContainerStyle={styles.iosPresetRowContent}
+                    >
+                      {(stationPickerType === "departure"
+                        ? quickDepartureStations
+                        : quickArrivalStations
+                      ).map((st: StationInfo) => {
+                        const selectedCode =
+                          stationPickerType === "departure"
+                            ? departureStation?.code
+                            : arrivalStation?.code;
+                        const isSel = selectedCode === st.code;
+                        const label =
+                          STATION_SHORT_NAMES[st.code] ||
+                          st.shortName ||
+                          st.name;
+                        return (
+                          <TouchableOpacity
+                            key={st.code}
+                            activeOpacity={0.75}
+                            onPress={() => selectStationFromSearch(st)}
+                            style={[
+                              styles.iosPresetPill,
+                              isSel && {
+                                backgroundColor: `${theme.primary}28`,
+                                borderColor: theme.primary,
+                              },
+                            ]}
+                          >
+                            <Ionicons
+                              name={
+                                isSel ? "checkmark-circle" : "train-outline"
+                              }
+                              size={12}
+                              color={isSel ? theme.accent : "#8e8e93"}
+                              style={{ marginRight: 5 }}
+                            />
+                            <Text
+                              style={[
+                                styles.iosPresetPillText,
+                                isSel && {
+                                  color: theme.accent,
+                                  fontWeight: "700",
+                                },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                )}
+                <Text style={styles.iosStationGroupLabel}>
                   {stationSearchQuery.trim()
-                    ? `RISULTATI RICERCA (${stationResults.length})`
-                    : `TUTTE LE STAZIONI ITALIANE (${stationResults.length})`}
+                    ? `RISULTATI (${stationResults.length})`
+                    : `TUTTE LE STAZIONI (${stationResults.length})`}
                 </Text>
               </View>
+            }
+            ListEmptyComponent={
+              !searchingStations ? (
+                <View style={styles.iosStationEmptyBox}>
+                  <Ionicons name="search-outline" size={22} color="#636366" />
+                  <Text style={styles.iosStationEmptyText}>
+                    Nessuna stazione trovata per “{stationSearchQuery.trim()}”
+                  </Text>
+                </View>
+              ) : null
             }
             keyboardShouldPersistTaps="always"
             keyboardDismissMode="on-drag"
@@ -2254,14 +2355,24 @@ function PostDownloadScreen() {
             maxToRenderPerBatch={25}
             windowSize={7}
             removeClippedSubviews={true}
-            renderItem={({ item: st }) => (
-              <OnboardingStationRow
-                station={st}
-                subtleBg={theme.subtle}
-                primaryColor={theme.primary}
-                onSelect={selectStationFromSearch}
-              />
-            )}
+            renderItem={({ item: st, index }) => {
+              const selectedCode =
+                stationPickerType === "departure"
+                  ? departureStation?.code
+                  : arrivalStation?.code;
+              return (
+                <OnboardingStationRow
+                  station={st}
+                  isSelected={selectedCode === st.code}
+                  isFirst={index === 0}
+                  isLast={index === stationResults.length - 1}
+                  subtleBg={theme.subtle}
+                  primaryColor={theme.primary}
+                  accentColor={theme.accent}
+                  onSelect={selectStationFromSearch}
+                />
+              );
+            }}
           />
         </View>
       </NativeSheetModal>
@@ -2944,8 +3055,6 @@ export function OnboardingCourseSelector({
     calculatingDriving,
     departureStation,
     arrivalStation,
-    setDepartureStation,
-    setArrivalStation,
     stationPickerType,
     setStationPickerType,
     quickDepartureStations,
@@ -3268,10 +3377,7 @@ const styles = StyleSheet.create({
   syncInput: {
     flex: 1,
     height: 48,
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#ffffff",
-    letterSpacing: 1,
+    ...INPUT_TEXT_STYLE,
   },
   syncPasteBtn: {
     flexDirection: "row",
@@ -3585,9 +3691,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "#1c1c1e",
-    paddingHorizontal: 4,
-    height: 36,
-    borderRadius: 18,
+    paddingHorizontal: 10,
+    height: 30,
+    borderRadius: 15,
     borderWidth: 1,
     borderColor: "#2c2c2e",
   },
@@ -3606,9 +3712,9 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   fineStepPill: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: "#27272a",
     borderWidth: 1,
     borderColor: "#3f3f46",
@@ -3616,9 +3722,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   fineStepValuePill: {
-    paddingHorizontal: 12,
-    height: 32,
-    borderRadius: 16,
+    paddingHorizontal: 10,
+    height: 30,
+    borderRadius: 15,
     borderWidth: 1,
     justifyContent: "center",
     alignItems: "center",
@@ -3632,11 +3738,11 @@ const styles = StyleSheet.create({
   summaryCard: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.03)",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     padding: 14,
     borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.08)",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     marginTop: 6,
   },
   summaryIconBox: {
@@ -3955,8 +4061,7 @@ const styles = StyleSheet.create({
   },
   expoSearchInput: {
     flex: 1,
-    color: "#ffffff",
-    fontSize: 15,
+    ...INPUT_TEXT_STYLE,
   },
 
   /* ── Intercity Toggle Card ── */
@@ -4045,5 +4150,271 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: "#8e8e93",
+  },
+  iosCommuterCard: {
+    // Stessa colorazione della card "ORARIO PREDEFINITO" della schermata precedente
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    borderRadius: CARD_RADIUS.cardLarge,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
+    width: "100%",
+  },
+  iosCardHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 12,
+    gap: 8,
+  },
+  iosSectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 12,
+    gap: 8,
+  },
+  iosCardHeaderLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  iosCardHeaderBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iosCardHeaderTitle: {
+    fontSize: 11.5,
+    fontWeight: "800",
+    color: "#a1a1aa",
+    letterSpacing: 0.7,
+  },
+  iosPlaceSearchBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    height: 44,
+    paddingHorizontal: 12,
+    borderRadius: 13,
+    backgroundColor: "rgba(255, 255, 255, 0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.09)",
+  },
+  iosPlaceInput: {
+    flex: 1,
+    ...INPUT_TEXT_STYLE,
+    paddingVertical: 0,
+  },
+  iosPlaceSuggestionsBox: {
+    marginTop: 8,
+    borderRadius: 14,
+    backgroundColor: "#252528",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.08)",
+    overflow: "hidden",
+  },
+  iosPlaceSuggestionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 10,
+  },
+  iosPlaceSuggestionDivider: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "rgba(255, 255, 255, 0.09)",
+  },
+  iosPlaceSuggestionPin: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iosPlaceFootnote: {
+    marginTop: 8,
+    fontSize: 11.5,
+    color: "#8e8e93",
+    lineHeight: 15,
+  },
+  iosTrainRouteCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 12,
+    paddingHorizontal: 13,
+    borderRadius: 16,
+    borderWidth: 1,
+    gap: 10,
+  },
+  iosTrainRouteSide: {
+    flex: 1,
+    minWidth: 0,
+  },
+  iosTrainRouteLabelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginBottom: 3,
+  },
+  iosTrainRouteMicroLabel: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    color: "#8e8e93",
+    letterSpacing: 0.6,
+  },
+  iosTrainRouteStationName: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#ffffff",
+  },
+  iosTrainRouteArrowCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iosTrainPrefsGroup: {
+    marginTop: 14,
+    paddingTop: 2,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "rgba(255, 255, 255, 0.09)",
+  },
+  iosTrainPrefsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 11,
+    gap: 10,
+  },
+  iosTrainPrefsRowBlock: {
+    paddingVertical: 11,
+  },
+  iosTrainPrefsRowInner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  iosTrainPrefsIconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iosTrainPrefsTextCol: {
+    flex: 1,
+    minWidth: 0,
+    paddingRight: 4,
+  },
+  iosTrainPrefsTitle: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    color: "#ffffff",
+  },
+  iosTrainPrefsSub: {
+    fontSize: 11.5,
+    color: "#8e8e93",
+    marginTop: 1.5,
+    lineHeight: 15,
+  },
+  iosTrainPrefsDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(255, 255, 255, 0.09)",
+    marginLeft: 40,
+  },
+  iosPresetRowContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingRight: 4,
+  },
+  iosPresetPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: 999,
+    backgroundColor: "rgba(255, 255, 255, 0.05)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.09)",
+  },
+  iosPresetPillText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#d1d5db",
+  },
+  iosStationGroupLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#8e8e93",
+    letterSpacing: 0.7,
+    marginBottom: 8,
+    paddingHorizontal: 4,
+  },
+  iosStationRow: {
+    height: ONBOARDING_STATION_ROW_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
+    gap: 12,
+    position: "relative",
+  },
+  iosStationRowFirst: {
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    borderTopWidth: 1,
+  },
+  iosStationRowLast: {
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
+    borderBottomWidth: 1,
+  },
+  iosStationRowDivider: {
+    position: "absolute",
+    left: 58,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(255, 255, 255, 0.09)",
+  },
+  iosStationIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  iosStationRowBody: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: "center",
+  },
+  iosStationRowName: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: "#f4f4f5",
+  },
+  iosStationEmptyBox: {
+    paddingVertical: 32,
+    paddingHorizontal: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    borderRadius: 16,
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
+  },
+  iosStationEmptyText: {
+    fontSize: 13.5,
+    color: "#8e8e93",
+    textAlign: "center",
   },
 });

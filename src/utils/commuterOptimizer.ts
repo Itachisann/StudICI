@@ -41,6 +41,13 @@ import {
   formatStationName,
 } from './trenitaliaApi';
 
+function formatLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 /**
  * Distanza positiva in minuti tra startM e endM (gestisce l'eventuale attraversamento della mezzanotte).
  */
@@ -351,7 +358,7 @@ function findDayLecture(
   excludedSet?: Set<string>
 ): DayLectureTarget | null {
   if (manualHour) {
-    const resolved = resolveClassroom('Aula 1');
+    const resolved = resolveClassroom('Aula 1', 'Edificio RM018');
     return {
       subject: 'Lezione Programmata',
       room: 'Aula 1',
@@ -656,7 +663,12 @@ async function computeOutboundItinerary(
   }
 
   // Tragitto auto preliminare per verificare raggiungibilità dei treni (poi ricalcolato sull'orario esatto del treno scelto)
-  const parkDuration = carEnabled ? (config.carLeg.parkingBufferMinutes ?? 7) : 0;
+  const parkDuration =
+    typeof config.carLeg.parkingBufferMinutes === 'number'
+      ? Math.max(0, config.carLeg.parkingBufferMinutes)
+      : carEnabled
+        ? 7
+        : 10;
   let carTrafficBaseline = carEnabled
     ? Math.max(1, Math.round(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24))
     : 0;
@@ -672,7 +684,7 @@ async function computeOutboundItinerary(
   let carRouteSelectionMode: 'auto' | 'fixed' = config.carLeg.routeSelectionMode || 'auto';
   let carRoutesTotalCount: number = config.carLeg.savedRoutes?.length || 1;
   let carAltRouteHint: string | undefined = undefined;
-  const actualTimeToStation = carEnabled ? carDuration + parkDuration : 10;
+  const actualTimeToStation = carEnabled ? carDuration + parkDuration : parkDuration;
 
   const isTrainCatchable = (t: LiveTrainInfo) => {
     if (!isToday) return true;
@@ -846,7 +858,7 @@ async function computeOutboundItinerary(
     }
   }
 
-  const targetDateStr = targetDate.toISOString().slice(0, 10);
+  const targetDateStr = formatLocalIsoDate(targetDate);
 
   // Verifica con il tabellone reale dei bus che il treno standard selezionato automaticamente non faccia
   // perdere minuti di lezione (es. attesa coincidenza bus più lunga della stima statica).
@@ -1082,16 +1094,16 @@ async function computeOutboundItinerary(
         },
       });
     }
-  } else {
-    // A piedi / arrivo in stazione
+  } else if (parkDuration > 0) {
+    // Arrivo in stazione senza auto (margine di sicurezza configurabile)
     legs.push({
       id: 'station-arrival-leg',
       type: 'walk',
       title: `Arrivo a ${config.departureStation.shortName || config.departureStation.name}`,
-      subtitle: `Raggiungi il binario del treno`,
-      startTime: minutesToTime(trainDepMins - 10),
+      subtitle: `Raggiungi il binario del treno (${parkDuration} min)`,
+      startTime: minutesToTime(trainDepMins - parkDuration),
       endTime: minutesToTime(trainDepMins),
-      durationMinutes: 10,
+      durationMinutes: parkDuration,
     });
   }
 
@@ -1182,6 +1194,8 @@ async function computeOutboundItinerary(
     let actualClassroomArrivalMins = (trainArrRelFromDep % 1440) + activeTransitMins;
     let resolvedOutboundDirectLines: string[] = [];
     let resolvedOutboundSegDetails: {
+      transitLine?: string;
+      transitMode?: 'bus' | 'metro' | 'tram';
       walkBeforeMinutes: number;
       inVehicleMinutes: number;
       walkAfterMinutes: number;
@@ -1233,7 +1247,10 @@ async function computeOutboundItinerary(
           'to_campus',
           Boolean(outboundArrTime)
         );
-        const opt = boardData.optimalDeparture || boardData.departures[0];
+        const opt =
+          boardData.optimalDeparture ||
+          boardData.departures.find((d) => d.isOptimal) ||
+          boardData.departures[0];
         if (opt) {
           const optDepStr = opt.estimatedTime || opt.scheduledTime;
           const optDepM = parseTimeToMinutes(optDepStr);
@@ -1272,6 +1289,10 @@ async function computeOutboundItinerary(
             transitDurMins = doorDur;
             actualClassroomArrivalMins = optArrM;
             resolvedOutboundSegDetails = {
+              ...(opt.line ? { transitLine: opt.line } : {}),
+              ...(opt.mode === 'bus' || opt.mode === 'metro' || opt.mode === 'tram'
+                ? { transitMode: opt.mode }
+                : {}),
               walkBeforeMinutes: walkBefore,
               inVehicleMinutes: inVehicle,
               walkAfterMinutes: walkAfter,
@@ -2113,7 +2134,7 @@ async function computeOutboundItinerary(
 
   return {
     direction: 'outbound',
-    targetDate: targetDate.toISOString().slice(0, 10),
+    targetDate: formatLocalIsoDate(targetDate),
     targetLecture: targetLecture || undefined,
     departureTime: minutesToTime(homeDepartureMins),
     arrivalTime: minutesToTime(finalArrivalMins),
@@ -2353,7 +2374,7 @@ async function computeReturnItinerary(
     ? parseTimeToMinutes(train.arrivalTimeActual || train.arrivalTimePlanned || '')
     : parseTimeToMinutes(train.arrivalTimePlanned || train.arrivalTimeActual || '');
 
-  const targetDateStr = targetDate.toISOString().slice(0, 10);
+  const targetDateStr = formatLocalIsoDate(targetDate);
   const legs: TripLeg[] = [];
   let lectureTimeStatus: CommuterItinerary['lectureTimeStatus'] | undefined = undefined;
   let initialStartMins = stationArrivalMins;
@@ -2398,6 +2419,8 @@ async function computeReturnItinerary(
     const isWalkLeg = activeTransitSolution.mode === 'walk';
     let resolvedReturnDirectLines: string[] = [];
     let resolvedReturnOpt: {
+      transitLine?: string;
+      transitMode?: 'bus' | 'metro' | 'tram';
       startMins: number;
       busStartMins: number;
       endMins: number;
@@ -2757,7 +2780,10 @@ async function computeReturnItinerary(
           'to_station',
           Boolean(computedMinDepTime)
         );
-        const opt = boardData.optimalDeparture || boardData.departures[0];
+        const opt =
+          boardData.optimalDeparture ||
+          boardData.departures.find((d) => d.isOptimal) ||
+          boardData.departures[0];
         if (opt) {
           const depStr = opt.estimatedTime || opt.scheduledTime;
           const sM = parseTimeToMinutes(depStr);
@@ -2800,6 +2826,10 @@ async function computeReturnItinerary(
               computedMinDepTime ||
               minutesToTime(Math.max(0, Math.min(userStartM, earliestLeaveM)));
             resolvedReturnOpt = {
+              ...(opt.line ? { transitLine: opt.line } : {}),
+              ...(opt.mode === 'bus' || opt.mode === 'metro' || opt.mode === 'tram'
+                ? { transitMode: opt.mode }
+                : {}),
               startMins: userStartM,
               busStartMins: sM,
               endMins: eM,
@@ -2830,6 +2860,12 @@ async function computeReturnItinerary(
 
     const returnSegDetails = resolvedReturnOpt
       ? {
+          ...(resolvedReturnOpt.transitLine
+            ? { transitLine: resolvedReturnOpt.transitLine }
+            : {}),
+          ...(resolvedReturnOpt.transitMode
+            ? { transitMode: resolvedReturnOpt.transitMode }
+            : {}),
           walkBeforeMinutes: resolvedReturnOpt.walkBeforeMinutes,
           inVehicleMinutes: resolvedReturnOpt.inVehicleMinutes,
           walkAfterMinutes: resolvedReturnOpt.walkAfterMinutes,
@@ -3718,7 +3754,7 @@ async function computeReturnItinerary(
 
   return {
     direction: 'return',
-    targetDate: targetDate.toISOString().slice(0, 10),
+    targetDate: formatLocalIsoDate(targetDate),
     targetLecture: targetLecture || undefined,
     departureTime: minutesToTime(initialStartMins),
     arrivalTime: minutesToTime(homeArrivalMins),

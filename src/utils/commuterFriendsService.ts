@@ -452,6 +452,48 @@ export async function deleteMyFriendProfile(): Promise<void> {
   await persistAndNotify();
 }
 
+function buildMyDaysUploadPatch(
+  identityCode: string,
+  extraCampusFriendCodes: string[] = [],
+): Record<string, unknown> {
+  const now = Date.now();
+  const patch: Record<string, unknown> = {};
+  const dayEntries = Object.entries(state.myDays);
+  if (dayEntries.length === 0) return patch;
+
+  const campusTargets = new Set<string>(
+    Object.values(state.friends)
+      .filter((f) => f.shareCampus)
+      .map((f) => f.code),
+  );
+  for (const c of extraCampusFriendCodes) {
+    if (c) campusTargets.add(c);
+  }
+
+  for (const [dayKey, dayPlan] of dayEntries) {
+    if (!dayPlan) continue;
+    patch[`profiles/${identityCode}/days/${dayKey}`] = {
+      dayIdx: dayPlan.dayIdx,
+      dateIso: dayPlan.dateIso,
+      outbound: dayPlan.outbound ?? null,
+      return: dayPlan.return ?? null,
+      updatedAt: dayPlan.updatedAt || now,
+    };
+    for (const targetCode of campusTargets) {
+      patch[`campus/${identityCode}/${targetCode}/${dayKey}`] =
+        dayPlan.campusWindow ?? null;
+    }
+  }
+  if (state.stations?.dep) {
+    patch[`profiles/${identityCode}/departureStationName`] = state.stations.dep;
+  }
+  if (state.stations?.arr) {
+    patch[`profiles/${identityCode}/arrivalStationName`] = state.stations.arr;
+  }
+  patch[`profiles/${identityCode}/updatedAt`] = now;
+  return patch;
+}
+
 export async function sendFriendRequest(
   rawCode: string,
 ): Promise<{ success: boolean; message?: string; autoAccepted?: boolean }> {
@@ -487,7 +529,11 @@ export async function sendFriendRequest(
   }
 
   const now = Date.now();
+  // Pubblica subito anche i propri treni/orari già salvati in locale così appena l'amico accetta
+  // vede immediatamente le coincidenze senza dover aspettare una riapertura dell'app da parte nostra.
+  const myDaysPatch = buildMyDaysUploadPatch(identity.code, [code]);
   const ok = await multiPathPatch({
+    ...myDaysPatch,
     [`inbox/${code}/${identity.code}`]: {
       fromCode: identity.code,
       displayName: identity.displayName,
@@ -519,7 +565,10 @@ export async function acceptFriendRequest(fromCode: string): Promise<boolean> {
   if (!identity) return false;
   const req = state.incoming.find((r) => r.fromCode === fromCode);
   const now = Date.now();
+  // Carica subito anche i propri giorni salvati in locale al momento dell'accettazione
+  const myDaysPatch = buildMyDaysUploadPatch(identity.code, [fromCode]);
   const ok = await multiPathPatch({
+    ...myDaysPatch,
     [`links/${identity.code}/${fromCode}`]: { since: now },
     [`links/${fromCode}/${identity.code}`]: { since: now },
     [`inbox/${identity.code}/${fromCode}`]: null,
@@ -976,7 +1025,14 @@ export async function publishMyDayPlan(params: {
   lastPublishedHashes.set(hashKey, hashPayload);
   await persistAndNotify();
 
-  if (Object.keys(state.friends).length === 0) return;
+  // Pubblica sia con amici già confermati sia con richieste in uscita pendenti,
+  // così chi accetta la richiesta trova immediatamente i treni aggiornati senza attese.
+  if (
+    Object.keys(state.friends).length === 0 &&
+    Object.keys(state.outgoing).length === 0
+  ) {
+    return;
+  }
 
   const now = Date.now();
   const updates: Record<string, unknown> = {

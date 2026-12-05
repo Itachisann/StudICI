@@ -189,6 +189,30 @@ export function resolveClassroom(roomText: string, contextText: string = ''): Re
         const singleRm = normContext.match(/edificio\s+(RM\d{3})/i);
         if (singleRm) {
           buildingCode = singleRm[1].toUpperCase();
+        } else {
+          // Riconoscimento generico da indirizzo/plesso esplicito nel contesto (nessun default statico)
+          const lowerCtx = normContext.toLowerCase();
+          if (lowerCtx.includes('eudossiana') || lowerCtx.includes('pietro in vincoli')) {
+            buildingCode = 'RM031';
+          } else if (lowerCtx.includes('tiburtina')) {
+            buildingCode = 'RM025';
+          } else if (lowerCtx.includes('scarpa 16')) {
+            buildingCode = 'RM002';
+          } else if (lowerCtx.includes('scarpa')) {
+            buildingCode = 'RM006';
+          } else if (lowerCtx.includes('castro laurenziano')) {
+            buildingCode = 'RM018';
+          } else if (lowerCtx.includes('sette sale')) {
+            buildingCode = 'RM041';
+          } else if (lowerCtx.includes('ariosto')) {
+            buildingCode = 'RM102';
+          } else if (lowerCtx.includes('salaria')) {
+            buildingCode = 'RM076';
+          } else if (lowerCtx.includes('gianturco')) {
+            buildingCode = 'RM089';
+          } else if (lowerCtx.includes('baleani')) {
+            buildingCode = 'RM049';
+          }
         }
       }
     }
@@ -211,44 +235,12 @@ export function resolveClassroom(roomText: string, contextText: string = ''): Re
     };
   }
 
-  // 4. Se aula è 15 o 16 (default ICI: RM006 Scarpa 14)
-  if (cleanRoom === '15' || cleanRoom === '16' || cleanRoom.includes('15') || cleanRoom.includes('16')) {
-    const b = SAPIENZA_BUILDINGS.RM006;
-    return {
-      displayName: displayName,
-      buildingName: b.name,
-      buildingCode: b.code,
-      address: b.address,
-      campus: b.campus,
-      latitude: b.latitude,
-      longitude: b.longitude,
-    };
-  }
-
-  // 5. Se aula è 6 (default ICI: RM018 Castro Laurenziano 7a)
-  if (cleanRoom === '6') {
-    const b = SAPIENZA_BUILDINGS.RM018;
-    return {
-      displayName: 'Aula 6',
-      buildingName: b.name,
-      buildingCode: b.code,
-      address: b.address,
-      campus: b.campus,
-      latitude: b.latitude,
-      longitude: b.longitude,
-    };
-  }
-
-  // 6. Default per le aule ICI (Castro Laurenziano)
-  const defaultB = SAPIENZA_BUILDINGS.RM018;
+  // 4. Nessun codice edificio o indirizzo trovato: restituisci dati neutri senza inventare sedi statiche
   return {
     displayName: displayName || cleanRoom || 'Aula',
-    buildingName: buildingCode ? `Edificio ${buildingCode}` : defaultB.name,
-    buildingCode: buildingCode || 'RM018',
-    address: defaultB.address,
-    campus: defaultB.campus,
-    latitude: defaultB.latitude,
-    longitude: defaultB.longitude,
+    buildingName: buildingCode ? `Edificio ${buildingCode}` : '',
+    buildingCode: buildingCode || '',
+    address: '',
   };
 }
 

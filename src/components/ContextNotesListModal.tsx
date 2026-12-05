@@ -12,7 +12,7 @@ import { NativeSheetModal } from './NativeSheetModal';
 import { SwipeToDeleteRow } from './SwipeToDeleteRow';
 import { NoteItemContextMenu } from './NoteItemContextMenu';
 import { useTheme } from '../context/ThemeContext';
-import { CARD_RADIUS, UNIFORM_MODAL_BG } from '../constants/theme';
+import { CARD_RADIUS, UNIFORM_MODAL_BG, UNIFORM_MODAL_CARD_BG, UNIFORM_MODAL_CARD_BORDER } from '../constants/theme';
 import {
   AppNote,
   deleteNote,
@@ -434,12 +434,12 @@ const styles = StyleSheet.create({
   contextCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     borderCurve: 'continuous',
     padding: 13,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   contextIconSquircle: {
     width: 42,
@@ -484,18 +484,18 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   noteCard: {
-    backgroundColor: '#16171d',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.cardLarge,
     borderCurve: 'continuous',
     padding: 14,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     gap: 8,
     width: '100%',
   },
   noteCardCompleted: {
     opacity: 0.65,
-    backgroundColor: '#131419',
+    backgroundColor: 'rgba(255, 255, 255, 0.015)',
   },
   cardHeaderRow: {
     flexDirection: 'row',

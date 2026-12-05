@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator,
   RefreshControl
@@ -29,7 +29,7 @@ import {
   ManualClassEvent,
 } from '../utils/manualEvents';
 import { subscribeToLiveSync } from '../utils/cloudSync';
-import { hasDateInfo } from '../utils/aiParser';
+import { cleanSubjectText, hasDateInfo } from '../utils/aiParser';
 import { ClassroomModal } from '../components/ClassroomModal';
 import { YearChannelSelector } from '../components/YearChannelSelector';
 import { useTheme } from '@/context/ThemeContext';
@@ -41,6 +41,39 @@ interface RoomEntry {
   rawRoom: string;
   resolved: ResolvedClassroom;
   subjects: string[];
+}
+
+const WEEKDAY_META: { canon: string; label: string }[] = [
+  { canon: 'lunedi', label: 'Lunedì' },
+  { canon: 'martedi', label: 'Martedì' },
+  { canon: 'mercoledi', label: 'Mercoledì' },
+  { canon: 'giovedi', label: 'Giovedì' },
+  { canon: 'venerdi', label: 'Venerdì' },
+  { canon: 'sabato', label: 'Sabato' },
+  { canon: 'domenica', label: 'Domenica' },
+];
+
+function extractDayTagFromRoomName(
+  displayName: string
+): { dayIndex: number; dayLabel: string; cleanName: string } | null {
+  if (!displayName) return null;
+  const match = displayName.match(/\s*\(([^)]+)\)\s*$/);
+  if (!match) return null;
+  const insideNorm = match[1]
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  const dayIndex = WEEKDAY_META.findIndex(
+    (d) => insideNorm === d.canon || insideNorm.includes(d.canon)
+  );
+  if (dayIndex === -1) return null;
+  const cleanName = displayName.slice(0, match.index).trim() || displayName;
+  return {
+    dayIndex,
+    dayLabel: WEEKDAY_META[dayIndex].label,
+    cleanName,
+  };
 }
 
 function extractRoomEntries(
@@ -122,20 +155,34 @@ function extractRoomEntries(
             ?.toUpperCase();
           // Se la lezione si svolge in un edificio fisicamente diverso da quello dell'aula standard
           if (existingBCode && bCode && existingBCode !== bCode) {
-            const matchingBuildingKey = Array.from(roomMap.keys()).find(k => {
-              if (!new RegExp(`^${escapedCanon}\\b`, 'i').test(k)) return false;
-              const entryBCode = (roomMap.get(k)?.resolved.buildingCode || roomMap.get(k)?.resolved.buildingName || '')
-                .match(/RM\d{3}/i)?.[0]
-                ?.toUpperCase();
-              return entryBCode === bCode;
-            });
+            if (existing.subjects.size === 0) {
+              // L'entry esistente era solo un placeholder dall'intestazione/fallback senza lezioni:
+              // sovrascrivilo con l'edificio reale della lezione invece di creare duplicati "(lunedì)"
+              existing.resolved = {
+                displayName: dispName,
+                buildingName: cls.building || bInfo?.name || fallbackRes.buildingName,
+                buildingCode: bCode,
+                address: finalAddress,
+                campus: bInfo?.campus || fallbackRes.campus,
+                latitude: bInfo?.latitude || fallbackRes.latitude,
+                longitude: bInfo?.longitude || fallbackRes.longitude,
+              };
+            } else {
+              const matchingBuildingKey = Array.from(roomMap.keys()).find(k => {
+                if (!new RegExp(`^${escapedCanon}\\b`, 'i').test(k)) return false;
+                const entryBCode = (roomMap.get(k)?.resolved.buildingCode || roomMap.get(k)?.resolved.buildingName || '')
+                  .match(/RM\d{3}/i)?.[0]
+                  ?.toUpperCase();
+                return entryBCode === bCode;
+              });
 
-            if (matchingBuildingKey) {
-              targetKey = matchingBuildingKey;
-              targetDispName = roomMap.get(matchingBuildingKey)!.resolved.displayName;
-            } else if (currentDayCanon) {
-              targetKey = `${canon} (${currentDayCanon})`;
-              targetDispName = `${dispName} (${currentDayDisplay})`;
+              if (matchingBuildingKey) {
+                targetKey = matchingBuildingKey;
+                targetDispName = roomMap.get(matchingBuildingKey)!.resolved.displayName;
+              } else if (currentDayCanon) {
+                targetKey = `${canon} (${currentDayCanon})`;
+                targetDispName = `${dispName} (${currentDayDisplay})`;
+              }
             }
           }
         }
@@ -181,7 +228,10 @@ function extractRoomEntries(
         }
 
         if (cls.subject) {
-          roomMap.get(targetKey)!.subjects.add(cls.subject.toUpperCase());
+          const cleanedSub = cleanSubjectText(cls.subject);
+          if (cleanedSub) {
+            roomMap.get(targetKey)!.subjects.add(cleanedSub);
+          }
         }
       }
     });
@@ -223,11 +273,18 @@ function extractRoomEntries(
     }
   });
 
-  return Array.from(roomMap.values()).map(item => ({
+  const allEntries = Array.from(roomMap.values()).map(item => ({
     rawRoom: item.resolved.displayName,
     resolved: item.resolved,
     subjects: Array.from(item.subjects),
   }));
+
+  // Se il canale ha almeno un'aula con lezioni effettive, escludi eventuali aule fantasma
+  // prive di lezioni (es. residui di header/fallback non usati in questo canale)
+  const hasRoomsWithLessons = allEntries.some(entry => entry.subjects.length > 0);
+  return hasRoomsWithLessons
+    ? allEntries.filter(entry => entry.subjects.length > 0)
+    : allEntries;
 }
 
 export default function AuleScreen() {
@@ -421,9 +478,8 @@ export default function AuleScreen() {
 
   const onRefresh = useCallback(async () => {
     if (!degreeUrl) return;
-    setRefreshing(true);
-    await loadData(true);
     setRefreshing(false);
+    await loadData(true);
   }, [degreeUrl, loadData]);
 
   // Cambio canale: 100% istantaneo in locale, zero download, zero rete!
@@ -435,6 +491,113 @@ export default function AuleScreen() {
   };
 
   const currentSemester = (selectedTab && schedulesMap[selectedTab.url]?.info?.semester) || '';
+
+  const { standardRooms, dayGroups } = useMemo(() => {
+    const standard: RoomEntry[] = [];
+    const byDay = new Map<number, { dayIndex: number; dayLabel: string; entries: { entry: RoomEntry; cleanTitle: string }[] }>();
+
+    roomEntries.forEach((entry) => {
+      const tag = extractDayTagFromRoomName(entry.resolved.displayName);
+      if (!tag) {
+        standard.push(entry);
+      } else {
+        let group = byDay.get(tag.dayIndex);
+        if (!group) {
+          group = { dayIndex: tag.dayIndex, dayLabel: tag.dayLabel, entries: [] };
+          byDay.set(tag.dayIndex, group);
+        }
+        group.entries.push({ entry, cleanTitle: tag.cleanName });
+      }
+    });
+
+    const sortedDayGroups = Array.from(byDay.values()).sort((a, b) => a.dayIndex - b.dayIndex);
+    return { standardRooms: standard, dayGroups: sortedDayGroups };
+  }, [roomEntries]);
+
+  const renderRoomCard = (entry: RoomEntry, key: string, titleOverride?: string) => (
+    <TouchableOpacity
+      key={key}
+      style={styles.card}
+      activeOpacity={0.82}
+      onPress={() => setSelectedRoomModal(entry)}
+    >
+      {/* Top Row: Squircle Icon + Aula & Edificio + Action Circle */}
+      <View style={styles.cardHeader}>
+        <View
+          style={[
+            styles.iconSquircle,
+            {
+              backgroundColor: theme.cardTint,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <Ionicons name="school" size={20} color={theme.accent} />
+        </View>
+
+        <View style={styles.titleBlock}>
+          <Text style={styles.roomName} numberOfLines={2}>
+            {titleOverride || entry.resolved.displayName}
+          </Text>
+          {Boolean(entry.resolved.buildingName) && (
+            <View style={styles.buildingRow}>
+              <Ionicons
+                name="business-outline"
+                size={12}
+                color="#8e8e93"
+                style={styles.buildingIcon}
+              />
+              <Text style={styles.buildingName} numberOfLines={2}>
+                {entry.resolved.buildingName}
+              </Text>
+            </View>
+          )}
+        </View>
+
+        <View style={styles.chevronPill}>
+          <Ionicons name="chevron-forward" size={16} color="#a1a1aa" />
+        </View>
+      </View>
+
+      {/* Address Row */}
+      {Boolean(entry.resolved.address) && (
+        <View style={styles.addressRow}>
+          <Ionicons name="navigate" size={13} color={theme.accent} style={styles.addressIcon} />
+          <Text style={styles.addressText} numberOfLines={2}>
+            {entry.resolved.address}
+          </Text>
+        </View>
+      )}
+
+      {/* Rounded Capsule Subject Pills */}
+      {entry.subjects.length > 0 && (
+        <View style={styles.subjectsRow}>
+          {entry.subjects.slice(0, 3).map((sub, sIdx) => (
+            <View key={sIdx} style={styles.subBadge}>
+              <Text style={styles.subBadgeText} numberOfLines={1}>
+                {sub}
+              </Text>
+            </View>
+          ))}
+          {entry.subjects.length > 3 && (
+            <View
+              style={[
+                styles.subBadgeMore,
+                {
+                  backgroundColor: theme.cardTint,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <Text style={[styles.subBadgeMoreText, { color: theme.accent }]}>
+                +{entry.subjects.length - 3}
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
+    </TouchableOpacity>
+  );
 
   return (
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
@@ -459,11 +622,11 @@ export default function AuleScreen() {
       {/* ── ScrollView Principale: Pull-to-refresh dall'alto dello schermo ── */}
       <ScrollView
         style={styles.mainScrollView}
-        contentContainerStyle={{ paddingBottom: 130 }}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: 130 }}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={refreshing && !loading}
             onRefresh={onRefresh}
             tintColor={theme.primary}
             colors={[theme.primary]}
@@ -500,85 +663,29 @@ export default function AuleScreen() {
                 <Text style={styles.emptyText}>Nessuna aula registrata per questo canale</Text>
               </View>
             ) : (
-              roomEntries.map((entry, idx) => (
-                <TouchableOpacity
-                  key={idx}
-                  style={styles.card}
-                  activeOpacity={0.82}
-                  onPress={() => setSelectedRoomModal(entry)}
-                >
-                  {/* Top Row: Squircle Icon + Aula & Edificio + Action Circle */}
-                  <View style={styles.cardHeader}>
-                    <View
-                      style={[
-                        styles.iconSquircle,
-                        {
-                          backgroundColor: theme.cardTint,
-                          borderColor: theme.border,
-                        },
-                      ]}
-                    >
-                      <Ionicons name="school" size={20} color={theme.accent} />
-                    </View>
+              <>
+                {standardRooms.map((entry, idx) =>
+                  renderRoomCard(entry, `std-${idx}-${entry.rawRoom}`)
+                )}
 
-                    <View style={styles.titleBlock}>
-                      <Text style={styles.roomName} numberOfLines={1}>
-                        {entry.resolved.displayName}
+                {dayGroups.map((group) => (
+                  <View key={`day-group-${group.dayIndex}`} style={styles.daySectionBlock}>
+                    <View style={styles.daySectionHeader}>
+                      <Ionicons name="calendar-outline" size={13} color={theme.accent} />
+                      <Text style={styles.daySectionTitle}>
+                        SOLO {group.dayLabel.toUpperCase()}
                       </Text>
-                      {Boolean(entry.resolved.buildingName) && (
-                        <View style={styles.buildingRow}>
-                          <Ionicons name="business-outline" size={12} color="#8e8e93" />
-                          <Text style={styles.buildingName} numberOfLines={1}>
-                            {entry.resolved.buildingName}
-                          </Text>
-                        </View>
-                      )}
                     </View>
-
-                    <View style={styles.chevronPill}>
-                      <Ionicons name="chevron-forward" size={16} color="#a1a1aa" />
-                    </View>
+                    {group.entries.map(({ entry, cleanTitle }, idx) =>
+                      renderRoomCard(
+                        entry,
+                        `day-${group.dayIndex}-${idx}-${entry.rawRoom}`,
+                        cleanTitle
+                      )
+                    )}
                   </View>
-
-                  {/* Address Row */}
-                  {Boolean(entry.resolved.address) && (
-                    <View style={styles.addressRow}>
-                      <Ionicons name="navigate" size={13} color={theme.accent} />
-                      <Text style={styles.addressText} numberOfLines={1}>
-                        {entry.resolved.address}
-                      </Text>
-                    </View>
-                  )}
-
-                  {/* Rounded Capsule Subject Pills */}
-                  {entry.subjects.length > 0 && (
-                    <View style={styles.subjectsRow}>
-                      {entry.subjects.slice(0, 3).map((sub, sIdx) => (
-                        <View key={sIdx} style={styles.subBadge}>
-                          <Text style={styles.subBadgeText} numberOfLines={1}>
-                            {sub}
-                          </Text>
-                        </View>
-                      ))}
-                      {entry.subjects.length > 3 && (
-                        <View
-                          style={[
-                            styles.subBadgeMore,
-                            {
-                              backgroundColor: theme.cardTint,
-                              borderColor: theme.border,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.subBadgeMoreText, { color: theme.accent }]}>
-                            +{entry.subjects.length - 3}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-                  )}
-                </TouchableOpacity>
-              ))
+                ))}
+              </>
             )}
           </View>
         )}
@@ -686,6 +793,24 @@ const styles = StyleSheet.create({
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
   },
+  daySectionBlock: {
+    marginTop: 6,
+  },
+  daySectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
+    marginBottom: 8,
+    marginTop: 4,
+  },
+  daySectionTitle: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#8e8e93',
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+  },
   card: {
     backgroundColor: '#1c1c1e',
     borderRadius: CARD_RADIUS.cardLarge,
@@ -718,6 +843,8 @@ const styles = StyleSheet.create({
   },
   titleBlock: {
     flex: 1,
+    minWidth: 0,
+    paddingRight: 4,
     justifyContent: 'center',
   },
   roomName: {
@@ -725,16 +852,23 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '700',
     letterSpacing: -0.25,
+    flexShrink: 1,
   },
   buildingRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 5,
     marginTop: 2.5,
   },
+  buildingIcon: {
+    marginTop: 2.5,
+  },
   buildingName: {
+    flex: 1,
+    flexShrink: 1,
     color: '#8e8e93',
     fontSize: 13,
+    lineHeight: 17,
     fontWeight: '500',
   },
   chevronPill: {
@@ -750,15 +884,20 @@ const styles = StyleSheet.create({
   },
   addressRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 7,
     paddingLeft: 2,
+  },
+  addressIcon: {
+    marginTop: 2.5,
   },
   addressText: {
     color: '#c4c4cc',
     fontSize: 13.5,
+    lineHeight: 18,
     fontWeight: '500',
     flex: 1,
+    flexShrink: 1,
   },
   subjectsRow: {
     flexDirection: 'row',

@@ -11,7 +11,12 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
-import { CARD_RADIUS, UNIFORM_MODAL_BG } from '@/constants/theme';
+import {
+  CARD_RADIUS,
+  UNIFORM_MODAL_BG,
+  UNIFORM_MODAL_CARD_BG,
+  UNIFORM_MODAL_CARD_BORDER,
+} from '@/constants/theme';
 import { NativeSheetModal } from './NativeSheetModal';
 import {
   AlarmSettings,
@@ -403,11 +408,11 @@ const styles = StyleSheet.create({
     paddingBottom: 48,
   },
   card: {
-    backgroundColor: '#1c1c1e',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.07)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   toggleRow: {
     flexDirection: 'row',

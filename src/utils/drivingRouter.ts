@@ -2393,11 +2393,19 @@ export async function getOrDiscoverSavedCarRoutes(
   const canUseMapKit =
     Platform.OS === "ios" && Boolean(StudICIAlarms?.discoverBaseDrivingRoutes);
 
+  const hasNativePolylines = (routes: SavedCarRouteOption[]) =>
+    routes.every(
+      (r) => Array.isArray(r.polylineCoords) && r.polylineCoords.length >= 8,
+    );
+
   if (!forceRefresh) {
     const mem = baseRoutesMemoryCache.get(key);
     if (mem && mem.routes.length > 0) {
-      // Se ora siamo su iOS nativo ma la cache proveniva dal fallback, aggiorna a MapKit 03:00
-      if (!canUseMapKit || mem.source === "apple_mapkit_03am") {
+      // Se ora siamo su iOS nativo ma la cache proveniva dal fallback o da una build senza polylineCoords nativo, aggiorna a MapKit 03:00
+      if (
+        !canUseMapKit ||
+        (mem.source === "apple_mapkit_03am" && hasNativePolylines(mem.routes))
+      ) {
         return {
           routes: mem.routes,
           source:
@@ -2408,7 +2416,8 @@ export async function getOrDiscoverSavedCarRoutes(
       preloadedSavedRoutes &&
       preloadedSavedRoutes.length > 0 &&
       (!canUseMapKit ||
-        preloadedSavedRoutes.every((r) => r.id.startsWith("mk_")))
+        (preloadedSavedRoutes.every((r) => r.id.startsWith("mk_")) &&
+          hasNativePolylines(preloadedSavedRoutes)))
     ) {
       const sourceTag = preloadedSavedRoutes.every((r) =>
         r.id.startsWith("mk_"),

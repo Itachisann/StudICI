@@ -36,6 +36,13 @@ export const UNIFORM_SCREEN_BG = '#0d0e12';
 export const UNIFORM_MODAL_BG = '#0d0e12';
 
 /**
+ * Superficie e bordo standard per tutte le card arrotondate dentro i modali,
+ * allineati allo stile della schermata di prima configurazione.
+ */
+export const UNIFORM_MODAL_CARD_BG = 'rgba(255, 255, 255, 0.03)';
+export const UNIFORM_MODAL_CARD_BORDER = 'rgba(255, 255, 255, 0.08)';
+
+/**
  * Larghezza massima universale per contenitori e selettori su iPad e schermi larghi.
  * Garantisce un allineamento e un'estensione uniforme in tutte le viste (Orari, Viaggi, Aule).
  */

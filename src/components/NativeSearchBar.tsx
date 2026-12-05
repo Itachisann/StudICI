@@ -16,6 +16,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { useTheme } from '@/context/ThemeContext';
+import { INPUT_PLACEHOLDER_COLOR, INPUT_TEXT_STYLE } from '@/constants/inputField';
 
 const isExpoGo =
   Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
@@ -165,7 +166,7 @@ export const NativeSearchBar: React.FC<NativeSearchBarProps> = ({
               ref={inputRef}
               style={[styles.input, inputStyle]}
               placeholder={placeholder}
-              placeholderTextColor="#8e8e93"
+              placeholderTextColor={INPUT_PLACEHOLDER_COLOR}
               value={value}
               onChangeText={onChangeText}
               onFocus={handleFocus}
@@ -214,7 +215,7 @@ export const NativeSearchBar: React.FC<NativeSearchBarProps> = ({
           ref={inputRef}
           style={[styles.input, inputStyle]}
           placeholder={placeholder}
-          placeholderTextColor="#8e8e93"
+          placeholderTextColor={INPUT_PLACEHOLDER_COLOR}
           value={value}
           onChangeText={onChangeText}
           onFocus={handleFocus}
@@ -306,9 +307,7 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     height: '100%',
-    color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '400',
+    ...INPUT_TEXT_STYLE,
     paddingVertical: 0,
   },
   clearBtn: {

@@ -1,6 +1,16 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { parseScheduleCells, parseTabsWithAI, parseHeaderWithGemini, cleanTabNameFallback, extractDeterministicSemester, hasDateInfo, fallbackParse } from './aiParser';
+import {
+  parseScheduleCells,
+  parseTabsWithAI,
+  parseHeaderWithGemini,
+  cleanTabNameFallback,
+  extractDeterministicSemester,
+  hasDateInfo,
+  fallbackParse,
+  cleanSubjectText,
+  cleanTeacherText,
+} from './aiParser';
 import { getCanonicalRoomKey, normalizeDisplayName, formatSapienzaAddress, SAPIENZA_BUILDINGS, resolveClassroom } from './classroomLocations';
 
 export interface WarmCourseStartupSnapshot {
@@ -66,7 +76,7 @@ export async function warmCourseStartupData(
       if (parsed && Array.isArray(parsed.tabs) && parsed.tabs.length > 0 && parsed.schedules) {
         courseData = {
           tabs: parsed.tabs,
-          schedules: parsed.schedules,
+          schedules: sanitizeSchedulesMap(parsed.schedules),
           fingerprint: parsed.fingerprint,
         };
         memoryAllSchedulesCache.set(degreeUrl, courseData);
@@ -265,6 +275,68 @@ export interface ScheduleData {
   alerts: string[]; // <--- New alerts array
   classrooms: ClassroomInfo[];
   days: ClassEvent[][]; // 5 arrays, one per day (LUN-VEN)
+}
+
+/**
+ * Ripulisce un ScheduleData (anche se letto da cache precedente) da residui di scraping
+ * (es. "(RM031 AULA 4)" nella materia, trattini decorativi "---" nel docente) e rimuove
+ * eventuali aule fantasma contraddette dalle lezioni effettive.
+ */
+export function sanitizeScheduleData(schedule: ScheduleData): ScheduleData {
+  if (!schedule || !Array.isArray(schedule.days)) return schedule;
+
+  const cleanedDays = schedule.days.map((day) =>
+    (day || []).map((cls) => ({
+      ...cls,
+      subject: cleanSubjectText(cls.subject || ''),
+      teacher: cleanTeacherText(cls.teacher || ''),
+      room: cls.room ? normalizeDisplayName(cls.room) : '',
+    }))
+  );
+
+  // Ricostruisci la lista aule coerente dalle lezioni effettive se il canale ha lezioni
+  const hasAnyLessons = cleanedDays.some((day) => day.some((cls) => Boolean(cls.room)));
+  let cleanedClassrooms = schedule.classrooms || [];
+
+  if (hasAnyLessons) {
+    const lessonRoomMap = new Map<string, ClassroomInfo>();
+    cleanedDays.forEach((day) => {
+      day.forEach((cls) => {
+        if (!cls.room) return;
+        const canon = getCanonicalRoomKey(cls.room);
+        if (!canon || canon === 'aula') return;
+        const bCode = (cls.building || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
+        const key = bCode ? `${canon}__${bCode}` : canon;
+        if (!lessonRoomMap.has(key)) {
+          lessonRoomMap.set(key, {
+            aulaName: normalizeDisplayName(cls.room),
+            building: cls.building || '',
+            address: formatSapienzaAddress(cls.address || '', bCode),
+          });
+        }
+      });
+    });
+
+    if (lessonRoomMap.size > 0) {
+      cleanedClassrooms = Array.from(lessonRoomMap.values());
+    }
+  }
+
+  return {
+    ...schedule,
+    days: cleanedDays,
+    classrooms: cleanedClassrooms,
+  };
+}
+
+function sanitizeSchedulesMap(
+  schedules: Record<string, ScheduleData>
+): Record<string, ScheduleData> {
+  const out: Record<string, ScheduleData> = {};
+  for (const [key, val] of Object.entries(schedules || {})) {
+    out[key] = sanitizeScheduleData(val);
+  }
+  return out;
 }
 
 export const FALLBACK_DEGREES: Degree[] = [
@@ -608,7 +680,7 @@ export async function fetchScheduleData(
         if (cachedStr && storedFp === contentFingerprint) {
           const cached = JSON.parse(cachedStr);
           if (cached.data) {
-            return cached.data;
+            return sanitizeScheduleData(cached.data);
           }
         }
       } catch {}
@@ -776,26 +848,53 @@ export async function fetchScheduleData(
       parseHeaderWithGemini(headerRows, mapText, prelimRooms),
     ]);
 
-    // Arricchisci mappedRooms con eventuali ulteriori aule restituite da Gemini in parsed
-    const uniqueRooms = Array.from(new Set(parsed.map(p => p.room).filter(Boolean)));
+    // Arricchisci mappedRooms usando i codici edificio/indirizzi espliciti estratti dalle celle,
+    // evitando di sovrascrivere con fallback generici (es. RM018) prima di aver risolto le lezioni.
     const mappedRooms = { ...headerResult.mappedRooms };
     const headerLines = headerRows.map(r => r.filter(Boolean).join(' | ')).join('\n').trim();
+    const cellBuildingByRoom = new Map<string, { buildingCode: string; address: string }>();
+    parsed.forEach(p => {
+      if (!p.room) return;
+      const canon = getCanonicalRoomKey(p.room);
+      if (!canon || canon === 'aula') return;
+      const bCode = (p.buildingCode || '').toUpperCase().trim();
+      const addr = (p.address || '').trim();
+      if ((bCode || addr) && !cellBuildingByRoom.has(canon)) {
+        cellBuildingByRoom.set(canon, { buildingCode: bCode, address: addr });
+      }
+    });
+
+    const uniqueRooms = Array.from(new Set(parsed.map(p => p.room).filter(Boolean)));
     uniqueRooms.forEach(room => {
       const canon = getCanonicalRoomKey(room);
       const dispName = normalizeDisplayName(room);
       if (!canon || canon === 'aula') return;
       if (!mappedRooms[canon] && !mappedRooms[`aula ${canon}`]) {
-        const resolved = resolveClassroom(room, headerLines + '\n' + mapText);
-        const bCode = (resolved.buildingName || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
-        const addr = formatSapienzaAddress(resolved.address, bCode);
-        const item = {
-          key: canon,
-          displayName: dispName,
-          building: resolved.buildingName,
-          address: addr,
-        };
-        mappedRooms[canon] = item;
-        mappedRooms[`aula ${canon}`] = item;
+        const cellHint = cellBuildingByRoom.get(canon);
+        const hintCode = cellHint?.buildingCode;
+        const hintBuilding = hintCode ? SAPIENZA_BUILDINGS[hintCode] : undefined;
+        if (hintBuilding) {
+          const item = {
+            key: canon,
+            displayName: dispName,
+            building: hintBuilding.name,
+            address: formatSapienzaAddress(cellHint?.address || hintBuilding.address, hintCode),
+          };
+          mappedRooms[canon] = item;
+          mappedRooms[`aula ${canon}`] = item;
+        } else {
+          const resolved = resolveClassroom(room, headerLines + '\n' + mapText);
+          const bCode = (resolved.buildingName || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
+          const addr = formatSapienzaAddress(cellHint?.address || resolved.address, bCode);
+          const item = {
+            key: canon,
+            displayName: dispName,
+            building: resolved.buildingName,
+            address: addr,
+          };
+          mappedRooms[canon] = item;
+          mappedRooms[`aula ${canon}`] = item;
+        }
       }
     });
 
@@ -805,19 +904,8 @@ export async function fetchScheduleData(
     data.info.semester = validSemester;
     data.alerts = headerResult.alerts || [];
 
+    // Popoleremo uniqueClassroomsMap dalle lezioni effettive (evitando aule fantasma non usate nel canale)
     const uniqueClassroomsMap = new Map<string, ClassroomInfo>();
-    Object.values(mappedRooms).forEach(m => {
-      const canon = getCanonicalRoomKey(m.displayName || m.key);
-      if (!uniqueClassroomsMap.has(canon)) {
-        const bCode = (m.building || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
-        uniqueClassroomsMap.set(canon, {
-          aulaName: normalizeDisplayName(m.displayName || m.key),
-          building: m.building,
-          address: formatSapienzaAddress(m.address, bCode),
-        });
-      }
-    });
-    data.classrooms = Array.from(uniqueClassroomsMap.values());
 
     // Ricostruisci gli eventi per giorno, accorpando slot adiacenti
     for (let day = 0; day < 5; day++) {
@@ -890,14 +978,16 @@ export async function fetchScheduleData(
             finalAddress = formatSapienzaAddress(finalAddress, (finalBuilding.match(/RM\d{3}/i)?.[0]));
           }
 
-          // Registra l'aula nella mappa aule del corso rispettando eventuali varianti giornaliere
+          // Registra l'aula nella mappa aule del corso rispettando eventuali varianti giornaliere o per edificio
           if (roomLabel) {
-            const targetCanon = specificDayKey ? getCanonicalRoomKey(specificDayKey) : getCanonicalRoomKey(roomLabel);
+            const resolvedBCode = (finalBuilding || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
+            const baseCanon = specificDayKey ? getCanonicalRoomKey(specificDayKey) : getCanonicalRoomKey(roomLabel);
+            const targetKey = resolvedBCode ? `${baseCanon}__${resolvedBCode}` : baseCanon;
             const targetAulaName = specificDayKey && mappedRooms[specificDayKey]?.displayName
               ? normalizeDisplayName(mappedRooms[specificDayKey].displayName)
               : roomLabel;
-            if (!uniqueClassroomsMap.has(targetCanon)) {
-              uniqueClassroomsMap.set(targetCanon, {
+            if (!uniqueClassroomsMap.has(targetKey)) {
+              uniqueClassroomsMap.set(targetKey, {
                 aulaName: targetAulaName,
                 building: finalBuilding,
                 address: finalAddress,
@@ -905,8 +995,8 @@ export async function fetchScheduleData(
             }
           }
 
-          const cleanSubject = (p.subject || '').toUpperCase().trim();
-          const cleanTeacher = (p.teacher || '').replace(/non\s*specificato/i, '').trim();
+          const cleanSubject = cleanSubjectText(p.subject || '');
+          const cleanTeacher = cleanTeacherText((p.teacher || '').replace(/non\s*specificato/i, ''));
           const curTeacher = (currentEvent?.teacher || '').replace(/non\s*specificato/i, '').trim();
           const teacherMatches = !curTeacher || !cleanTeacher || curTeacher.toLowerCase() === cleanTeacher.toLowerCase();
 
@@ -945,6 +1035,19 @@ export async function fetchScheduleData(
       data.days[day] = events;
     }
 
+    if (uniqueClassroomsMap.size === 0) {
+      Object.values(headerResult.mappedRooms || {}).forEach(m => {
+        const canon = getCanonicalRoomKey(m.displayName || m.key);
+        if (canon && canon !== 'aula' && !uniqueClassroomsMap.has(canon)) {
+          const bCode = (m.building || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
+          uniqueClassroomsMap.set(canon, {
+            aulaName: normalizeDisplayName(m.displayName || m.key),
+            building: m.building,
+            address: formatSapienzaAddress(m.address, bCode),
+          });
+        }
+      });
+    }
     data.classrooms = Array.from(uniqueClassroomsMap.values());
     
     try {
@@ -1042,8 +1145,12 @@ export async function fetchAllCourseData(
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed.tabs && parsed.schedules && parsed.tabs.length > 0) {
-          memoryAllSchedulesCache.set(degreeUrl, parsed);
-          return parsed;
+          const sanitized = {
+            ...parsed,
+            schedules: sanitizeSchedulesMap(parsed.schedules),
+          };
+          memoryAllSchedulesCache.set(degreeUrl, sanitized);
+          return sanitized;
         }
       }
     } catch {}

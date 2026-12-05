@@ -1,4 +1,9 @@
-import { AppTheme, CARD_RADIUS } from "@/constants/theme";
+import {
+  AppTheme,
+  CARD_RADIUS,
+  UNIFORM_MODAL_CARD_BG,
+  UNIFORM_MODAL_CARD_BORDER,
+} from "@/constants/theme";
 import { Ionicons } from "@expo/vector-icons";
 import { MenuAction, MenuView } from "@expo/ui/community/menu";
 import { BlurView } from "expo-blur";
@@ -244,6 +249,10 @@ export interface TransitDepartureModalProps {
     currentDep: TransitDepartureItem,
   ) => Promise<TransitDepartureItem | null>;
   lastUpdatedLabel?: string;
+  /** True se questa corsa è attualmente bloccata/seguita fino all'arrivo */
+  isTracked?: boolean;
+  /** Attiva/disattiva il blocco schermata live su questa specifica corsa fino al suo arrivo */
+  onToggleTrack?: (dep: TransitDepartureItem) => void;
 }
 
 export const TransitDepartureModal: React.FC<TransitDepartureModalProps> = (
@@ -273,6 +282,8 @@ const TransitDepartureModalContent: React.FC<
   onSelectDeparture,
   onRefreshDeparture,
   lastUpdatedLabel,
+  isTracked = false,
+  onToggleTrack,
 }) => {
   const [refreshingLive, setRefreshingLive] = useState(false);
   const [modalLastUpdated, setModalLastUpdated] = useState<string | null>(null);
@@ -1059,7 +1070,40 @@ const TransitDepartureModalContent: React.FC<
     departure.line.toLowerCase().includes("metro");
 
   const displayDepTime = departure.estimatedTime || departure.scheduledTime;
-  const liveDelayMins = Math.max(0, departure.liveDelayMinutes || 0);
+  const liveDelayMins = (() => {
+    if (
+      typeof departure.liveDelayMinutes === "number" &&
+      departure.liveDelayMinutes !== 0
+    ) {
+      return departure.liveDelayMinutes;
+    }
+    if (Array.isArray(departure.legs) && departure.legs.length > 0) {
+      const legWithShift = departure.legs.find(
+        (l) => typeof l.liveDelayMinutes === "number" && l.liveDelayMinutes !== 0,
+      );
+      if (legWithShift && typeof legWithShift.liveDelayMinutes === "number") {
+        return legWithShift.liveDelayMinutes;
+      }
+    }
+    if (
+      departure.scheduledTime &&
+      displayDepTime &&
+      departure.scheduledTime !== displayDepTime
+    ) {
+      const sM = parseHHMMToMins(departure.scheduledTime);
+      const eM = parseHHMMToMins(displayDepTime);
+      if (sM >= 0 && eM >= 0) {
+        let diff = eM - sM;
+        if (diff < -720) diff += 1440;
+        if (diff > 720) diff -= 1440;
+        if (diff !== 0) return diff;
+      }
+    }
+    return typeof departure.delayMinutes === "number" &&
+      departure.delayMinutes > 0
+      ? departure.delayMinutes
+      : 0;
+  })();
   const trafficDelayMins = Math.max(0, departure.trafficDelayMinutes || 0);
 
   // Lo stato live della singola corsa nel modale è attivo se il giorno corrente è oggi (isLiveContext)
@@ -1635,19 +1679,23 @@ const TransitDepartureModalContent: React.FC<
                     flexWrap: "wrap",
                   }}
                 >
-                  {/* Livello 1: Pallino pieno SOLO per stato ufficiale live GPS */}
-                  {(isDepartureLiveActive || liveDelayMins > 0) && (
+                  {/* Livello 1: Stato live / ritardo / anticipo (mostrato anche per corse passate con ritardo o anticipo) */}
+                  {(isDepartureLiveActive || liveDelayMins !== 0) && (
                     <View
                       style={[
                         styles.heroStatusPill,
                         {
                           backgroundColor:
                             liveDelayMins > 0
-                              ? "rgba(245, 158, 11, 0.14)"
+                              ? liveDelayMins >= 5
+                                ? "rgba(239, 68, 68, 0.14)"
+                                : "rgba(245, 158, 11, 0.14)"
                               : "rgba(16, 185, 129, 0.14)",
                           borderColor:
                             liveDelayMins > 0
-                              ? "rgba(245, 158, 11, 0.42)"
+                              ? liveDelayMins >= 5
+                                ? "rgba(239, 68, 68, 0.44)"
+                                : "rgba(245, 158, 11, 0.42)"
                               : "rgba(16, 185, 129, 0.40)",
                         },
                       ]}
@@ -1680,7 +1728,9 @@ const TransitDepartureModalContent: React.FC<
                       >
                         {liveDelayMins > 0
                           ? `+${liveDelayMins}m`
-                          : "In orario"}
+                          : liveDelayMins < 0
+                            ? `${liveDelayMins}m`
+                            : "In orario"}
                       </Text>
                     </View>
                   )}
@@ -1728,6 +1778,43 @@ const TransitDepartureModalContent: React.FC<
                     </View>
                   )}
                 </View>
+
+                {onToggleTrack && (
+                  <TouchableOpacity
+                    activeOpacity={0.78}
+                    onPress={() => onToggleTrack(departure)}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4.5,
+                      paddingHorizontal: 9,
+                      paddingVertical: 4.5,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: isTracked
+                        ? "rgba(248, 113, 113, 0.72)"
+                        : "rgba(148, 163, 184, 0.28)",
+                      backgroundColor: isTracked
+                        ? "rgba(239, 68, 68, 0.22)"
+                        : "rgba(255, 255, 255, 0.05)",
+                    }}
+                  >
+                    <Ionicons
+                      name={isTracked ? "radio" : "radio-outline"}
+                      size={11.5}
+                      color={isTracked ? "#f87171" : "#cbd5e1"}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "700",
+                        color: isTracked ? "#fca5a5" : "#cbd5e1",
+                      }}
+                    >
+                      {isTracked ? "Seguita" : "Segui"}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
 
               <View style={styles.heroTimesGrid}>
@@ -1745,12 +1832,22 @@ const TransitDepartureModalContent: React.FC<
                         userLeaveActual &&
                         userLeaveSched !== userLeaveActual,
                     );
+                    const leaveActM = parseHHMMToMins(userLeaveActual);
+                    const leaveSchedM = parseHHMMToMins(userLeaveSched);
+                    let leaveShiftM =
+                      hasLeaveDiff && leaveActM >= 0 && leaveSchedM >= 0
+                        ? leaveActM - leaveSchedM
+                        : 0;
+                    if (leaveShiftM < -720) leaveShiftM += 1440;
+                    if (leaveShiftM > 720) leaveShiftM -= 1440;
                     return (
                       <View style={{ alignItems: "flex-start" }}>
                         <Text
                           style={[
                             styles.heroUserTimeValue,
-                            hasLeaveDiff && { color: "#fbbf24" },
+                            hasLeaveDiff && {
+                              color: leaveShiftM < 0 ? "#34d399" : "#fbbf24",
+                            },
                           ]}
                         >
                           {userLeaveActual}
@@ -2520,6 +2617,36 @@ const TransitDepartureModalContent: React.FC<
                   (legIdx === 0 ? departure.headsign : "") ||
                   ml.leg.toStop;
 
+                const legLiveDelayM =
+                  typeof ml.leg.liveDelayMinutes === "number"
+                    ? ml.leg.liveDelayMinutes
+                    : 0;
+                const legTrafficDelayM = Math.max(
+                  0,
+                  ml.leg.trafficDelayMinutes || 0,
+                );
+                const legBoardMParsed = parseHHMMToMins(legItem.boardTimeStr);
+                const legSchedMParsed = parseHHMMToMins(legScheduledStr);
+                let legEffectiveLiveM = legLiveDelayM;
+                if (
+                  legEffectiveLiveM === 0 &&
+                  showLegStrike &&
+                  legBoardMParsed >= 0 &&
+                  legSchedMParsed >= 0
+                ) {
+                  let d = legBoardMParsed - legSchedMParsed;
+                  if (d < -720) d += 1440;
+                  if (d > 720) d -= 1440;
+                  if (d !== 0 && legTrafficDelayM === 0) {
+                    legEffectiveLiveM = d;
+                  }
+                }
+                const showLegStatusRow = Boolean(
+                  ml.leg.isLive ||
+                    legEffectiveLiveM !== 0 ||
+                    legTrafficDelayM > 0,
+                );
+
                 return (
                   <View
                     key={`vehicle-leg-card-${legIdx}`}
@@ -2591,85 +2718,229 @@ const TransitDepartureModalContent: React.FC<
                       </View>
                     </View>
 
-                    <View style={styles.heroVehicleTimesRow}>
-                      <View style={styles.heroVehicleTimeItem}>
-                        <Text style={styles.heroVehicleLabel}>PARTENZA</Text>
-                        <View style={{ alignItems: "flex-start" }}>
-                          <Text
-                            style={[
-                              styles.heroVehicleTimeValue,
-                              showLegStrike && { color: "#fbbf24" },
-                            ]}
-                          >
-                            {legItem.boardTimeStr}
-                          </Text>
-                          {showLegStrike && (
-                            <Text
-                              style={[
-                                styles.heroVehicleStrike,
-                                { marginTop: 1 },
-                              ]}
-                            >
-                              {legScheduledStr}
-                            </Text>
-                          )}
-                        </View>
-                      </View>
-
-                      <View style={styles.heroVehicleArrowCol}>
-                        <View style={{ alignItems: "center" }}>
-                          <Text
-                            style={[
-                              styles.heroVehicleArrowDur,
-                              {
-                                color: hasLegDurShift ? "#fbbf24" : legColor,
-                              },
-                            ]}
-                          >
-                            {legItem.durationMinutes}m
-                          </Text>
-                          {hasLegDurShift && (
-                            <Text style={styles.heroVehicleStrike}>
-                              {legItem.scheduledDurationMinutes}m
-                            </Text>
-                          )}
-                        </View>
-                        <Ionicons
-                          name="arrow-forward"
-                          size={13}
-                          color={hasLegDurShift ? "#fbbf24" : legColor}
-                          style={{ marginTop: 1 }}
-                        />
-                      </View>
-
+                    {/* Ritardo/anticipo e traffico specifici di questa singola tratta (senza sovrapposizioni) */}
+                    {showLegStatusRow && (
                       <View
-                        style={[
-                          styles.heroVehicleTimeItem,
-                          { alignItems: "flex-end" },
-                        ]}
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: 6,
+                          marginBottom: 8,
+                        }}
                       >
-                        <Text style={styles.heroVehicleLabel}>ARRIVO</Text>
-                        <View style={{ alignItems: "flex-end" }}>
-                          <Text
-                            style={[
-                              styles.heroVehicleTimeValue,
-                              showLegAlightStrike && { color: "#fbbf24" },
-                            ]}
+                        {(ml.leg.isLive || legEffectiveLiveM !== 0) && (
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 4.5,
+                              paddingHorizontal: 7,
+                              paddingVertical: 2.5,
+                              borderRadius: 6,
+                              borderWidth: 1,
+                              backgroundColor:
+                                legEffectiveLiveM > 0
+                                  ? legEffectiveLiveM >= 5
+                                    ? "rgba(239, 68, 68, 0.14)"
+                                    : "rgba(245, 158, 11, 0.14)"
+                                  : "rgba(16, 185, 129, 0.14)",
+                              borderColor:
+                                legEffectiveLiveM > 0
+                                  ? legEffectiveLiveM >= 5
+                                    ? "rgba(239, 68, 68, 0.42)"
+                                    : "rgba(245, 158, 11, 0.40)"
+                                  : "rgba(16, 185, 129, 0.38)",
+                            }}
                           >
-                            {legItem.alightTimeStr}
-                          </Text>
-                          {showLegAlightStrike && (
+                            <View
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: 3,
+                                backgroundColor:
+                                  legEffectiveLiveM > 0
+                                    ? legEffectiveLiveM >= 5
+                                      ? "#ef4444"
+                                      : "#f59e0b"
+                                    : "#10b981",
+                              }}
+                            />
                             <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: "700",
+                                color:
+                                  legEffectiveLiveM > 0
+                                    ? legEffectiveLiveM >= 5
+                                      ? "#fca5a5"
+                                      : "#fbbf24"
+                                    : "#34d399",
+                              }}
+                            >
+                              {legEffectiveLiveM > 0
+                                ? `+${legEffectiveLiveM}m`
+                                : legEffectiveLiveM < 0
+                                  ? `${legEffectiveLiveM}m`
+                                  : "In orario"}
+                            </Text>
+                          </View>
+                        )}
+                        {legTrafficDelayM > 0 && (
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 4.5,
+                              paddingHorizontal: 7,
+                              paddingVertical: 2.5,
+                              borderRadius: 6,
+                              borderWidth: 1,
+                              borderStyle: "dashed",
+                              backgroundColor:
+                                legTrafficDelayM >= 5
+                                  ? "rgba(239, 68, 68, 0.12)"
+                                  : "rgba(245, 158, 11, 0.12)",
+                              borderColor:
+                                legTrafficDelayM >= 5
+                                  ? "rgba(239, 68, 68, 0.42)"
+                                  : "rgba(245, 158, 11, 0.40)",
+                            }}
+                          >
+                            <View
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: 3,
+                                borderWidth: 1.4,
+                                borderColor:
+                                  legTrafficDelayM >= 5 ? "#ef4444" : "#f59e0b",
+                              }}
+                            />
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: "700",
+                                color:
+                                  legTrafficDelayM >= 5 ? "#fca5a5" : "#fbbf24",
+                              }}
+                            >
+                              +{legTrafficDelayM}m traffico
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    )}
+
+                    <View style={styles.heroVehicleTimesRow}>
+                      {(() => {
+                        const legBoardM = parseHHMMToMins(legItem.boardTimeStr);
+                        const legSchedM = parseHHMMToMins(legScheduledStr);
+                        let legShiftM =
+                          showLegStrike && legBoardM >= 0 && legSchedM >= 0
+                            ? legBoardM - legSchedM
+                            : legItem.route.leg.liveDelayMinutes || 0;
+                        if (legShiftM < -720) legShiftM += 1440;
+                        if (legShiftM > 720) legShiftM -= 1440;
+                        const legShiftColor =
+                          legShiftM < 0
+                            ? "#34d399"
+                            : legShiftM >= 5
+                              ? "#f87171"
+                              : "#fbbf24";
+                        return (
+                          <>
+                            <View style={styles.heroVehicleTimeItem}>
+                              <Text style={styles.heroVehicleLabel}>
+                                PARTENZA
+                              </Text>
+                              <View style={{ alignItems: "flex-start" }}>
+                                <Text
+                                  style={[
+                                    styles.heroVehicleTimeValue,
+                                    showLegStrike && { color: legShiftColor },
+                                  ]}
+                                >
+                                  {legItem.boardTimeStr}
+                                </Text>
+                                {showLegStrike && (
+                                  <Text
+                                    style={[
+                                      styles.heroVehicleStrike,
+                                      { marginTop: 1 },
+                                    ]}
+                                  >
+                                    {legScheduledStr}
+                                  </Text>
+                                )}
+                              </View>
+                            </View>
+
+                            <View style={styles.heroVehicleArrowCol}>
+                              <View style={{ alignItems: "center" }}>
+                                <Text
+                                  style={[
+                                    styles.heroVehicleArrowDur,
+                                    {
+                                      color: hasLegDurShift
+                                        ? legShiftColor
+                                        : legColor,
+                                    },
+                                  ]}
+                                >
+                                  {legItem.durationMinutes}m
+                                </Text>
+                                {hasLegDurShift && (
+                                  <Text style={styles.heroVehicleStrike}>
+                                    {legItem.scheduledDurationMinutes}m
+                                  </Text>
+                                )}
+                              </View>
+                              <Ionicons
+                                name="arrow-forward"
+                                size={13}
+                                color={
+                                  hasLegDurShift ? legShiftColor : legColor
+                                }
+                                style={{ marginTop: 1 }}
+                              />
+                            </View>
+
+                            <View
                               style={[
-                                styles.heroVehicleStrike,
-                                { marginTop: 1 },
+                                styles.heroVehicleTimeItem,
+                                { alignItems: "flex-end" },
                               ]}
                             >
-                              {legScheduledAlightStr}
-                            </Text>
-                          )}
-                        </View>
-                      </View>
+                              <Text style={styles.heroVehicleLabel}>
+                                ARRIVO
+                              </Text>
+                              <View style={{ alignItems: "flex-end" }}>
+                                <Text
+                                  style={[
+                                    styles.heroVehicleTimeValue,
+                                    showLegAlightStrike && {
+                                      color: legShiftColor,
+                                    },
+                                  ]}
+                                >
+                                  {legItem.alightTimeStr}
+                                </Text>
+                                {showLegAlightStrike && (
+                                  <Text
+                                    style={[
+                                      styles.heroVehicleStrike,
+                                      { marginTop: 1 },
+                                    ]}
+                                  >
+                                    {legScheduledAlightStr}
+                                  </Text>
+                                )}
+                              </View>
+                            </View>
+                          </>
+                        );
+                      })()}
                     </View>
 
                     <View
@@ -3137,9 +3408,9 @@ const TransitDepartureModalContent: React.FC<
                       {conditionLine}
                     </Text>
 
-                    {/* Due pallini distinti: 1) Ritardo normale del mezzo (pieno)  2) Traffico (anello) */}
+                    {/* Due pallini distinti: 1) Ritardo/anticipo del mezzo (pieno)  2) Traffico (anello) */}
                     {(isDepartureLiveActive ||
-                      liveDelayMins > 0 ||
+                      liveDelayMins !== 0 ||
                       trafficDelayMins > 0) && (
                       <View
                         style={{
@@ -3167,7 +3438,7 @@ const TransitDepartureModalContent: React.FC<
                                   ? liveDelayMins >= 5
                                     ? "#ef4444"
                                     : "#f59e0b"
-                                  : isDepartureLiveActive
+                                  : liveDelayMins < 0 || isDepartureLiveActive
                                     ? "#10b981"
                                     : "#94a3b8",
                             }}
@@ -3188,16 +3459,18 @@ const TransitDepartureModalContent: React.FC<
                                     ? liveDelayMins >= 5
                                       ? "#fca5a5"
                                       : "#fbbf24"
-                                    : isDepartureLiveActive
+                                    : liveDelayMins < 0 || isDepartureLiveActive
                                       ? "#34d399"
                                       : "#94a3b8",
                               }}
                             >
                               {liveDelayMins > 0
                                 ? `+${liveDelayMins} min`
-                                : isDepartureLiveActive
-                                  ? "In orario"
-                                  : "Orario programmato"}
+                                : liveDelayMins < 0
+                                  ? `Anticipo di ${Math.abs(liveDelayMins)} min`
+                                  : isDepartureLiveActive
+                                    ? "In orario"
+                                    : "Orario programmato"}
                             </Text>
                           </Text>
                         </View>
@@ -3969,11 +4242,11 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
   },
   recommendedSection: {
-    backgroundColor: "#161922",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 12,
     borderWidth: 1,
-    borderColor: "#262b38",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   recommendedChipsWrap: {
     flexDirection: "row",
@@ -3993,11 +4266,11 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   heroCard: {
-    backgroundColor: "#161922",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 14,
     borderWidth: 1,
-    borderColor: "#262b38",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   heroTransferBanner: {
     flexDirection: "row",
@@ -4038,12 +4311,12 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   heroJourneyCard: {
-    backgroundColor: "#0e1017",
+    backgroundColor: "rgba(255, 255, 255, 0.02)",
     borderRadius: CARD_RADIUS.cardInner,
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderWidth: 1,
-    borderColor: "#1e2330",
+    borderColor: "rgba(255, 255, 255, 0.06)",
   },
   heroJourneyHeaderRow: {
     flexDirection: "row",
@@ -4111,7 +4384,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingTop: 11,
     borderTopWidth: 1,
-    borderTopColor: "#1e2330",
+    borderTopColor: UNIFORM_MODAL_CARD_BORDER,
   },
   tlRow: {
     flexDirection: "row",
@@ -4368,11 +4641,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   mapSection: {
-    backgroundColor: "#161922",
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 14,
     borderWidth: 1,
-    borderColor: "#262b38",
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   mapSectionHeader: {
     flexDirection: "row",

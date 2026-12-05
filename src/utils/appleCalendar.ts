@@ -2,6 +2,10 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Calendar from "expo-calendar/legacy";
 import { Platform } from "react-native";
 import { formatSapienzaAddress, resolveClassroom } from "./classroomLocations";
+import {
+  fetchAcademicCalendar,
+  getAcademicPeriodStatus,
+} from "./academicCalendar";
 import { ScheduleData, ClassEvent, fetchScheduleData, getCachedScheduleData } from "./scraper";
 import {
   getManualEvents,
@@ -2472,8 +2476,30 @@ export async function syncScheduleToAppleCalendar(
       longitude?: number;
     }[] = [];
     const now = new Date();
-    const currentDayOfWeek = now.getDay();
-    const semesterEndDate = new Date(Date.now() + 150 * 24 * 60 * 60 * 1000);
+    let baseAnchorDate = now;
+    let semesterEndDate = new Date(Date.now() + 150 * 24 * 60 * 60 * 1000);
+    try {
+      const cal = await fetchAcademicCalendar();
+      const status = getAcademicPeriodStatus(cal, schedule?.info?.semester, now);
+      if (status.scheduleRelation === "preview" && status.scheduleStartDate) {
+        const [sy, sm, sd] = status.scheduleStartDate.split("-").map(Number);
+        if (sy && sm && sd) {
+          baseAnchorDate = new Date(sy, sm - 1, sd);
+        }
+      }
+      const targetLecture =
+        (status.scheduleSemesterNumber
+          ? cal.lectures.find((l) => l.semesterNumber === status.scheduleSemesterNumber)
+          : undefined) ||
+        cal.lectures.find((l) => l.endDate >= `${baseAnchorDate.getFullYear()}-${String(baseAnchorDate.getMonth() + 1).padStart(2, "0")}-${String(baseAnchorDate.getDate()).padStart(2, "0")}`);
+      if (targetLecture?.endDate) {
+        const [ey, em, ed] = targetLecture.endDate.split("-").map(Number);
+        if (ey && em && ed) {
+          semesterEndDate = new Date(ey, em - 1, ed, 23, 59, 59);
+        }
+      }
+    } catch {}
+    const currentDayOfWeek = baseAnchorDate.getDay();
 
     for (let dayIdx = 0; dayIdx < (schedule.days || []).length; dayIdx++) {
       const dayClasses = schedule.days[dayIdx] || [];
@@ -2492,8 +2518,8 @@ export async function syncScheduleToAppleCalendar(
         const [endH, endM] = cls.endTime.split(":").map(Number);
         if (isNaN(startH) || isNaN(endH)) continue;
 
-        const startDate = new Date(now);
-        startDate.setDate(now.getDate() + daysUntil);
+        const startDate = new Date(baseAnchorDate);
+        startDate.setDate(baseAnchorDate.getDate() + daysUntil);
         startDate.setHours(startH, startM || 0, 0, 0);
 
         const endDate = new Date(startDate);

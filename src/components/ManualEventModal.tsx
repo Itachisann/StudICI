@@ -22,7 +22,7 @@ import {
 import { NativeSheetModal } from './NativeSheetModal';
 import { NativeActionButton } from './NativeActionButton';
 import { useTheme } from '@/context/ThemeContext';
-import { CARD_RADIUS, UNIFORM_MODAL_BG } from '@/constants/theme';
+import { CARD_RADIUS, UNIFORM_MODAL_BG, UNIFORM_MODAL_CARD_BG, UNIFORM_MODAL_CARD_BORDER } from '@/constants/theme';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { CardContextMenu } from './CardContextMenu';
 import {
@@ -950,10 +950,10 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   sectionCard: {
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     overflow: 'hidden',
   },
   fieldRow: {
@@ -983,11 +983,11 @@ const styles = StyleSheet.create({
   /* Selezione giorni - Liquid Glass Week Bar (Uniforme a Orari) */
   daySegmentedBar: {
     width: '100%',
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     padding: 3,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.09)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   daySegmentInnerContainer: {
     flexDirection: 'row',
@@ -1050,10 +1050,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     paddingVertical: 18,
     paddingHorizontal: 16,
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
   },
   timeColumn: {
     alignItems: 'center',
@@ -1266,10 +1266,10 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   futureEventChip: {
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
     paddingVertical: 8,
     paddingHorizontal: 12,
     minWidth: 150,

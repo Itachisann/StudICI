@@ -57,15 +57,33 @@ const timetableInFlight = new Map<string, Promise<LiveTrainInfo[]>>();
 const fullDayRailCache = new Map<string, { timestamp: number; trains: LiveTrainInfo[] }>();
 const fullDayRailInFlight = new Map<string, Promise<LiveTrainInfo[]>>();
 const geoInFlight = new Map<string, Promise<{ lat: number; lng: number } | null>>();
-const originInfoInFlight = new Map<
-  string,
-  Promise<{ originCode: string; departureMillis?: number }[]>
->();
+type TrainOriginCandidate = {
+  originCode: string;
+  originName?: string;
+  departureMillis?: number;
+};
+
+type ScheduledTripMeta = {
+  originStationName?: string;
+  originStationCode?: string;
+  originDepartureTimePlanned?: string;
+  destination?: string;
+  isOriginStation?: boolean;
+  stops?: LiveTrainStop[];
+};
+
+const originInfoInFlight = new Map<string, Promise<TrainOriginCandidate[]>>();
 const stationDeparturesCache = new Map<string, { timestamp: number; list: any[] }>();
 const stationDeparturesInFlight = new Map<string, Promise<any[] | null>>();
 const stationTrainPlatformIndex = new Map<string, string>();
+const stationTrainOriginIndex = new Map<
+  string,
+  { originName?: string; originCode?: string; isOriginStation: boolean }
+>();
 const plannedPlatformCache = new Map<string, { timestamp: number; platform: string }>();
 const platformInFlight = new Map<string, Promise<string | undefined>>();
+const scheduledTripMetaCache = new Map<string, { timestamp: number; meta: ScheduledTripMeta }>();
+const scheduledTripMetaInFlight = new Map<string, Promise<ScheduledTripMeta | null>>();
 
 let fullDayStorageLoaded = false;
 let fullDayStorageLoadPromise: Promise<void> | null = null;
@@ -112,7 +130,7 @@ function persistTrainOriginCache(): void {
   persistOriginTimer = setTimeout(() => {
     persistOriginTimer = null;
     try {
-      const entries: Record<string, { originCode: string; departureMillis?: number }[]> = {};
+      const entries: Record<string, TrainOriginCandidate[]> = {};
       for (const [k, v] of Array.from(trainOriginInfoCache.entries()).slice(-80)) {
         if (v && v.length > 0) entries[k] = v;
       }
@@ -271,8 +289,11 @@ export function clearTrenitaliaCache(): void {
   originInfoInFlight.clear();
   stationDeparturesCache.clear();
   stationTrainPlatformIndex.clear();
+  stationTrainOriginIndex.clear();
   plannedPlatformCache.clear();
   platformMissCache.clear();
+  scheduledTripMetaCache.clear();
+  scheduledTripMetaInFlight.clear();
   fullDayStorageLoaded = false;
   platformStorageLoaded = false;
   trainOriginStorageLoaded = false;
@@ -1380,7 +1401,7 @@ const TRAIN_ORIGIN_MISS_TTL_MS = 20 * 60 * 1000;
 
 async function getTrainOriginCandidates(
   trainNum: string
-): Promise<{ originCode: string; departureMillis?: number }[]> {
+): Promise<TrainOriginCandidate[]> {
   const cleanNum = trainNum.replace(/\D/g, '');
   if (!cleanNum) return [];
   await ensureTrainOriginStorageLoaded();
@@ -1396,15 +1417,24 @@ async function getTrainOriginCandidates(
   const existing = originInfoInFlight.get(originKey);
   if (existing) return existing;
 
-  const task = (async (): Promise<{ originCode: string; departureMillis?: number }[]> => {
-    const candidates: { originCode: string; departureMillis?: number }[] = [];
+  const task = (async (): Promise<TrainOriginCandidate[]> => {
+    const candidates: TrainOriginCandidate[] = [];
     const seenOrigins = new Set<string>();
-    const addCandidate = (originCode?: string | null, departureMillis?: number) => {
+    const addCandidate = (
+      originCode?: string | null,
+      departureMillis?: number,
+      originName?: string | null
+    ) => {
       const code = (originCode || '').trim().toUpperCase();
       if (!code || seenOrigins.has(code)) return;
       seenOrigins.add(code);
+      const cleanOrigName =
+        typeof originName === 'string' && originName.trim().length > 0
+          ? formatStationName(originName.trim())
+          : undefined;
       candidates.push({
         originCode: code,
+        originName: cleanOrigName,
         departureMillis:
           typeof departureMillis === 'number' && !Number.isNaN(departureMillis) && departureMillis > 0
             ? departureMillis
@@ -1424,6 +1454,10 @@ async function getTrainOriginCandidates(
         for (const line of lines) {
           const barParts = line.split('|');
           if (barParts.length < 2) continue;
+          const lhs = barParts[0].trim();
+          const dashIdx = lhs.indexOf('-');
+          const parsedOrigName =
+            dashIdx !== -1 ? lhs.slice(dashIdx + 1).trim() : undefined;
           const rhs = barParts[barParts.length - 1].trim();
           const tokens = rhs.split('-').map((t) => t.trim()).filter(Boolean);
           if (tokens.length < 2) continue;
@@ -1433,7 +1467,7 @@ async function getTrainOriginCandidates(
           const hasMillis = tokens.length >= 3 && /^\d{10,}$/.test(lastToken);
           const origCode = hasMillis ? tokens.slice(1, -1).join('-') : tokens.slice(1).join('-');
           const depMillis = hasMillis ? Number(lastToken) : undefined;
-          addCandidate(origCode, depMillis);
+          addCandidate(origCode, depMillis, parsedOrigName);
         }
       }
     } catch {}
@@ -2270,7 +2304,7 @@ interface AndamentoCacheEntry {
 // Per ogni numero treno salva una lista per origine distinta (es. 4731 Milano vs 4731 Perugia).
 const andamentoMemoryCache = new Map<string, AndamentoCacheEntry[]>();
 const andamentoInFlight = new Map<string, Promise<any | null>>();
-const trainOriginInfoCache = new Map<string, { originCode: string; departureMillis?: number }[]>();
+const trainOriginInfoCache = new Map<string, TrainOriginCandidate[]>();
 
 function buildRouteCacheKey(
   cleanNum: string,
@@ -3277,10 +3311,13 @@ async function crossCheckStationBoardForTrain(
   }
 
   let list: any[] | null = null;
+  // Usa l'orario corrente live (nowObj) per interrogare il tabellone /arrivi o /partenze nella finestra giusta
+  // (targetDate può avere un orario diverso o 00:00, facendo mancare il treno dal tabellone di ViaggiaTreno).
+  const boardQueryDate = nowObj;
   if (isPreDeparture) {
     const p = (n: number) => String(n).padStart(2, '0');
-    const depDateIso = `${targetDate.getFullYear()}-${p(targetDate.getMonth() + 1)}-${p(targetDate.getDate())}`;
-    const hourKey = `${stationCode}_${depDateIso}_${p(targetDate.getHours())}`;
+    const depDateIso = `${boardQueryDate.getFullYear()}-${p(boardQueryDate.getMonth() + 1)}-${p(boardQueryDate.getDate())}`;
+    const hourKey = `${stationCode}_${depDateIso}_${p(boardQueryDate.getHours())}`;
     const cachedHour = stationDeparturesCache.get(hourKey);
     if (cachedHour && Date.now() - cachedHour.timestamp < 45000 && Array.isArray(cachedHour.list)) {
       list = cachedHour.list;
@@ -3288,13 +3325,18 @@ async function crossCheckStationBoardForTrain(
   }
   if (!list) {
     const url = `${VIAGGIATRENO_BASE_URL}/${boardEndpoint}/${stationCode}/${encodeURIComponent(
-      formatViaggiaTrenoDate(targetDate)
+      formatViaggiaTrenoDate(boardQueryDate)
     )}`;
-    list = await fetchViaggiaTrenoJson(url, 3000, 0);
+    list = await fetchViaggiaTrenoJson(url, 4500, 1);
   }
-  const entry = Array.isArray(list)
-    ? list.find((t: any) => String(t?.numeroTreno || '').replace(/\D/g, '') === cleanNum)
-    : undefined;
+  // Se la chiamata di rete al tabellone fallisce (timeout/errore temporaneo), non sovrascrivere
+  // i dati già disponibili del treno con un falso "Info non disponibili / N.D.".
+  if (!Array.isArray(list)) {
+    return;
+  }
+  const entry = list.find(
+    (t: any) => String(t?.numeroTreno || '').replace(/\D/g, '') === cleanNum
+  );
 
   const markUnavailable = () => {
     train.isTelemetryUnavailable = true;
@@ -3315,6 +3357,18 @@ async function crossCheckStationBoardForTrain(
     // Se il treno non deve ancora partire (orario di partenza futuro) non è ancora nella finestra del tabellone:
     // resta regolarmente "Non partito" e non N.D.
     if (isPreDeparture && isBeforeScheduledDep) {
+      train.isTelemetryUnavailable = false;
+      return;
+    }
+    // Se il treno ha già telemetria live confermata (es. partito dalla stazione con orario effettivo o binario live),
+    // non degradarlo a "Info non disponibili / N.D." solo perché non compare nella finestra corrente del tabellone.
+    const hasConfirmedLiveData = Boolean(
+      train.isDepartedFromStation &&
+        (train.departureTimeActual ||
+          typeof train.departureDelayAtStation === 'number' ||
+          train.isLive)
+    );
+    if (hasConfirmedLiveData) {
       train.isTelemetryUnavailable = false;
       return;
     }
@@ -3533,7 +3587,7 @@ export async function fetchDynamicFullDayRailTimetable(
   const dateIso = `${targetDate.getFullYear()}-${p(targetDate.getMonth() + 1)}-${p(targetDate.getDate())}`;
   const targetDayStr = dateIso;
   // Cache unificata (include anche IC) e filtra in memoria quando !includeIntercity
-  const cacheKey = `${depStation.code}_${arrStation.code}_${dateIso}_all_v3`;
+  const cacheKey = `${depStation.code}_${arrStation.code}_${dateIso}_all_v4`;
   const filterByIc = (list: LiveTrainInfo[]) =>
     includeIntercity ? list : list.filter((t) => t.category !== 'IC');
 
@@ -3744,8 +3798,9 @@ export async function fetchDynamicFullDayRailTimetable(
             trainNumber: `${category} ${cleanNum}`,
             category,
             destination: destName,
-            originStationName: depStation.name,
-            originStationCode: depStation.code,
+            // Non forzare depStation come origine della corsa: Transitous /plan restituisce solo
+            // la tratta dell'utente; l'origine reale viene risolta tramite /trip o ViaggiaTreno.
+            originStationName: '',
             departureTimePlanned: depTime,
             departureTimeActual: depTime,
             departureMillis: new Date(startTime).getTime() || targetDate.getTime(),
@@ -3759,6 +3814,10 @@ export async function fetchDynamicFullDayRailTimetable(
             durationMinutes: Math.max(1, durMinutes),
             isFast,
             stops: allStops.length > 0 ? allStops : undefined,
+            transitousTripId:
+              typeof leg.tripId === 'string' && leg.tripId.trim().length > 0
+                ? leg.tripId.trim()
+                : undefined,
           });
         }
       }
@@ -3888,6 +3947,26 @@ export async function resolvePlannedTrainPlatform(options: {
                   if (rawP) {
                     stationTrainPlatformIndex.set(`${depCode}_${n}_${dateIso}`, rawP);
                   }
+                  const rawOrigCode = String(t.codOrigine || t.idOrigine || '')
+                    .trim()
+                    .toUpperCase();
+                  const isOrig = Boolean(
+                    rawOrigCode === depCode ||
+                      (typeof t.origine === 'string' && t.origine.trim().length === 0)
+                  );
+                  const rawOrigName =
+                    typeof t.origine === 'string' && t.origine.trim().length > 0
+                      ? formatStationName(t.origine)
+                      : !isOrig && rawOrigCode
+                        ? getStationNameByCode(rawOrigCode)
+                        : undefined;
+                  if (rawOrigName || rawOrigCode || isOrig) {
+                    stationTrainOriginIndex.set(`${depCode}_${n}`, {
+                      originName: rawOrigName,
+                      originCode: rawOrigCode || (isOrig ? depCode : undefined),
+                      isOriginStation: isOrig,
+                    });
+                  }
                 }
                 return data;
               }
@@ -3963,6 +4042,181 @@ export async function resolvePlannedTrainPlatform(options: {
 
   if (!options.forceRefresh) {
     platformInFlight.set(platformKey, task);
+  }
+  return task;
+}
+
+/**
+ * Risolve origine reale, orario di partenza dall'origine e fermate complete per un treno
+ * programmato in un giorno non odierno (da GTFS Transitous /trip con fallback ViaggiaTreno),
+ * evitando di mostrare la stazione di salita dell'utente come origine fittizia della corsa.
+ */
+async function resolveScheduledTrainOriginMeta(
+  train: LiveTrainInfo,
+  departureStation: StationInfo,
+  forceRefresh = false
+): Promise<ScheduledTripMeta | null> {
+  const cleanNum = (train.trainNumber || '').replace(/\D/g, '');
+  const depCode = (departureStation.code || '').trim().toUpperCase();
+  const tripId = (train.transitousTripId || '').trim();
+  const cacheKey = tripId ? `trip_${tripId}_${depCode}` : `num_${cleanNum}_${depCode}`;
+  if (!tripId && !cleanNum) return null;
+
+  if (!forceRefresh) {
+    const cached = scheduledTripMetaCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < PLATFORM_CACHE_TTL_MS) {
+      return cached.meta;
+    }
+    const existing = scheduledTripMetaInFlight.get(cacheKey);
+    if (existing) return existing;
+  }
+
+  const task = (async (): Promise<ScheduledTripMeta | null> => {
+    try {
+      // 1. Priorità 1: Transitous /api/v5/trip?tripId=... (funziona per qualsiasi data futura esatta)
+      if (tripId) {
+        const tripData = await withTransitousSlot(async () => {
+          const ctrl = new AbortController();
+          const to = setTimeout(() => ctrl.abort(), 4000);
+          try {
+            const url = `https://api.transitous.org/api/v5/trip?tripId=${encodeURIComponent(tripId)}`;
+            const res = await fetch(url, {
+              signal: ctrl.signal,
+              headers: { 'User-Agent': 'StudICI/1.0', Accept: 'application/json' },
+            });
+            clearTimeout(to);
+            if (!res.ok) return null;
+            return await res.json();
+          } catch {
+            clearTimeout(to);
+            return null;
+          }
+        });
+
+        const legsArr: any[] = Array.isArray(tripData?.legs) ? tripData.legs : [];
+        const tleg =
+          legsArr.find((l) => l?.from?.name && l?.to?.name) || legsArr[0] || null;
+        if (tleg?.from?.name) {
+          const realOriginName = formatStationName(String(tleg.from.name));
+          const realOriginDepTime = formatIsoToLocalHHMM(
+            tleg.startTime || tleg.scheduledStartTime || ''
+          );
+          const realDestName = tleg.to?.name
+            ? formatStationName(String(tleg.to.name))
+            : undefined;
+          const realDestArrTime = formatIsoToLocalHHMM(
+            tleg.endTime || tleg.scheduledEndTime || ''
+          );
+
+          const midStops: LiveTrainStop[] = Array.isArray(tleg.intermediateStops)
+            ? tleg.intermediateStops
+                .filter((st: any) => Boolean(st?.name))
+                .map((st: any) => {
+                  const stIso =
+                    st.departure ||
+                    st.scheduledDeparture ||
+                    st.arrival ||
+                    st.scheduledArrival ||
+                    '';
+                  const stTime = stIso ? formatIsoToLocalHHMM(stIso) : '';
+                  return {
+                    stationName: formatStationName(String(st.name)),
+                    plannedTime: stTime || undefined,
+                  };
+                })
+            : [];
+
+          const fullStops: LiveTrainStop[] = [
+            ...(midStops[0]?.stationName.toLowerCase() === realOriginName.toLowerCase()
+              ? []
+              : [
+                  {
+                    stationName: realOriginName,
+                    plannedTime: realOriginDepTime || undefined,
+                  },
+                ]),
+            ...midStops,
+            ...(realDestName &&
+            midStops[midStops.length - 1]?.stationName.toLowerCase() !==
+              realDestName.toLowerCase()
+              ? [
+                  {
+                    stationName: realDestName,
+                    plannedTime: realDestArrTime || undefined,
+                  },
+                ]
+              : []),
+          ];
+
+          const isOrigin = isSameStation(realOriginName, departureStation.name);
+          const meta: ScheduledTripMeta = {
+            originStationName: realOriginName,
+            originStationCode: isOrigin ? depCode || undefined : undefined,
+            originDepartureTimePlanned: realOriginDepTime || undefined,
+            destination: realDestName,
+            isOriginStation: isOrigin,
+            stops: fullStops.length > 0 ? fullStops : undefined,
+          };
+          scheduledTripMetaCache.set(cacheKey, { timestamp: Date.now(), meta });
+          return meta;
+        }
+      }
+
+      // 2. Fallback: indice /partenze ViaggiaTreno o cercaNumeroTrenoTrenoAutocomplete
+      if (cleanNum) {
+        const indexedOrig = stationTrainOriginIndex.get(`${depCode}_${cleanNum}`);
+        if (indexedOrig && (indexedOrig.originName || indexedOrig.originCode)) {
+          const origName =
+            indexedOrig.originName ||
+            (indexedOrig.isOriginStation
+              ? formatStationName(departureStation.name)
+              : indexedOrig.originCode
+                ? getStationNameByCode(indexedOrig.originCode)
+                : undefined);
+          if (origName) {
+            const meta: ScheduledTripMeta = {
+              originStationName: origName,
+              originStationCode: indexedOrig.originCode,
+              isOriginStation: indexedOrig.isOriginStation,
+            };
+            scheduledTripMetaCache.set(cacheKey, { timestamp: Date.now(), meta });
+            return meta;
+          }
+        }
+
+        const candidates = await getTrainOriginCandidates(cleanNum);
+        const bestCand =
+          candidates.find((c) => Boolean(c.originName)) || candidates[0];
+        if (bestCand) {
+          const origName =
+            bestCand.originName ||
+            getStationNameByCode(bestCand.originCode) ||
+            undefined;
+          const isOrigin = Boolean(
+            (depCode && bestCand.originCode === depCode) ||
+              (origName && isSameStation(origName, departureStation.name))
+          );
+          if (origName) {
+            const meta: ScheduledTripMeta = {
+              originStationName: origName,
+              originStationCode: bestCand.originCode,
+              isOriginStation: isOrigin,
+            };
+            scheduledTripMetaCache.set(cacheKey, { timestamp: Date.now(), meta });
+            return meta;
+          }
+        }
+      }
+    } catch {}
+    return null;
+  })().finally(() => {
+    if (scheduledTripMetaInFlight.get(cacheKey) === task) {
+      scheduledTripMetaInFlight.delete(cacheKey);
+    }
+  });
+
+  if (!forceRefresh) {
+    scheduledTripMetaInFlight.set(cacheKey, task);
   }
   return task;
 }
@@ -4499,14 +4753,52 @@ export async function findOptimalCommuterTrain(options: OptimalTrainOptions): Pr
         }
       }
     }
-  } else if (!scheduledOnly && !chosenTrain.platformPlanned && chosenTrain.departureTimePlanned) {
+  } else if (!scheduledOnly) {
     try {
-      const resolvedPlat = await resolvePlannedTrainPlatform({
-        trainNumber: chosenTrain.trainNumber,
-        departureStationCode: departureStation.code,
-        departureTimeStr: chosenTrain.departureTimePlanned,
-        queryDate: effectiveQueryDate,
-      });
+      const needsOrigin = !chosenTrain.originStationName || chosenTrain.isOriginStation === undefined;
+      const needsPlatform = !chosenTrain.platformPlanned && Boolean(chosenTrain.departureTimePlanned);
+      const [originMeta, resolvedPlat] = await Promise.all([
+        needsOrigin
+          ? resolveScheduledTrainOriginMeta(chosenTrain, departureStation, forceRefresh)
+          : Promise.resolve(null),
+        needsPlatform
+          ? resolvePlannedTrainPlatform({
+              trainNumber: chosenTrain.trainNumber,
+              departureStationCode: departureStation.code,
+              departureTimeStr: chosenTrain.departureTimePlanned,
+              queryDate: effectiveQueryDate,
+            })
+          : Promise.resolve(undefined),
+      ]);
+
+      if (originMeta) {
+        if (originMeta.originStationName) {
+          chosenTrain.originStationName = originMeta.originStationName;
+        }
+        if (originMeta.originStationCode) {
+          chosenTrain.originStationCode = originMeta.originStationCode;
+        }
+        if (originMeta.originDepartureTimePlanned) {
+          chosenTrain.originDepartureTimePlanned = originMeta.originDepartureTimePlanned;
+        }
+        if (typeof originMeta.isOriginStation === 'boolean') {
+          chosenTrain.isOriginStation = originMeta.isOriginStation;
+        }
+        if (originMeta.stops && originMeta.stops.length > 0) {
+          chosenTrain.stops = originMeta.stops;
+        }
+        if (allTrains[selectedIndexSafe]) {
+          allTrains[selectedIndexSafe] = {
+            ...allTrains[selectedIndexSafe],
+            originStationName: chosenTrain.originStationName,
+            originStationCode: chosenTrain.originStationCode,
+            originDepartureTimePlanned: chosenTrain.originDepartureTimePlanned,
+            isOriginStation: chosenTrain.isOriginStation,
+            stops: chosenTrain.stops,
+          };
+        }
+      }
+
       if (resolvedPlat) {
         chosenTrain.platformPlanned = resolvedPlat;
         chosenTrain.platformActual = resolvedPlat;

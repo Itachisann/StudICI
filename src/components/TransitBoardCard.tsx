@@ -1,5 +1,6 @@
 import { AppTheme, CARD_RADIUS } from "@/constants/theme";
 import { Ionicons } from "@expo/vector-icons";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useIsFocused } from "@react-navigation/native";
 import * as Location from "expo-location";
 import React, {
@@ -18,16 +19,12 @@ import {
   View,
 } from "react-native";
 import {
-  clearRecentTransitDepartures,
   findMatchingDepartureInBoard,
   getLineBadgeColor,
-  getRecentTransitDepartures,
   getStationTransitBoard,
   getTransitModeIcon,
   minsToHHMM,
   parseHHMMToMins,
-  RecentTransitEntry,
-  recordRecentTransitDeparture,
   TransitBoardResult,
   TransitDepartureItem,
 } from "../utils/transitBoardService";
@@ -77,7 +74,10 @@ function toOptimalTimingUpdate(
   minDepartureTime?: string,
   visibleDepartures?: TransitDepartureItem[],
 ): OptimalTransitTimingUpdate | null {
-  const opt = board.optimalDeparture || board.departures[0];
+  const opt =
+    board.optimalDeparture ||
+    board.departures.find((d) => d.isOptimal) ||
+    board.departures[0];
   if (!opt) return null;
   const busDepTime = opt.estimatedTime || opt.scheduledTime;
   const walkBefore = Math.max(0, opt.walkBeforeMinutes || 0);
@@ -182,6 +182,136 @@ function getHalfHourDepartures(
   });
 }
 
+const TRANSIT_LIVE_LOCK_STORAGE_KEY = "@studici_transit_live_lock_v1";
+const LIVE_LOCK_SAFETY_TIMEOUT_MS = 25 * 60 * 1000; // +25 minuti di sicurezza oltre l'arrivo previsto
+
+interface TransitLiveLockRecord {
+  routeKey: string;
+  mode: "auto_last_useful" | "manual_track";
+  targetTripId: string;
+  targetLine: string;
+  targetScheduledTime: string;
+  targetHeadsign?: string;
+  expectedArrivalMs: number;
+  safetyTimeoutMs: number;
+  lockedAtMs: number;
+  frozenDepartures: TransitDepartureItem[];
+}
+
+function computeDepartureArrivalMs(
+  dep: TransitDepartureItem,
+  refNowMs: number,
+): number {
+  const refDate = new Date(refNowMs);
+  const nowMins = refDate.getHours() * 60 + refDate.getMinutes();
+  const depStr = dep.estimatedTime || dep.scheduledTime;
+  const depMins = parseHHMMToMins(depStr);
+  const arrStr = dep.arrivalTime || dep.alightingTime;
+  let arrMins = parseHHMMToMins(arrStr);
+  if (arrMins < 0 && depMins >= 0) {
+    const span = Math.max(
+      5,
+      dep.totalDoorToDoorMinutes || dep.durationMinutes || getDepartureTransitSpanMinutes(dep),
+    );
+    arrMins = (depMins + span) % 1440;
+  }
+  if (arrMins < 0) return refNowMs + 30 * 60 * 1000;
+  let diffMins = arrMins - nowMins;
+  if (diffMins < -720) diffMins += 1440;
+  if (diffMins > 720) diffMins -= 1440;
+  return refNowMs + diffMins * 60 * 1000;
+}
+
+function formatMsToHHMM(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+async function readTransitLiveLock(
+  routeKey: string,
+): Promise<TransitLiveLockRecord | null> {
+  try {
+    const raw = await AsyncStorage.getItem(TRANSIT_LIVE_LOCK_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, TransitLiveLockRecord>;
+    const rec = map?.[routeKey];
+    if (!rec || !Array.isArray(rec.frozenDepartures)) return null;
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+async function writeTransitLiveLock(
+  record: TransitLiveLockRecord,
+): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(TRANSIT_LIVE_LOCK_STORAGE_KEY);
+    const map: Record<string, TransitLiveLockRecord> = raw
+      ? JSON.parse(raw)
+      : {};
+    // Pulisce eventuali lock scaduti di altre tratte
+    const nowMs = Date.now();
+    for (const k of Object.keys(map)) {
+      const item = map[k];
+      if (!item || nowMs >= item.safetyTimeoutMs) {
+        delete map[k];
+      }
+    }
+    map[record.routeKey] = record;
+    await AsyncStorage.setItem(
+      TRANSIT_LIVE_LOCK_STORAGE_KEY,
+      JSON.stringify(map),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function clearTransitLiveLock(routeKey: string): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(TRANSIT_LIVE_LOCK_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, TransitLiveLockRecord>;
+    if (map && routeKey in map) {
+      delete map[routeKey];
+      await AsyncStorage.setItem(
+        TRANSIT_LIVE_LOCK_STORAGE_KEY,
+        JSON.stringify(map),
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getEffectiveAlightingTime(dep: TransitDepartureItem): string {
+  const depStr = dep.estimatedTime || dep.scheduledTime;
+  const depMins = parseHHMMToMins(depStr);
+  const rideMins = getDepartureTransitSpanMinutes(dep);
+  if (depMins >= 0 && rideMins > 0) {
+    return minsToHHMM(depMins + rideMins);
+  }
+  return dep.alightingTime || dep.arrivalTime || "";
+}
+
+function isTripAlreadyArrivedToday(
+  dep: TransitDepartureItem,
+  isToday: boolean,
+  refNowMs: number,
+): boolean {
+  if (!isToday) return false;
+  const alightStr = getEffectiveAlightingTime(dep);
+  const arrMins = parseHHMMToMins(alightStr || dep.arrivalTime);
+  if (arrMins < 0) return false;
+  const nowDate = new Date(refNowMs);
+  const curMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+  let diff = arrMins - curMins;
+  if (diff < -720) diff += 1440;
+  if (diff > 720) diff -= 1440;
+  return diff <= 0;
+}
+
 function sliceDeparturesByLevel(
   departures: TransitDepartureItem[],
   halfHourList: TransitDepartureItem[],
@@ -190,12 +320,22 @@ function sliceDeparturesByLevel(
   hasLineFilter: boolean,
   boardData: TransitBoardResult | null,
   hasMinDepartureConstraint: boolean,
+  isLiveMode: boolean,
 ): TransitDepartureItem[] {
   if (departures.length <= 3) return departures;
-  if (level === "full") return departures;
-  if (level === "half_hour") {
-    const count = Math.max(3, halfHourList.length);
-    return departures.slice(0, count);
+  // Per le corse non live, l'espansione procede SOLO in avanti fino a massimo +30 minuti
+  if (!isLiveMode) {
+    if (level !== "collapsed") {
+      return halfHourList.length > 0
+        ? halfHourList
+        : departures.slice(0, Math.min(departures.length, 3));
+    }
+  } else {
+    if (level === "full") return departures;
+    if (level === "half_hour") {
+      const count = Math.max(3, halfHourList.length);
+      return departures.slice(0, count);
+    }
   }
   // In andata o nel ritorno standard (a partire dalla fine lezione):
   // mostra le prime 3 corse a partire da quel momento, aggiungendo la corsa consigliata se è oltre la 3ª.
@@ -251,6 +391,13 @@ interface TransitBoardCardProps {
   onOptimalDepartureResolved?: (update: OptimalTransitTimingUpdate) => void;
   /** Callback notificata al cambio di origine tra sede/stazione e posizione GPS */
   onOriginModeChange?: (mode: "station_or_campus" | "current_location") => void;
+  /** Treno successivo disponibile (usato nel banner quando nessun mezzo arriva in tempo al treno corrente) */
+  nextTrainOption?: {
+    trainNumber: string;
+    departureTime: string;
+  };
+  /** Callback chiamata quando l'utente preme "Passa al prossimo" nel banner di mancata coincidenza */
+  onSelectNextTrain?: (trainNumber: string) => void;
 }
 
 export type ExpansionLevel = "collapsed" | "half_hour" | "full";
@@ -335,6 +482,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   prefetchedBoard,
   onOptimalDepartureResolved,
   onOriginModeChange,
+  nextTrainOption,
+  onSelectNextTrain,
 }) => {
   const isFocused = useIsFocused();
   const effectiveArrivalBuffer = Math.max(
@@ -473,6 +622,50 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   // Stato per il nuovo modale di dettaglio della singola corsa
   const [selectedDepartureModal, setSelectedDepartureModal] =
     useState<TransitDepartureItem | null>(null);
+  const [selectedModalFromPast, setSelectedModalFromPast] =
+    useState<boolean>(false);
+  const [nowClockTick, setNowClockTick] = useState<number>(() => Date.now());
+  const [liveLock, setLiveLock] = useState<TransitLiveLockRecord | null>(null);
+
+  const lockRouteKey = useMemo(() => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    return `${direction}|${(stationName || "").trim().toLowerCase()}|${(targetName || "").trim().toLowerCase()}|${targetDate || todayIso}`;
+  }, [direction, stationName, targetName, targetDate]);
+
+  // Tick ogni 30s mentre la schermata è attiva per aggiornare countdown, finestre live e auto-sblocco
+  useEffect(() => {
+    if (!isFocused) return;
+    const timer = setInterval(() => {
+      setNowClockTick(Date.now());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [isFocused]);
+
+  // Ripristina eventuale blocco schermata live persistito in AsyncStorage (anche dopo chiusura/riapertura app)
+  useEffect(() => {
+    if (!isSelectedDayActiveToday) return;
+    let active = true;
+    readTransitLiveLock(lockRouteKey)
+      .then((rec) => {
+        if (!active) return;
+        if (!rec) {
+          setLiveLock(null);
+          return;
+        }
+        const nowMs = Date.now();
+        if (nowMs >= rec.expectedArrivalMs || nowMs >= rec.safetyTimeoutMs) {
+          setLiveLock(null);
+          void clearTransitLiveLock(lockRouteKey);
+        } else {
+          setLiveLock(rec);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lockRouteKey, isSelectedDayActiveToday]);
+
   const [pastOpenForKey, setPastOpenForKey] = useState<string | null>(null);
   const showPastDepartures = pastOpenForKey === activeQueryKey;
   const setShowPastDepartures = useCallback(
@@ -485,33 +678,12 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     },
     [activeQueryKey],
   );
-  const [showRecentDepartures, setShowRecentDepartures] =
-    useState<boolean>(false);
-  const [recentEntries, setRecentEntries] = useState<RecentTransitEntry[]>([]);
-
-  const tripOriginLabel = stationName || "";
-  const tripDestLabel = targetName || "";
-
-  useEffect(() => {
-    let active = true;
-    getRecentTransitDepartures(tripOriginLabel, tripDestLabel)
-      .then((list) => {
-        if (active) setRecentEntries(list);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [tripOriginLabel, tripDestLabel]);
-
   const openDepartureModal = useCallback(
-    (dep: TransitDepartureItem) => {
+    (dep: TransitDepartureItem, fromPast = false) => {
       setSelectedDepartureModal(dep);
-      recordRecentTransitDeparture(tripOriginLabel, tripDestLabel, dep)
-        .then((nextList) => setRecentEntries(nextList))
-        .catch(() => {});
+      setSelectedModalFromPast(fromPast);
     },
-    [tripOriginLabel, tripDestLabel],
+    [],
   );
 
   const prevManualRefreshCountRef = useRef<number>(0);
@@ -577,15 +749,9 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         });
       }
       const matched = findMatchingDepartureInBoard(currentDep, fresh);
-      if (matched) {
-        recordRecentTransitDeparture(tripOriginLabel, tripDestLabel, matched)
-          .then((nextList) => setRecentEntries(nextList))
-          .catch(() => {});
-        return matched;
-      }
-      return null;
+      return matched || null;
     },
-    [boardData, prefetchedBoard, tripOriginLabel, tripDestLabel],
+    [boardData, prefetchedBoard],
   );
 
   useEffect(() => {
@@ -1086,17 +1252,80 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     outputRange: ["0deg", "360deg"],
   });
 
+  // Corsa singola eventualmente seguita manualmente dall'utente (tramite tasto "Segui" nel modale):
+  // NON congela mai la lista principale (che continua a scorrere e sposta le corse partite in "Corse passate"),
+  // ma mantiene un riquadro compatto dedicato in cima aggiornato in tempo reale fino all'arrivo.
+  const activeTrackedDeparture = useMemo(() => {
+    if (
+      !isSelectedDayActiveToday ||
+      !liveLock ||
+      liveLock.routeKey !== lockRouteKey ||
+      liveLock.mode !== "manual_track"
+    ) {
+      return null;
+    }
+    if (
+      nowClockTick >= liveLock.expectedArrivalMs ||
+      nowClockTick >= liveLock.safetyTimeoutMs
+    ) {
+      return null;
+    }
+    const baseItem = liveLock.frozenDepartures[0];
+    if (!baseItem) return null;
+    return findMatchingDepartureInBoard(baseItem, boardData) || baseItem;
+  }, [
+    isSelectedDayActiveToday,
+    liveLock,
+    lockRouteKey,
+    nowClockTick,
+    boardData,
+  ]);
+
+  const hasActiveTrackedTrip = Boolean(activeTrackedDeparture);
+
+  // In live, separa reattivamente sul clock tick (ogni 30s) le corse già partite (depM < now)
+  // spostandole subito in "Corse passate" invece di lasciarle "In arrivo" per 3 minuti oltre l'orario.
+  const { baseDeparturesForList, clockExpiredToPast } = useMemo(() => {
+    const raw = boardData?.departures || [];
+    if (!canUseLive || !isSelectedDayActiveToday || raw.length === 0) {
+      return {
+        baseDeparturesForList: raw,
+        clockExpiredToPast: [] as TransitDepartureItem[],
+      };
+    }
+    const nowDate = new Date(nowClockTick);
+    const curMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+    const upcoming: TransitDepartureItem[] = [];
+    const expired: TransitDepartureItem[] = [];
+    for (const d of raw) {
+      const m = parseHHMMToMins(d.estimatedTime || d.scheduledTime);
+      if (m < 0) {
+        upcoming.push(d);
+        continue;
+      }
+      let diff = m - curMins;
+      if (diff < -720) diff += 1440;
+      if (diff > 720) diff -= 1440;
+      if (diff < 0) {
+        expired.push(d);
+      } else {
+        upcoming.push(d);
+      }
+    }
+    return { baseDeparturesForList: upcoming, clockExpiredToPast: expired };
+  }, [boardData, canUseLive, isSelectedDayActiveToday, nowClockTick]);
+
   const filteredDepartures = useMemo(() => {
-    if (!boardData) return [];
-    if (!selectedLineFilter) return boardData.departures;
-    return boardData.departures.filter(
+    if (baseDeparturesForList.length === 0) return [];
+    if (!selectedLineFilter) return baseDeparturesForList;
+    return baseDeparturesForList.filter(
       (d) => d.line.toLowerCase() === selectedLineFilter.toLowerCase(),
     );
-  }, [boardData, selectedLineFilter]);
+  }, [baseDeparturesForList, selectedLineFilter]);
 
   const unfilteredHalfHourDepartures = useMemo(
-    () => getHalfHourDepartures(boardData?.departures || []),
-    [boardData],
+    () => getHalfHourDepartures(baseDeparturesForList),
+    [baseDeparturesForList],
   );
 
   // Corse comprese nell'intorno di mezz'ora (+30 minuti dalla prima partenza disponibile)
@@ -1110,20 +1339,23 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   const unfilteredDisplayedDepartures = useMemo(
     () =>
       sliceDeparturesByLevel(
-        boardData?.departures || [],
+        baseDeparturesForList,
         unfilteredHalfHourDepartures,
         expansionLevel,
         direction,
         false,
         boardData,
         hasMinDepartureConstraint,
+        canUseLive,
       ),
     [
+      baseDeparturesForList,
       boardData,
       unfilteredHalfHourDepartures,
       expansionLevel,
       direction,
       hasMinDepartureConstraint,
+      canUseLive,
     ],
   );
 
@@ -1137,6 +1369,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         Boolean(selectedLineFilter),
         boardData,
         hasMinDepartureConstraint,
+        canUseLive,
       ),
     [
       filteredDepartures,
@@ -1146,7 +1379,193 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       selectedLineFilter,
       boardData,
       hasMinDepartureConstraint,
+      canUseLive,
     ],
+  );
+
+  // Stato condiviso in tempo reale per il modale di dettaglio:
+  // si aggiorna automaticamente ad ogni refresh di boardData senza richiedere refresh manuale.
+  const activeSelectedDeparture = useMemo(() => {
+    if (!selectedDepartureModal) return null;
+    if (
+      activeTrackedDeparture &&
+      (activeTrackedDeparture.id === selectedDepartureModal.id ||
+        (activeTrackedDeparture.line.toLowerCase() ===
+          selectedDepartureModal.line.toLowerCase() &&
+          activeTrackedDeparture.scheduledTime ===
+            selectedDepartureModal.scheduledTime))
+    ) {
+      return activeTrackedDeparture;
+    }
+    const matched = findMatchingDepartureInBoard(
+      selectedDepartureModal,
+      boardData,
+    );
+    return matched || selectedDepartureModal;
+  }, [selectedDepartureModal, activeTrackedDeparture, boardData]);
+
+  // Verifica se almeno una corsa visibile (es. tramite espansione +30 min) o aperta nel modale rientra nella fascia live attuale
+  const hasAnyTripInCurrentLiveWindow = useMemo(() => {
+    if (!isSelectedDayActiveToday) return false;
+    const nowDate = new Date(nowClockTick);
+    const curMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+    const checkTrip = (d: TransitDepartureItem) => {
+      const m = parseHHMMToMins(d.estimatedTime || d.scheduledTime);
+      if (m < 0) return false;
+      let diff = m - curMins;
+      if (diff < -720) diff += 1440;
+      if (diff > 720) diff -= 1440;
+      return diff >= -5 && diff <= 75;
+    };
+    if (activeSelectedDeparture && checkTrip(activeSelectedDeparture)) {
+      return true;
+    }
+    return displayedDepartures.some(checkTrip);
+  }, [
+    isSelectedDayActiveToday,
+    nowClockTick,
+    activeSelectedDeparture,
+    displayedDepartures,
+  ]);
+
+  const isSelectedModalInLiveWindow = useMemo(() => {
+    if (!isSelectedDayActiveToday || !activeSelectedDeparture) return false;
+    const nowDate = new Date(nowClockTick);
+    const curMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+    const m = parseHHMMToMins(
+      activeSelectedDeparture.estimatedTime ||
+        activeSelectedDeparture.scheduledTime,
+    );
+    if (m < 0) return false;
+    let diff = m - curMins;
+    if (diff < -720) diff += 1440;
+    if (diff > 720) diff -= 1440;
+    return diff >= -5 && diff <= 75;
+  }, [isSelectedDayActiveToday, activeSelectedDeparture, nowClockTick]);
+
+  // Auto-refresh live ogni 30s condiviso tra lista e modale quando siamo in fascia live o c'è una corsa seguita
+  useEffect(() => {
+    if (!isFocused) return;
+    const shouldPollLive =
+      canUseLive || hasActiveTrackedTrip || hasAnyTripInCurrentLiveWindow;
+    if (!shouldPollLive) return;
+    const timer = setInterval(() => {
+      const params = latestBoardParamsRef.current;
+      if (!params) return;
+      getStationTransitBoard({
+        stationName: params.stationName,
+        stationCoords: params.stationCoords,
+        targetCoords: params.targetCoords,
+        targetName: params.targetName,
+        targetDate: params.targetDate,
+        targetTime: params.targetTime,
+        direction: params.direction,
+        isLiveContext: params.isLiveContext || hasAnyTripInCurrentLiveWindow,
+        constraintTime: params.constraintTime,
+        minDepartureTime: params.minDepartureTime,
+        arrivalBufferMinutes: params.arrivalBufferMinutes,
+        preferLatestBeforeDeadline: params.preferLatestBeforeDeadline,
+        forceRefresh: true,
+      })
+        .then((fresh) => {
+          if (!fresh.fetchFailed && fresh.departures.length > 0) {
+            setTransitCardMemoryCache(params.cacheKey, fresh);
+            setFetchedBoardEntry({
+              queryKey: params.queryKey,
+              prefetchedSource: prefetchedBoard,
+              data: fresh,
+            });
+          }
+        })
+        .catch(() => {});
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [
+    isFocused,
+    canUseLive,
+    hasActiveTrackedTrip,
+    hasAnyTripInCurrentLiveWindow,
+    prefetchedBoard,
+  ]);
+
+  // Auto-rimozione della corsa seguita manualmente appena arriva a destinazione o scade il timeout (+25 min)
+  useEffect(() => {
+    if (!isSelectedDayActiveToday) return;
+    if (!liveLock || liveLock.routeKey !== lockRouteKey) return;
+    let active = true;
+    const nowMs = nowClockTick;
+
+    // Se era rimasto un vecchio blocco automatico salvato in AsyncStorage, lo pulisce subito
+    if (liveLock.mode !== "manual_track") {
+      clearTransitLiveLock(lockRouteKey)
+        .then(() => {
+          if (active) setLiveLock(null);
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
+
+    const liveTarget = findMatchingDepartureInBoard(
+      {
+        id: liveLock.targetTripId,
+        line: liveLock.targetLine,
+        scheduledTime: liveLock.targetScheduledTime,
+      } as TransitDepartureItem,
+      boardData,
+    );
+    const effectiveArrMs = liveTarget
+      ? computeDepartureArrivalMs(liveTarget, nowMs)
+      : liveLock.expectedArrivalMs;
+
+    if (nowMs >= effectiveArrMs || nowMs >= liveLock.safetyTimeoutMs) {
+      clearTransitLiveLock(lockRouteKey)
+        .then(() => {
+          if (active) setLiveLock(null);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [isSelectedDayActiveToday, nowClockTick, liveLock, lockRouteKey, boardData]);
+
+  const handleUnlockLiveLock = useCallback(() => {
+    setLiveLock(null);
+    void clearTransitLiveLock(lockRouteKey);
+  }, [lockRouteKey]);
+
+  const handleToggleTrackDeparture = useCallback(
+    (dep: TransitDepartureItem) => {
+      if (
+        liveLock &&
+        liveLock.routeKey === lockRouteKey &&
+        liveLock.targetTripId === dep.id
+      ) {
+        handleUnlockLiveLock();
+        return;
+      }
+      const nowMs = Date.now();
+      const arrMs = computeDepartureArrivalMs(dep, nowMs);
+      const nextLock: TransitLiveLockRecord = {
+        routeKey: lockRouteKey,
+        mode: "manual_track",
+        targetTripId: dep.id,
+        targetLine: dep.line,
+        targetScheduledTime: dep.scheduledTime,
+        targetHeadsign: dep.headsign,
+        expectedArrivalMs: Math.max(arrMs, nowMs + 60 * 1000),
+        safetyTimeoutMs:
+          Math.max(arrMs, nowMs + 60 * 1000) + LIVE_LOCK_SAFETY_TIMEOUT_MS,
+        lockedAtMs: nowMs,
+        frozenDepartures: [dep],
+      };
+      setLiveLock(nextLock);
+      void writeTransitLiveLock(nextLock);
+    },
+    [liveLock, lockRouteKey, handleUnlockLiveLock],
   );
 
   // "Linee consigliate" riflette esclusivamente le linee presenti nelle corse attualmente esposte al livello di espansione corrente
@@ -1176,6 +1595,59 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     }
     return fallback;
   }, [boardData, unfilteredDisplayedDepartures]);
+
+  const lateRevealContextKey = `${activeQueryKey}|${constraintTime || ""}`;
+  const [lateRevealState, setLateRevealState] = useState<{
+    key: string;
+    open: boolean;
+  }>({ key: "", open: false });
+  const showLateDepartures =
+    lateRevealState.key === lateRevealContextKey && lateRevealState.open;
+
+  const noOnTimeTransitInfo = useMemo(() => {
+    if (
+      direction !== "to_station" ||
+      !constraintTime ||
+      !boardData ||
+      boardData.departures.length === 0
+    ) {
+      return { missed: false as const };
+    }
+    const deadlineM = parseHHMMToMins(constraintTime);
+    if (deadlineM < 0) return { missed: false as const };
+
+    let earliestArrM = Infinity;
+    let earliestArrStr = "";
+    let hasOnTime = false;
+
+    for (const dep of boardData.departures) {
+      const arrStr = dep.arrivalTime || "";
+      const rawArrM = parseHHMMToMins(arrStr);
+      if (rawArrM < 0) continue;
+      let arrM = rawArrM;
+      if (arrM < deadlineM - 720) arrM += 1440;
+      else if (arrM > deadlineM + 720) arrM -= 1440;
+
+      if (arrM <= deadlineM) {
+        hasOnTime = true;
+        break;
+      }
+      if (arrM < earliestArrM) {
+        earliestArrM = arrM;
+        earliestArrStr = arrStr;
+      }
+    }
+
+    if (hasOnTime || !Number.isFinite(earliestArrM)) {
+      return { missed: false as const };
+    }
+    return {
+      missed: true as const,
+      trainTime: constraintTime,
+      earliestArrivalTime: earliestArrStr,
+      lateByMinutes: Math.max(1, earliestArrM - deadlineM),
+    };
+  }, [direction, constraintTime, boardData]);
 
   // Sincronizza il titolo della card Viaggio e i parametri del mezzo consigliato
   // sia al caricamento che quando l'utente espande/comprime le corse visibili o si aggiorna l'itinerario
@@ -1243,6 +1715,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         false,
         boardData,
         hasMinDepartureConstraint,
+        canUseLive,
       );
       const stillVisible = collapsedDeps.some(
         (d) => d.line.trim().toLowerCase() === selectedLineFilter.toLowerCase(),
@@ -1251,6 +1724,17 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         setSelectedLineFilter(null);
       }
     };
+
+    // Per le corse non live espande SOLO in avanti fino a +30 minuti
+    if (!canUseLive) {
+      if (expansionLevel === "collapsed") {
+        setExpansionLevel("half_hour");
+      } else {
+        resetFilterIfHiddenInCollapsed();
+        setExpansionLevel("collapsed");
+      }
+      return;
+    }
 
     if (expansionLevel === "collapsed") {
       // Se nell'intorno di mezz'ora ci sono più di 3 corse ed è inferiore al totale, espande alla mezz'ora
@@ -1284,6 +1768,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     unfilteredHalfHourDepartures,
     direction,
     hasMinDepartureConstraint,
+    canUseLive,
     setExpansionLevel,
     setSelectedLineFilter,
   ]);
@@ -1479,8 +1964,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       if (diff < -720) diff += 1440;
       if (diff > 720) diff -= 1440;
 
-      const isInCurrentTimeWindow = diff >= -3 && diff <= 75;
-      const isInCountdownWindow = diff >= -3 && diff <= 120;
+      const isInCurrentTimeWindow = diff >= 0 && diff <= 75;
+      const isInCountdownWindow = diff >= 0 && diff <= 120;
 
       const hasRealtimeData = Boolean(
         dep.isLive &&
@@ -1750,8 +2235,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         </View>
       )}
 
-      {/* ── Sezione "Linee consigliate" filtrata sulle corse effettivamente visualizzate ── */}
-      {boardData && visibleDirectLines.length > 0 && (
+      {/* ── Sezione "Linee consigliate" nascosta quando si consultano le Corse passate ── */}
+      {boardData && visibleDirectLines.length > 0 && !showPastDepartures && (
         <View style={styles.chipsSection}>
           <Text style={styles.chipsLabel}>Linee consigliate</Text>
           <View style={styles.chipsContainer}>
@@ -1814,318 +2299,97 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         </View>
       )}
 
-      {/* ── SEZIONE 3.5 & 3.6: Barra compatta Recenti aperti + Corse precedenti ── */}
+      {/* ── SEZIONE 3.5: Corse passate (solo per mezzi live; include subito anche quelle appena scadute sul clock e l'eventuale corsa seguita) ── */}
       {(() => {
-        const pastList = (boardData?.pastDepartures || []).filter((d) => {
-          if (!selectedLineFilter) return true;
-          return d.line.toLowerCase() === selectedLineFilter.toLowerCase();
+        if (!canUseLive) return null;
+        const basePast = boardData?.pastDepartures || [];
+        const mergedPast: TransitDepartureItem[] = [...basePast];
+        const hasEntry = (cand: TransitDepartureItem) =>
+          mergedPast.some(
+            (p) =>
+              p.id === cand.id ||
+              (p.line.toLowerCase() === cand.line.toLowerCase() &&
+                p.scheduledTime === cand.scheduledTime),
+          );
+        for (const exp of clockExpiredToPast) {
+          if (!hasEntry(exp)) mergedPast.push(exp);
+        }
+        if (
+          activeTrackedDeparture &&
+          !baseDeparturesForList.some((d) => d.id === activeTrackedDeparture.id) &&
+          !hasEntry(activeTrackedDeparture)
+        ) {
+          mergedPast.push(activeTrackedDeparture);
+        }
+        const nowRefM =
+          new Date(nowClockTick).getHours() * 60 +
+          new Date(nowClockTick).getMinutes();
+        const pastList = [...mergedPast].sort((a, b) => {
+          const aM = parseHHMMToMins(a.estimatedTime || a.scheduledTime);
+          const bM = parseHHMMToMins(b.estimatedTime || b.scheduledTime);
+          let aDiff = aM - nowRefM;
+          let bDiff = bM - nowRefM;
+          if (aDiff > 720) aDiff -= 1440;
+          if (aDiff < -720) aDiff += 1440;
+          if (bDiff > 720) bDiff -= 1440;
+          if (bDiff < -720) bDiff += 1440;
+          return aDiff - bDiff;
         });
-        const hasRecent = recentEntries.length > 0;
-        const hasPast = pastList.length > 0;
-        if (!hasRecent && !hasPast) return null;
+        if (pastList.length === 0) return null;
 
         return (
           <View style={{ marginBottom: 8, gap: 6 }}>
-            {/* Riga singola compatta con pulsanti espandibili */}
-            <View
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => setShowPastDepartures((p) => !p)}
               style={{
                 flexDirection: "row",
                 alignItems: "center",
+                justifyContent: "space-between",
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: 9,
+                borderWidth: 1,
+                borderColor: showPastDepartures
+                  ? "rgba(148, 163, 184, 0.42)"
+                  : "rgba(148, 163, 184, 0.22)",
+                backgroundColor: showPastDepartures
+                  ? "rgba(51, 65, 85, 0.38)"
+                  : "rgba(15, 23, 42, 0.45)",
                 gap: 6,
               }}
             >
-              {hasRecent && (
-                <TouchableOpacity
-                  activeOpacity={0.75}
-                  onPress={() =>
-                    setShowRecentDepartures((p) => {
-                      const next = !p;
-                      if (next && showPastDepartures) setShowPastDepartures(false);
-                      return next;
-                    })
-                  }
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 9,
-                    paddingVertical: 6.5,
-                    borderRadius: 9,
-                    borderWidth: 1,
-                    borderColor: showRecentDepartures
-                      ? "rgba(96, 165, 250, 0.42)"
-                      : "rgba(96, 165, 250, 0.22)",
-                    backgroundColor: showRecentDepartures
-                      ? "rgba(30, 58, 138, 0.28)"
-                      : "rgba(15, 23, 42, 0.55)",
-                    gap: 4,
-                  }}
-                >
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 5,
-                      flex: 1,
-                      minWidth: 0,
-                    }}
-                  >
-                    <Ionicons
-                      name="bookmark-outline"
-                      size={12}
-                      color="#60a5fa"
-                    />
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: "700",
-                        color: "#e2e8f0",
-                        flexShrink: 1,
-                      }}
-                      numberOfLines={1}
-                    >
-                      Recenti ({recentEntries.length})
-                    </Text>
-                  </View>
-                  <Ionicons
-                    name={showRecentDepartures ? "chevron-up" : "chevron-down"}
-                    size={12}
-                    color="#94a3b8"
-                  />
-                </TouchableOpacity>
-              )}
-
-              {hasPast && (
-                <TouchableOpacity
-                  activeOpacity={0.75}
-                  onPress={() =>
-                    setShowPastDepartures((p) => {
-                      const next = !p;
-                      if (next && showRecentDepartures)
-                        setShowRecentDepartures(false);
-                      return next;
-                    })
-                  }
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 9,
-                    paddingVertical: 6.5,
-                    borderRadius: 9,
-                    borderWidth: 1,
-                    borderColor: showPastDepartures
-                      ? "rgba(148, 163, 184, 0.42)"
-                      : "rgba(148, 163, 184, 0.22)",
-                    backgroundColor: showPastDepartures
-                      ? "rgba(51, 65, 85, 0.38)"
-                      : "rgba(15, 23, 42, 0.45)",
-                    gap: 4,
-                  }}
-                >
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 5,
-                      flex: 1,
-                      minWidth: 0,
-                    }}
-                  >
-                    <Ionicons name="time-outline" size={12} color="#94a3b8" />
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: "700",
-                        color: "#cbd5e1",
-                        flexShrink: 1,
-                      }}
-                      numberOfLines={1}
-                    >
-                      Corse precedenti ({pastList.length})
-                    </Text>
-                  </View>
-                  <Ionicons
-                    name={showPastDepartures ? "chevron-up" : "chevron-down"}
-                    size={12}
-                    color="#94a3b8"
-                  />
-                </TouchableOpacity>
-              )}
-            </View>
-
-            {/* Pannello espanso compatto Recenti aperti */}
-            {hasRecent && showRecentDepartures && (
               <View
                 style={{
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: "rgba(96, 165, 250, 0.22)",
-                  backgroundColor: "rgba(15, 23, 42, 0.55)",
-                  padding: 7,
-                  gap: 5,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  flex: 1,
+                  minWidth: 0,
                 }}
               >
-                <View
+                <Ionicons name="time-outline" size={13} color="#94a3b8" />
+                <Text
                   style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingHorizontal: 2,
-                    marginBottom: 1,
+                    fontSize: 11.5,
+                    fontWeight: "700",
+                    color: "#cbd5e1",
+                    flexShrink: 1,
                   }}
+                  numberOfLines={1}
                 >
-                  <Text
-                    style={{
-                      fontSize: 10,
-                      fontWeight: "700",
-                      color: "#60a5fa",
-                      letterSpacing: 0.3,
-                    }}
-                  >
-                    RECENTI APERTI
-                  </Text>
-                  <TouchableOpacity
-                    activeOpacity={0.7}
-                    onPress={() => {
-                      clearRecentTransitDepartures(tripOriginLabel, tripDestLabel)
-                        .then(() => {
-                          setRecentEntries([]);
-                          setShowRecentDepartures(false);
-                        })
-                        .catch(() => {});
-                    }}
-                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 10,
-                        fontWeight: "600",
-                        color: "#64748b",
-                      }}
-                    >
-                      Pulisci
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {recentEntries.map((entry, rIdx) => {
-                  const liveMatched =
-                    findMatchingDepartureInBoard(entry.departure, boardData) ||
-                    entry.departure;
-                  const recDepStr =
-                    liveMatched.estimatedTime || liveMatched.scheduledTime;
-                  const hasRecShift = Boolean(
-                    liveMatched.scheduledTime &&
-                      recDepStr &&
-                      liveMatched.scheduledTime !== recDepStr,
-                  );
-                  const recLiveM = Math.max(0, liveMatched.liveDelayMinutes ?? 0);
-                  const recTrafficM = Math.max(
-                    0,
-                    liveMatched.trafficDelayMinutes ?? 0,
-                  );
-                  return (
-                    <TouchableOpacity
-                      key={`recent-${entry.departure.id || rIdx}`}
-                      activeOpacity={0.78}
-                      onPress={() => openDepartureModal(liveMatched)}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        backgroundColor: "rgba(30, 41, 59, 0.65)",
-                        borderColor: "rgba(255, 255, 255, 0.07)",
-                        borderWidth: 1,
-                        borderRadius: 8,
-                        paddingHorizontal: 8,
-                        paddingVertical: 5.5,
-                        gap: 6,
-                      }}
-                    >
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 6,
-                          flex: 1,
-                          minWidth: 0,
-                        }}
-                      >
-                        {renderLineBadges(liveMatched, true)}
-                        <Text
-                          style={{
-                            fontSize: 11,
-                            fontWeight: "600",
-                            color: "#e2e8f0",
-                            flex: 1,
-                          }}
-                          numberOfLines={1}
-                        >
-                          {liveMatched.headsign || liveMatched.fromStop}
-                        </Text>
-                      </View>
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 6,
-                        }}
-                      >
-                        {(recLiveM > 0 || recTrafficM > 0) && (
-                          <Text
-                            style={{
-                              fontSize: 9.5,
-                              fontWeight: "700",
-                              color:
-                                Math.max(recLiveM, recTrafficM) >= 5
-                                  ? "#fca5a5"
-                                  : "#fbbf24",
-                            }}
-                          >
-                            +{Math.max(recLiveM, recTrafficM)}m
-                          </Text>
-                        )}
-                        <View style={{ alignItems: "flex-end" }}>
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: "800",
-                              color: hasRecShift ? "#fbbf24" : "#ffffff",
-                              fontVariant: ["tabular-nums"],
-                            }}
-                          >
-                            {recDepStr}
-                          </Text>
-                          {hasRecShift && (
-                            <Text
-                              style={[
-                                styles.timeScheduledStrike,
-                                { fontSize: 9 },
-                              ]}
-                            >
-                              {liveMatched.scheduledTime}
-                            </Text>
-                          )}
-                        </View>
-                        <Ionicons
-                          name="chevron-forward"
-                          size={12}
-                          color="#64748b"
-                        />
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
+                  Corse passate ({pastList.length})
+                </Text>
               </View>
-            )}
+              <Ionicons
+                name={showPastDepartures ? "chevron-up" : "chevron-down"}
+                size={13}
+                color="#94a3b8"
+              />
+            </TouchableOpacity>
 
-            {/* Pannello espanso compatto Corse precedenti */}
-            {hasPast && showPastDepartures && (
+            {/* Pannello espanso compatto Corse passate */}
+            {showPastDepartures && (
               <View
                 style={{
                   borderRadius: 10,
@@ -2179,48 +2443,49 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                   const isPastHeavyDelay = pEffectiveDelayM >= 5;
                   const isPastEarly = pEffectiveDelayM <= -1;
 
-                  const pastCardBg = isPastHeavyDelay
-                    ? "rgba(42, 30, 38, 0.58)"
-                    : isPastDelayed
-                      ? "rgba(40, 35, 32, 0.58)"
-                      : isPastEarly
-                        ? "rgba(28, 40, 42, 0.58)"
-                        : "rgba(30, 35, 46, 0.55)";
-                  const pastCardBorder = isPastHeavyDelay
-                    ? "rgba(239, 68, 68, 0.22)"
-                    : isPastDelayed
-                      ? "rgba(245, 158, 11, 0.22)"
-                      : isPastEarly
-                        ? "rgba(16, 185, 129, 0.20)"
-                        : "rgba(148, 163, 184, 0.10)";
-                  const pastDelayDotColor = isPastHeavyDelay
-                    ? "#e57373"
-                    : isPastDelayed
-                      ? "#d99b26"
-                      : "#38a169";
+                  const pAlightTime = getEffectiveAlightingTime(pDep);
+                  const showPastArrival =
+                    isTripAlreadyArrivedToday(
+                      pDep,
+                      isSelectedDayActiveToday,
+                      nowClockTick,
+                    ) && Boolean(pAlightTime);
+                  const hasPAlightShift = Boolean(
+                    showPastArrival &&
+                      pDep.scheduledAlightingTime &&
+                      pAlightTime &&
+                      pDep.scheduledAlightingTime !== pAlightTime,
+                  );
+
+                  // Mezzi attualmente in corso (partiti ma non ancora arrivati): bordino blu.
+                  // Mezzi già arrivati: verde (in orario/anticipo), arancione (ritardo 1-4m) o rosso (ritardo >= 5m).
+                  const pastCardBg = !showPastArrival
+                    ? "rgba(30, 58, 138, 0.22)"
+                    : isPastHeavyDelay
+                      ? "rgba(42, 30, 38, 0.58)"
+                      : isPastDelayed
+                        ? "rgba(40, 35, 32, 0.58)"
+                        : "rgba(24, 42, 36, 0.56)";
+                  const pastCardBorder = !showPastArrival
+                    ? "rgba(59, 130, 246, 0.52)"
+                    : isPastHeavyDelay
+                      ? "rgba(239, 68, 68, 0.36)"
+                      : isPastDelayed
+                        ? "rgba(245, 158, 11, 0.34)"
+                        : "rgba(16, 185, 129, 0.34)";
                   const pastDelayTextColor = isPastHeavyDelay
-                    ? "#e5989b"
+                    ? "#f87171"
                     : isPastDelayed
-                      ? "#e2b86b"
+                      ? "#fbbf24"
                       : isPastEarly
-                        ? "#76c893"
-                        : "#94a3b8";
-                  const pastDelayPillBg = isPastHeavyDelay
-                    ? "rgba(239, 68, 68, 0.13)"
-                    : isPastDelayed
-                      ? "rgba(245, 158, 11, 0.13)"
-                      : "rgba(16, 185, 129, 0.12)";
-                  const pastDelayPillBorder = isPastHeavyDelay
-                    ? "rgba(248, 113, 113, 0.28)"
-                    : isPastDelayed
-                      ? "rgba(251, 191, 36, 0.28)"
-                      : "rgba(52, 211, 153, 0.25)";
+                        ? "#34d399"
+                        : "#cbd5e1";
 
                   return (
                     <TouchableOpacity
                       key={`past-${pDep.id || pIdx}`}
                       activeOpacity={0.78}
-                      onPress={() => openDepartureModal(pDep)}
+                      onPress={() => openDepartureModal(pDep, true)}
                       style={{
                         flexDirection: "row",
                         alignItems: "center",
@@ -2230,8 +2495,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                         borderWidth: 1,
                         borderRadius: 8,
                         paddingHorizontal: 8,
-                        paddingVertical: 5.5,
-                        opacity: 0.78,
+                        paddingVertical: 6,
+                        opacity: 0.85,
                         gap: 6,
                       }}
                     >
@@ -2264,65 +2529,75 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                           gap: 6,
                         }}
                       >
-                        {pEffectiveDelayM !== 0 && (
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: 3.5,
-                              paddingHorizontal: 5,
-                              paddingVertical: 1.5,
-                              borderRadius: 5,
-                              borderWidth: 1,
-                              backgroundColor: pastDelayPillBg,
-                              borderColor: pastDelayPillBorder,
-                            }}
-                          >
-                            <View
-                              style={{
-                                width: 5.5,
-                                height: 5.5,
-                                borderRadius: 2.75,
-                                backgroundColor: pastDelayDotColor,
-                              }}
-                            />
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "flex-start",
+                            gap: 3.5,
+                          }}
+                        >
+                          <View style={{ alignItems: "flex-end" }}>
                             <Text
                               style={{
-                                fontSize: 9.5,
-                                fontWeight: "700",
-                                color: pastDelayTextColor,
-                              }}
-                            >
-                              {pEffectiveDelayM > 0
-                                ? `+${pEffectiveDelayM}m`
-                                : `${pEffectiveDelayM}m`}
-                            </Text>
-                          </View>
-                        )}
-                        <View style={{ alignItems: "flex-end" }}>
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: "800",
-                              color:
-                                isPastDelayed || isPastEarly
+                                fontSize: 11.5,
+                                fontWeight: "800",
+                                color: hasPShift
                                   ? pastDelayTextColor
-                                  : "#94a3b8",
-                              fontVariant: ["tabular-nums"],
-                            }}
-                          >
-                            {pTime}
-                          </Text>
-                          {hasPShift && (
-                            <Text
-                              style={[
-                                styles.timeScheduledStrike,
-                                { fontSize: 9 },
-                              ]}
+                                  : "#cbd5e1",
+                                fontVariant: ["tabular-nums"],
+                              }}
                             >
-                              {pDep.scheduledTime}
+                              {pTime}
                             </Text>
-                          )}
+                            {hasPShift && (
+                              <Text
+                                style={[
+                                  styles.timeScheduledStrike,
+                                  { fontSize: 9 },
+                                ]}
+                              >
+                                {pDep.scheduledTime}
+                              </Text>
+                            )}
+                          </View>
+                          {showPastArrival ? (
+                            <>
+                              <Text
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: "700",
+                                  color: "#64748b",
+                                  marginTop: 1,
+                                }}
+                              >
+                                →
+                              </Text>
+                              <View style={{ alignItems: "flex-end" }}>
+                                <Text
+                                  style={{
+                                    fontSize: 11.5,
+                                    fontWeight: "800",
+                                    color: hasPAlightShift
+                                      ? pastDelayTextColor
+                                      : "#cbd5e1",
+                                    fontVariant: ["tabular-nums"],
+                                  }}
+                                >
+                                  {pAlightTime}
+                                </Text>
+                                {hasPAlightShift && (
+                                  <Text
+                                    style={[
+                                      styles.timeScheduledStrike,
+                                      { fontSize: 9 },
+                                    ]}
+                                  >
+                                    {pDep.scheduledAlightingTime}
+                                  </Text>
+                                )}
+                              </View>
+                            </>
+                          ) : null}
                         </View>
                         <Ionicons
                           name="chevron-forward"
@@ -2339,7 +2614,323 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         );
       })()}
 
+      {/* ── Card compatta corsa seguita manualmente (stile "Ultima corsa" compatta con badge colorato e orari) ── */}
+      {activeTrackedDeparture && liveLock && (() => {
+        const trackedDepTime =
+          activeTrackedDeparture.estimatedTime ||
+          activeTrackedDeparture.scheduledTime;
+        const trackedAlightTime =
+          getEffectiveAlightingTime(activeTrackedDeparture) ||
+          formatMsToHHMM(liveLock.expectedArrivalMs);
+        const trackedHasDepShift = Boolean(
+          activeTrackedDeparture.scheduledTime &&
+            trackedDepTime &&
+            activeTrackedDeparture.scheduledTime !== trackedDepTime,
+        );
+        const trackedHasAlightShift = Boolean(
+          activeTrackedDeparture.scheduledAlightingTime &&
+            trackedAlightTime &&
+            activeTrackedDeparture.scheduledAlightingTime !== trackedAlightTime,
+        );
+        const trackedLiveM = activeTrackedDeparture.liveDelayMinutes ?? 0;
+        const trackedShiftColor =
+          trackedLiveM < 0
+            ? "#34d399"
+            : trackedLiveM >= 5
+              ? "#f87171"
+              : "#fbbf24";
+        return (
+          <TouchableOpacity
+            activeOpacity={0.82}
+            onPress={() => openDepartureModal(activeTrackedDeparture, false)}
+            style={{
+              backgroundColor: "rgba(239, 68, 68, 0.10)",
+              borderColor: "rgba(239, 68, 68, 0.42)",
+              borderWidth: 1,
+              borderRadius: 11,
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+              marginBottom: 8,
+              gap: 6,
+            }}
+          >
+            {/* Riga 1: Pillola SEGUITA + eventuale ritardo/anticipo a sinistra; partenza -> arrivo + tasto chiudi a destra */}
+            <View style={styles.lastUsefulBarTopRow}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                  flex: 1,
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 3.5,
+                    paddingHorizontal: 6,
+                    paddingVertical: 2,
+                    borderRadius: 5,
+                    backgroundColor: "rgba(239, 68, 68, 0.20)",
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: "rgba(248, 113, 113, 0.55)",
+                  }}
+                >
+                  <Ionicons name="radio" size={9.5} color="#f87171" />
+                  <Text
+                    style={{
+                      fontSize: 9,
+                      fontWeight: "800",
+                      color: "#fca5a5",
+                      letterSpacing: 0.4,
+                    }}
+                  >
+                    SEGUITA
+                  </Text>
+                </View>
+
+                {trackedLiveM !== 0 && (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 3.5,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: trackedShiftColor,
+                      }}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontWeight: "700",
+                        color: trackedShiftColor,
+                      }}
+                    >
+                      {trackedLiveM > 0 ? `+${trackedLiveM}m` : `${trackedLiveM}m`}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 7,
+                }}
+              >
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: 4,
+                  }}
+                >
+                  <View style={{ alignItems: "flex-end" }}>
+                    <Text
+                      style={[
+                        styles.lastUsefulSummaryTime,
+                        trackedHasDepShift && { color: trackedShiftColor },
+                      ]}
+                    >
+                      {trackedDepTime}
+                    </Text>
+                    {trackedHasDepShift && (
+                      <Text style={styles.timeScheduledStrike}>
+                        {activeTrackedDeparture.scheduledTime}
+                      </Text>
+                    )}
+                  </View>
+                  <Text style={styles.lastUsefulSummaryTime}>→</Text>
+                  <View style={{ alignItems: "flex-end" }}>
+                    <Text
+                      style={[
+                        styles.lastUsefulSummaryTime,
+                        trackedHasAlightShift && { color: trackedShiftColor },
+                      ]}
+                    >
+                      {trackedAlightTime}
+                    </Text>
+                    {trackedHasAlightShift && (
+                      <Text style={styles.timeScheduledStrike}>
+                        {activeTrackedDeparture.scheduledAlightingTime}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={handleUnlockLiveLock}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 10,
+                    backgroundColor: "rgba(255,255,255,0.1)",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Ionicons name="close" size={12} color="#cbd5e1" />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Riga 2: Badge linea colorato + direzione + chevron */}
+            <View style={styles.lastUsefulBarBottomRow}>
+              <View style={styles.lastUsefulBarLineAndDest}>
+                {renderLineBadges(activeTrackedDeparture, true)}
+                <Text
+                  style={styles.lastUsefulSummaryHeadsign}
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                >
+                  {activeTrackedDeparture.headsign ||
+                    activeTrackedDeparture.fromStop}
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={13}
+                color="#f87171"
+                style={{ marginLeft: 6 }}
+              />
+            </View>
+          </TouchableOpacity>
+        );
+      })()}
+
       {/* ── SEZIONE 4: Lista schematica dei mezzi senza alcun troncamento del testo ── */}
+      {noOnTimeTransitInfo.missed && (
+        <View
+          style={{
+            marginTop: 8,
+            padding: 12,
+            borderRadius: 12,
+            backgroundColor: "rgba(239, 68, 68, 0.10)",
+            borderWidth: 1,
+            borderColor: "rgba(239, 68, 68, 0.34)",
+            gap: 8,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+            <Ionicons
+              name="alert-circle"
+              size={16}
+              color="#f87171"
+              style={{ marginTop: 1 }}
+            />
+            <View style={{ flex: 1 }}>
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: "700",
+                  color: "#fca5a5",
+                  lineHeight: 17,
+                }}
+              >
+                Nessun mezzo arriva in tempo per il treno delle{" "}
+                {noOnTimeTransitInfo.trainTime}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: "500",
+                  color: "#cbd5e1",
+                  marginTop: 2,
+                }}
+              >
+                Primo arrivo in stazione alle{" "}
+                <Text style={{ fontWeight: "700", color: "#ffffff" }}>
+                  {noOnTimeTransitInfo.earliestArrivalTime}
+                </Text>{" "}
+                (+{noOnTimeTransitInfo.lateByMinutes} min)
+              </Text>
+            </View>
+          </View>
+
+          {nextTrainOption && onSelectNextTrain && (
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => onSelectNextTrain(nextTrainOption.trainNumber)}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                paddingVertical: 8,
+                paddingHorizontal: 12,
+                borderRadius: 9,
+                backgroundColor: "rgba(245, 158, 11, 0.16)",
+                borderWidth: 1,
+                borderColor: "rgba(245, 158, 11, 0.42)",
+              }}
+            >
+              <Ionicons name="train-outline" size={13} color="#fbbf24" />
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: "700",
+                  color: "#fde68a",
+                }}
+                numberOfLines={1}
+              >
+                Passa al prossimo ({nextTrainOption.trainNumber} ·{" "}
+                {nextTrainOption.departureTime})
+              </Text>
+              <Ionicons name="arrow-forward" size={13} color="#fbbf24" />
+            </TouchableOpacity>
+          )}
+
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() =>
+              setLateRevealState((prev) => ({
+                key: lateRevealContextKey,
+                open: !(prev.key === lateRevealContextKey && prev.open),
+              }))
+            }
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 5,
+              paddingVertical: 6,
+              paddingHorizontal: 10,
+              borderRadius: 8,
+              backgroundColor: "rgba(255, 255, 255, 0.05)",
+              borderWidth: 1,
+              borderColor: "rgba(255, 255, 255, 0.10)",
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11.5,
+                fontWeight: "600",
+                color: "#cbd5e1",
+              }}
+            >
+              {showLateDepartures
+                ? "Nascondi i prossimi mezzi"
+                : "Mostra comunque i prossimi mezzi"}
+            </Text>
+            <Ionicons
+              name={showLateDepartures ? "chevron-up" : "chevron-down"}
+              size={13}
+              color="#94a3b8"
+            />
+          </TouchableOpacity>
+        </View>
+      )}
+
       {(loading || (isCurrentLocOrigin && !userCoords && !locationError)) &&
       !boardData ? (
         <View style={styles.loadingBox}>
@@ -2354,7 +2945,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                   : "Calcolo orari programmati e ultimo mezzo utile..."}
           </Text>
         </View>
-      ) : displayedDepartures.length === 0 ? (
+      ) : noOnTimeTransitInfo.missed && !showLateDepartures ? null : displayedDepartures.length === 0 ? (
         <View style={styles.emptyBox}>
           <Ionicons
             name="information-circle-outline"
@@ -2375,26 +2966,55 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
             const countdown = liveInfo.countdownText;
             const dotColor = liveInfo.dotColor;
             const isLiveTrip = liveInfo.isLiveActive;
-            const isSuggested = Boolean(
-              dep.isSuggested ||
-              dep.isOptimal ||
-              (boardData?.optimalDeparture &&
-                dep.id === boardData.optimalDeparture.id),
-            );
-            const isLastUseful = Boolean(
-              boardData?.lastUsefulDeparture &&
-              dep.id === boardData.lastUsefulDeparture.id,
+
+            // Verifica se questa corsa di giornata è già passata rispetto all'ora attuale
+            const isPastDepToday = (() => {
+              if (!isSelectedDayActiveToday) return false;
+              const nowDate = new Date(nowClockTick);
+              const curM = nowDate.getHours() * 60 + nowDate.getMinutes();
+              const depM = parseHHMMToMins(displayTime);
+              if (depM < 0) return false;
+              let diff = depM - curM;
+              if (diff < -720) diff += 1440;
+              if (diff > 720) diff -= 1440;
+              return diff < -2;
+            })();
+
+            // Per le corse passate di giornata (o se nessun mezzo arriva in tempo al treno)
+            // rimuove l'evidenziazione "Consigliato" e "Ultima corsa".
+            const isSuggested =
+              !noOnTimeTransitInfo.missed &&
+              !isPastDepToday &&
+              Boolean(
+                dep.isSuggested ||
+                  dep.isOptimal ||
+                  (boardData?.optimalDeparture &&
+                    dep.id === boardData.optimalDeparture.id),
+              );
+            const isLastUseful =
+              !noOnTimeTransitInfo.missed &&
+              Boolean(
+                boardData?.lastUsefulDeparture &&
+                  dep.id === boardData.lastUsefulDeparture.id,
+              );
+            const isTrackedTrip = Boolean(
+              activeTrackedDeparture && activeTrackedDeparture.id === dep.id,
             );
 
             return (
               <TouchableOpacity
                 key={dep.id || `dep-${index}`}
                 activeOpacity={0.8}
-                onPress={() => openDepartureModal(dep)}
+                onPress={() => openDepartureModal(dep, false)}
                 style={[
                   styles.schematicCard,
-                  isSuggested && styles.schematicCardSuggested,
-                  !isSuggested &&
+                  isTrackedTrip && {
+                    borderColor: `${theme.primary}aa`,
+                    backgroundColor: `${theme.primary}18`,
+                  },
+                  !isTrackedTrip && isSuggested && styles.schematicCardSuggested,
+                  !isTrackedTrip &&
+                    !isSuggested &&
                     isLastUseful &&
                     styles.schematicCardLastUseful,
                 ]}
@@ -2422,8 +3042,37 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                       displayTime &&
                       dep.scheduledTime !== displayTime,
                   );
+                  const effAlightTime = getEffectiveAlightingTime(dep);
+                  const showArrivalPair =
+                    !isLiveTrip &&
+                    isTripAlreadyArrivedToday(
+                      dep,
+                      isSelectedDayActiveToday,
+                      nowClockTick,
+                    ) &&
+                    Boolean(effAlightTime);
+                  const hasAlightTimeShift = Boolean(
+                    showArrivalPair &&
+                      dep.scheduledAlightingTime &&
+                      effAlightTime &&
+                      dep.scheduledAlightingTime !== effAlightTime,
+                  );
                   const trafficMins = Math.max(0, dep.trafficDelayMinutes ?? 0);
                   const liveMins = dep.liveDelayMinutes ?? 0;
+                  const depSchedM = parseHHMMToMins(dep.scheduledTime);
+                  const depEstM = parseHHMMToMins(displayTime);
+                  let depShiftM =
+                    hasDepTimeShift && depSchedM >= 0 && depEstM >= 0
+                      ? depEstM - depSchedM
+                      : liveMins;
+                  if (depShiftM < -720) depShiftM += 1440;
+                  if (depShiftM > 720) depShiftM -= 1440;
+                  const shiftColor =
+                    depShiftM < 0
+                      ? "#34d399"
+                      : depShiftM >= 5 || trafficMins >= 5
+                        ? "#f87171"
+                        : "#fbbf24";
                   const trafficIsHeavy =
                     trafficMins >= 5 || dep.trafficFluency === "intenso";
                   const isMultiLeg = Boolean(
@@ -2480,22 +3129,52 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                             >
                               {renderLineBadges(dep)}
                             </View>
-                            <Text
-                              style={[
-                                styles.departureTimeMain,
-                                { lineHeight: 20 },
-                                hasDepTimeShift && {
-                                  color:
-                                    liveMins < 0 ? "#34d399" : "#fbbf24",
-                                },
-                              ]}
-                              numberOfLines={1}
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                gap: 4,
+                              }}
                             >
-                              {displayTime}
-                            </Text>
+                              <Text
+                                style={[
+                                  styles.departureTimeMain,
+                                  { lineHeight: 20 },
+                                  hasDepTimeShift && { color: shiftColor },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {displayTime}
+                              </Text>
+                              {showArrivalPair && (
+                                <>
+                                  <Text
+                                    style={{
+                                      fontSize: 12,
+                                      fontWeight: "700",
+                                      color: "#64748b",
+                                    }}
+                                  >
+                                    →
+                                  </Text>
+                                  <Text
+                                    style={[
+                                      styles.departureTimeMain,
+                                      { lineHeight: 20 },
+                                      hasAlightTimeShift && { color: shiftColor },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {effAlightTime}
+                                  </Text>
+                                </>
+                              )}
+                            </View>
                           </View>
 
-                          {(Boolean(liveDelayNode) || hasDepTimeShift) && (
+                          {(Boolean(liveDelayNode) ||
+                            hasDepTimeShift ||
+                            (showArrivalPair && hasAlightTimeShift)) && (
                             <View
                               style={{
                                 flexDirection: "row",
@@ -2519,6 +3198,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                                   flexDirection: "row",
                                   alignItems: "center",
                                   justifyContent: "flex-end",
+                                  gap: 8,
                                   height: 14,
                                 }}
                               >
@@ -2531,6 +3211,17 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                                     numberOfLines={1}
                                   >
                                     {dep.scheduledTime}
+                                  </Text>
+                                ) : null}
+                                {showArrivalPair && hasAlightTimeShift ? (
+                                  <Text
+                                    style={[
+                                      styles.timeScheduledStrike,
+                                      { lineHeight: 13 },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {dep.scheduledAlightingTime}
                                   </Text>
                                 ) : null}
                               </View>
@@ -2563,47 +3254,97 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                           </View>
 
                           <View style={styles.schematicTopRight}>
-                            <View style={{ alignItems: "flex-end" }}>
-                              <View
-                                style={{
-                                  height: 24,
-                                  justifyContent: "center",
-                                  alignItems: "flex-end",
-                                }}
-                              >
-                                <Text
-                                  style={[
-                                    styles.departureTimeMain,
-                                    hasDepTimeShift && {
-                                      color:
-                                        liveMins < 0 ? "#34d399" : "#fbbf24",
-                                    },
-                                  ]}
-                                  numberOfLines={1}
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "flex-start",
+                                gap: 4,
+                              }}
+                            >
+                              <View style={{ alignItems: "flex-end" }}>
+                                <View
+                                  style={{
+                                    height: 24,
+                                    justifyContent: "center",
+                                    alignItems: "flex-end",
+                                  }}
                                 >
-                                  {displayTime}
-                                </Text>
+                                  <Text
+                                    style={[
+                                      styles.departureTimeMain,
+                                      hasDepTimeShift && { color: shiftColor },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {displayTime}
+                                  </Text>
+                                </View>
+                                {hasDepTimeShift && (
+                                  <Text
+                                    style={[
+                                      styles.timeScheduledStrike,
+                                      { marginTop: 1 },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {dep.scheduledTime}
+                                  </Text>
+                                )}
                               </View>
-                              {hasDepTimeShift && (
-                                <Text
-                                  style={[
-                                    styles.timeScheduledStrike,
-                                    { marginTop: 1 },
-                                  ]}
-                                  numberOfLines={1}
-                                >
-                                  {dep.scheduledTime}
-                                </Text>
+                              {showArrivalPair && (
+                                <>
+                                  <View
+                                    style={{
+                                      height: 24,
+                                      justifyContent: "center",
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        fontSize: 12,
+                                        fontWeight: "700",
+                                        color: "#64748b",
+                                      }}
+                                    >
+                                      →
+                                    </Text>
+                                  </View>
+                                  <View style={{ alignItems: "flex-end" }}>
+                                    <View
+                                      style={{
+                                        height: 24,
+                                        justifyContent: "center",
+                                        alignItems: "flex-end",
+                                      }}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.departureTimeMain,
+                                          hasAlightTimeShift && {
+                                            color: shiftColor,
+                                          },
+                                        ]}
+                                        numberOfLines={1}
+                                      >
+                                        {effAlightTime}
+                                      </Text>
+                                    </View>
+                                    {hasAlightTimeShift && (
+                                      <Text
+                                        style={[
+                                          styles.timeScheduledStrike,
+                                          { marginTop: 1 },
+                                        ]}
+                                        numberOfLines={1}
+                                      >
+                                        {dep.scheduledAlightingTime}
+                                      </Text>
+                                    )}
+                                  </View>
+                                </>
                               )}
                             </View>
                           </View>
-                        </View>
-                      )}
-
-                      {/* Ritardo/anticipo su riga dedicata sotto i badge (solo tratte con cambio) */}
-                      {isMultiLeg && liveDelayNode && (
-                        <View style={{ marginTop: 4 }}>
-                          {liveDelayNode}
                         </View>
                       )}
 
@@ -2846,7 +3587,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         </View>
       )}
 
-      {!selectedLineFilter &&
+      {!noOnTimeTransitInfo.missed &&
+        !selectedLineFilter &&
         boardData?.lastUsefulDeparture &&
         !displayedDepartures.some(
           (d) => d.id === boardData.lastUsefulDeparture!.id,
@@ -3057,31 +3799,42 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
           );
         })()}
 
-      {/* Pulsante espansione corse a due livelli (intorno mezz'ora -> limite d'ora -> riduci) */}
-      {filteredDepartures.length > 3 && (
+      {/* Pulsante espansione corse (per corse non live espande solo in avanti fino a max +30 min) */}
+      {(!noOnTimeTransitInfo.missed || showLateDepartures) &&
+        (canUseLive
+        ? filteredDepartures.length > 3
+        : halfHourDepartures.length > 3 || expansionLevel !== "collapsed") && (
         <TouchableOpacity
           activeOpacity={0.7}
           onPress={handleToggleExpansion}
           style={styles.expandButton}
         >
           <Text style={styles.expandButtonText}>
-            {expansionLevel === "collapsed"
-              ? halfHourDepartures.length > 3 &&
-                halfHourDepartures.length < filteredDepartures.length
+            {!canUseLive
+              ? expansionLevel === "collapsed"
                 ? "Mostra corse (+30 min)"
-                : `Mostra altre corse (${filteredDepartures.length - 3})`
-              : expansionLevel === "half_hour" &&
-                  filteredDepartures.length > displayedDepartures.length
-                ? `Mostra tutte le altre corse (${filteredDepartures.length - displayedDepartures.length})`
-                : "Riduci corse"}
+                : "Riduci corse"
+              : expansionLevel === "collapsed"
+                ? halfHourDepartures.length > 3 &&
+                  halfHourDepartures.length < filteredDepartures.length
+                  ? "Mostra corse (+30 min)"
+                  : `Mostra altre corse (${filteredDepartures.length - 3})`
+                : expansionLevel === "half_hour" &&
+                    filteredDepartures.length > displayedDepartures.length
+                  ? `Mostra tutte le altre corse (${filteredDepartures.length - displayedDepartures.length})`
+                  : "Riduci corse"}
           </Text>
           <Ionicons
             name={
-              expansionLevel === "full" ||
-              (expansionLevel === "half_hour" &&
-                filteredDepartures.length <= displayedDepartures.length)
-                ? "chevron-up"
-                : "chevron-down"
+              !canUseLive
+                ? expansionLevel !== "collapsed"
+                  ? "chevron-up"
+                  : "chevron-down"
+                : expansionLevel === "full" ||
+                    (expansionLevel === "half_hour" &&
+                      filteredDepartures.length <= displayedDepartures.length)
+                  ? "chevron-up"
+                  : "chevron-down"
             }
             size={12}
             color="#60a5fa"
@@ -3090,22 +3843,37 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         </TouchableOpacity>
       )}
 
-      {/* ── SEZIONE 5: Nuovo Modale di Dettaglio con Mappa Interattiva ── */}
+      {/* ── SEZIONE 5: Nuovo Modale di Dettaglio con Mappa Interattiva (stato live condiviso in tempo reale) ── */}
       <TransitDepartureModal
-        visible={Boolean(selectedDepartureModal)}
-        departure={selectedDepartureModal}
+        visible={Boolean(activeSelectedDeparture)}
+        departure={activeSelectedDeparture}
         allDepartures={
           unfilteredDisplayedDepartures.length > 0
             ? unfilteredDisplayedDepartures
             : boardData?.departures || []
         }
-        directLines={visibleDirectLines}
-        isLiveContext={canUseLive}
+        directLines={selectedModalFromPast ? [] : visibleDirectLines}
+        isLiveContext={canUseLive || isSelectedModalInLiveWindow}
         theme={theme}
-        onClose={() => setSelectedDepartureModal(null)}
-        onSelectDeparture={(newDep) => openDepartureModal(newDep)}
+        onClose={() => {
+          setSelectedDepartureModal(null);
+          setSelectedModalFromPast(false);
+        }}
+        onSelectDeparture={(newDep) =>
+          openDepartureModal(newDep, selectedModalFromPast)
+        }
         onRefreshDeparture={handleRefreshModalDeparture}
         lastUpdatedLabel={boardData?.lastUpdated}
+        isTracked={Boolean(
+          activeTrackedDeparture &&
+            activeSelectedDeparture &&
+            activeTrackedDeparture.id === activeSelectedDeparture.id,
+        )}
+        onToggleTrack={
+          isSelectedDayActiveToday && !selectedModalFromPast
+            ? handleToggleTrackDeparture
+            : undefined
+        }
       />
     </View>
   );
