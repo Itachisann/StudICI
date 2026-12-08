@@ -667,7 +667,7 @@ export default function AuleScreen() {
         }
       >
         {/* ── Periodo Didattico / Stato Sessione Esami (toccabile per aprire il Calendario Accademico) ── */}
-        {!academicStatus.isLecturesActiveToday ? (
+        {!academicStatus.isLecturesActiveToday && !academicStatus.activeLectureCycle ? (
           <View style={styles.centeredCardContainer}>
             <TouchableOpacity
               activeOpacity={0.78}
@@ -678,7 +678,9 @@ export default function AuleScreen() {
                   borderColor:
                     academicStatus.kind === 'exam_session'
                       ? 'rgba(245, 158, 11, 0.42)'
-                      : 'rgba(56, 189, 248, 0.38)',
+                      : academicStatus.isLongBreak
+                        ? 'rgba(45, 212, 191, 0.42)'
+                        : 'rgba(56, 189, 248, 0.38)',
                 },
               ]}
             >
@@ -689,14 +691,28 @@ export default function AuleScreen() {
                     backgroundColor:
                       academicStatus.kind === 'exam_session'
                         ? 'rgba(245, 158, 11, 0.2)'
-                        : 'rgba(56, 189, 248, 0.2)',
+                        : academicStatus.isLongBreak
+                          ? 'rgba(45, 212, 191, 0.2)'
+                          : 'rgba(56, 189, 248, 0.2)',
                   },
                 ]}
               >
                 <Ionicons
-                  name={academicStatus.kind === 'exam_session' ? 'school' : 'pause-circle'}
+                  name={
+                    academicStatus.kind === 'exam_session'
+                      ? 'school'
+                      : academicStatus.isLongBreak
+                        ? 'sunny'
+                        : 'pause-circle'
+                  }
                   size={16}
-                  color={academicStatus.kind === 'exam_session' ? '#f59e0b' : '#38bdf8'}
+                  color={
+                    academicStatus.kind === 'exam_session'
+                      ? '#f59e0b'
+                      : academicStatus.isLongBreak
+                        ? '#2dd4bf'
+                        : '#38bdf8'
+                  }
                 />
               </View>
               <View style={styles.semesterContent}>
@@ -705,7 +721,11 @@ export default function AuleScreen() {
                     styles.semesterTitle,
                     {
                       color:
-                        academicStatus.kind === 'exam_session' ? '#f59e0b' : '#38bdf8',
+                        academicStatus.kind === 'exam_session'
+                          ? '#f59e0b'
+                          : academicStatus.isLongBreak
+                            ? '#2dd4bf'
+                            : '#38bdf8',
                     },
                   ]}
                 >
@@ -737,9 +757,29 @@ export default function AuleScreen() {
               </View>
               <View style={styles.semesterContent}>
                 <Text style={[styles.semesterTitle, { color: theme.accent }]}>CALENDARIO ACCADEMICO</Text>
-                <Text style={styles.semesterValue} numberOfLines={2}>
+                <Text style={styles.semesterValue} numberOfLines={1}>
                   {lectureCycleBannerText}
                 </Text>
+                {academicStatus.todayBreakNote ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 }}>
+                    <Ionicons
+                      name={academicStatus.isLongBreak ? 'sunny' : 'pause-circle'}
+                      size={12.5}
+                      color={academicStatus.isLongBreak ? '#2dd4bf' : '#38bdf8'}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '600',
+                        color: academicStatus.isLongBreak ? '#2dd4bf' : '#38bdf8',
+                        flexShrink: 1,
+                      }}
+                      numberOfLines={1}
+                    >
+                      {academicStatus.todayBreakNote}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
               <Ionicons name="chevron-forward" size={15} color="#71717a" style={{ marginLeft: 6 }} />
             </TouchableOpacity>
@@ -1019,13 +1059,15 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.08)',
-    maxWidth: 195,
+    maxWidth: '100%',
   },
   subBadgeText: {
     color: '#e4e4e7',
     fontSize: 11.5,
+    lineHeight: 15,
     fontWeight: '600',
     letterSpacing: 0.1,
+    flexShrink: 1,
   },
   subBadgeMore: {
     paddingHorizontal: 10,

@@ -2,6 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Calendar from 'expo-calendar/legacy';
 import { Platform } from 'react-native';
 
+import { ensureManagedStrikeCalendar } from './appleCalendar';
+
 export const NOTES_STORAGE_KEY = 'studici_app_notes_v1';
 export const NOTES_TOMBSTONES_KEY = 'studici_app_notes_tombstones_v1';
 export const NOTES_MODIFIED_KEY = 'studici_app_notes_modified_at_v1';
@@ -24,9 +26,14 @@ export interface AppNote {
   createdAt: string;
   updatedAt: string;
   reminderEnabled: boolean;
-  reminderDate?: string; // ISO String (es. 2026-11-06T08:30:00.000Z)
+  reminderDate?: string; // ISO String principale (primo avviso, retrocompatibilità)
+  reminderDates?: string[]; // Tutte le date ISO degli avvisi (multi-avviso)
+  reminderTargetDateStr?: string; // YYYY-MM-DD del giorno evento su calendario Avvisi
+  reminderPreset?: string; // legacy/principale
+  reminderPresets?: string[]; // multi-avviso: es. ['0d', '1d'] o ['15m', '1h']
   notificationId?: string;
-  appleReminderId?: string; // ID del promemoria nativo Apple nell'app Promemoria di iOS
+  calendarEventId?: string; // ID evento nel calendario nativo "StudICI - Avvisi"
+  appleReminderId?: string; // Legacy: vecchio ID promemoria Apple
 }
 
 const notesListeners = new Set<() => void>();
@@ -161,6 +168,203 @@ export async function scheduleAppleReminder(note: AppNote): Promise<string | und
     return reminderId;
   } catch (err) {
     console.warn('Errore programmazione Apple Reminder:', err);
+    return undefined;
+  }
+}
+
+export async function deleteNoteCalendarEvent(calendarEventId?: string): Promise<void> {
+  if (!calendarEventId) return;
+  try {
+    const isAvailable = await Calendar.isAvailableAsync();
+    if (!isAvailable) return;
+    await Calendar.deleteEventAsync(calendarEventId, { futureEvents: false });
+  } catch {}
+}
+
+export async function getNoteCalendarEventStatus(
+  calendarEventId?: string
+): Promise<{ exists: boolean }> {
+  if (!calendarEventId) return { exists: false };
+  try {
+    const isAvailable = await Calendar.isAvailableAsync();
+    if (!isAvailable) return { exists: false };
+    const perms = await Calendar.getCalendarPermissionsAsync();
+    if (perms.status !== 'granted') return { exists: true };
+    const ev = await Calendar.getEventAsync(calendarEventId);
+    return { exists: Boolean(ev) };
+  } catch {
+    return { exists: false };
+  }
+}
+
+export async function scheduleNoteCalendarEvent(
+  note: AppNote
+): Promise<string | undefined> {
+  if (!note.reminderEnabled || !note.reminderDate) return undefined;
+
+  try {
+    const isAvailable = await Calendar.isAvailableAsync();
+    if (!isAvailable) return undefined;
+
+    let granted =
+      (await Calendar.getCalendarPermissionsAsync()).status === 'granted';
+    if (!granted) {
+      const req = await Calendar.requestCalendarPermissionsAsync();
+      granted = req.status === 'granted';
+    }
+    if (!granted) return undefined;
+
+    const rawIsos =
+      Array.isArray(note.reminderDates) && note.reminderDates.length > 0
+        ? note.reminderDates
+        : note.reminderDate
+        ? [note.reminderDate]
+        : [];
+    const validAlertDates = rawIsos
+      .map((iso) => new Date(iso))
+      .filter((d) => !isNaN(d.getTime()) && d.getTime() > Date.now() - 60 * 1000)
+      .sort((a, b) => a.getTime() - b.getTime());
+
+    if (validAlertDates.length === 0) {
+      return undefined;
+    }
+    const alertDate = validAlertDates[0];
+
+    const { targetCalendarId } = await ensureManagedStrikeCalendar();
+    if (!targetCalendarId) return undefined;
+
+    // Rimuovi eventuale evento precedente o vecchio Apple Reminder legacy
+    if (note.calendarEventId) {
+      await deleteNoteCalendarEvent(note.calendarEventId);
+    }
+    if (note.appleReminderId) {
+      await deleteAppleReminder(note.appleReminderId);
+    }
+
+    const title = note.title?.trim()
+      ? note.title.trim()
+      : note.targetType === 'lesson'
+      ? `Lezione: ${note.lessonSubject || 'Lezione'}`
+      : 'Nota StudICI';
+
+    let notesText = note.content || '';
+    if (note.targetType === 'lesson') {
+      const meta: string[] = [];
+      if (note.lessonSubject) meta.push(note.lessonSubject);
+      if (note.lessonTime) meta.push(note.lessonTime);
+      if (note.lessonRoom) {
+        meta.push(
+          note.lessonRoom.toLowerCase().startsWith('aula')
+            ? note.lessonRoom
+            : `Aula ${note.lessonRoom}`
+        );
+      }
+      notesText = `${meta.join(' • ')}${note.content ? `\n\n${note.content}` : ''}`;
+    }
+
+    const tz =
+      Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Rome';
+    const anchorStr = note.reminderTargetDateStr || note.dateStr;
+
+    if (note.targetType === 'day') {
+      const [y, m, d] = anchorStr
+        ? anchorStr.split('-').map(Number)
+        : [alertDate.getFullYear(), alertDate.getMonth() + 1, alertDate.getDate()];
+      const startOfDay = new Date(y, m - 1, d, 0, 0, 0, 0);
+      const endOfDay = new Date(y, m - 1, d + 1, 0, 0, 0, 0);
+      const uniqueOffsets = Array.from(
+        new Set(
+          validAlertDates.map((dt) =>
+            Math.round((dt.getTime() - startOfDay.getTime()) / 60_000)
+          )
+        )
+      ).sort((a, b) => a - b);
+
+      const eventId = await Calendar.createEventAsync(targetCalendarId, {
+        title,
+        notes: notesText,
+        startDate: startOfDay,
+        endDate: endOfDay,
+        allDay: true,
+        timeZone: tz,
+        alarms: uniqueOffsets.map((relativeOffset) => ({ relativeOffset })),
+      });
+      return eventId;
+    }
+
+    // Nota associata a una lezione: evento orario ancorato alla lezione con avviso anticipato
+    const [y, m, d] = anchorStr
+      ? anchorStr.split('-').map(Number)
+      : [alertDate.getFullYear(), alertDate.getMonth() + 1, alertDate.getDate()];
+
+    let lessonStart = new Date(alertDate.getTime());
+    let lessonEnd = new Date(alertDate.getTime() + 60 * 60 * 1000);
+    if (note.lessonTime) {
+      const parts = note.lessonTime.split('-').map((s) => s.trim());
+      const startMatch = (parts[0] || '').match(/(\d{1,2}):(\d{2})/);
+      if (startMatch) {
+        lessonStart = new Date(
+          y,
+          m - 1,
+          d,
+          parseInt(startMatch[1], 10),
+          parseInt(startMatch[2], 10),
+          0,
+          0
+        );
+        const endMatch = (parts[1] || '').match(/(\d{1,2}):(\d{2})/);
+        if (endMatch) {
+          lessonEnd = new Date(
+            y,
+            m - 1,
+            d,
+            parseInt(endMatch[1], 10),
+            parseInt(endMatch[2], 10),
+            0,
+            0
+          );
+          if (lessonEnd.getTime() <= lessonStart.getTime()) {
+            lessonEnd = new Date(lessonStart.getTime() + 60 * 60 * 1000);
+          }
+        } else {
+          lessonEnd = new Date(lessonStart.getTime() + 60 * 60 * 1000);
+        }
+      }
+    }
+
+    const alarms: Calendar.Alarm[] = [];
+    const seenAlarmKeys = new Set<string>();
+    for (const dt of validAlertDates) {
+      const relMin = Math.round((dt.getTime() - lessonStart.getTime()) / 60_000);
+      if (relMin <= 0) {
+        const key = `rel_${relMin}`;
+        if (!seenAlarmKeys.has(key)) {
+          seenAlarmKeys.add(key);
+          alarms.push({ relativeOffset: relMin });
+        }
+      } else {
+        const iso = dt.toISOString();
+        const key = `abs_${iso}`;
+        if (!seenAlarmKeys.has(key)) {
+          seenAlarmKeys.add(key);
+          alarms.push({ absoluteDate: iso });
+        }
+      }
+    }
+
+    const eventId = await Calendar.createEventAsync(targetCalendarId, {
+      title,
+      notes: notesText,
+      location: note.lessonRoom || undefined,
+      startDate: lessonStart,
+      endDate: lessonEnd,
+      allDay: false,
+      timeZone: tz,
+      alarms,
+    });
+    return eventId;
+  } catch (err) {
+    console.warn('Errore programmazione evento calendario Avvisi per nota:', err);
     return undefined;
   }
 }
@@ -361,8 +565,20 @@ export async function saveNote(
     const existingIndex = allNotes.findIndex((n) => n.id === noteData.id);
     if (existingIndex >= 0) {
       const existing = allNotes[existingIndex];
-      // Se c'era un promemoria Apple e l'orario o lo switch è cambiato, cancellalo prima
-      if (existing.appleReminderId && (!noteData.reminderEnabled || existing.reminderDate !== noteData.reminderDate)) {
+      // Se c'era un evento calendario o vecchio promemoria Apple e qualcosa è cambiato, rimuovilo prima
+      if (
+        existing.calendarEventId &&
+        (!noteData.reminderEnabled ||
+          existing.reminderDate !== noteData.reminderDate ||
+          JSON.stringify(existing.reminderDates || []) !==
+            JSON.stringify(noteData.reminderDates || []) ||
+          existing.reminderTargetDateStr !== noteData.reminderTargetDateStr ||
+          existing.title !== noteData.title ||
+          existing.content !== noteData.content)
+      ) {
+        await deleteNoteCalendarEvent(existing.calendarEventId);
+      }
+      if (existing.appleReminderId) {
         await deleteAppleReminder(existing.appleReminderId);
       }
       finalNote = {
@@ -370,12 +586,13 @@ export async function saveNote(
         ...enrichedData,
         id: existing.id,
         updatedAt: nowIso,
+        appleReminderId: undefined,
       };
-      // Programma promemoria nativo Apple se attivo
+      // Programma evento nel calendario "StudICI - Avvisi" se attivo
       if (finalNote.reminderEnabled && finalNote.reminderDate) {
-        finalNote.appleReminderId = await scheduleAppleReminder(finalNote);
+        finalNote.calendarEventId = await scheduleNoteCalendarEvent(finalNote);
       } else {
-        finalNote.appleReminderId = undefined;
+        finalNote.calendarEventId = undefined;
       }
       allNotes[existingIndex] = finalNote;
     } else {
@@ -386,7 +603,7 @@ export async function saveNote(
         updatedAt: nowIso,
       };
       if (finalNote.reminderEnabled && finalNote.reminderDate) {
-        finalNote.appleReminderId = await scheduleAppleReminder(finalNote);
+        finalNote.calendarEventId = await scheduleNoteCalendarEvent(finalNote);
       }
       allNotes.unshift(finalNote);
     }
@@ -398,7 +615,7 @@ export async function saveNote(
       updatedAt: nowIso,
     };
     if (finalNote.reminderEnabled && finalNote.reminderDate) {
-      finalNote.appleReminderId = await scheduleAppleReminder(finalNote);
+      finalNote.calendarEventId = await scheduleNoteCalendarEvent(finalNote);
     }
     allNotes.unshift(finalNote);
   }
@@ -416,6 +633,9 @@ export async function deleteNote(noteId: string): Promise<boolean> {
   try {
     const allNotes = await getNotes();
     const target = allNotes.find((n) => n.id === noteId);
+    if (target?.calendarEventId) {
+      await deleteNoteCalendarEvent(target.calendarEventId);
+    }
     if (target?.appleReminderId) {
       await deleteAppleReminder(target.appleReminderId);
     }
@@ -446,6 +666,18 @@ export async function toggleNoteCompleted(noteId: string): Promise<boolean> {
     allNotes[index].isCompleted = !allNotes[index].isCompleted;
     allNotes[index].updatedAt = new Date().toISOString();
     const target = allNotes[index];
+
+    if (target.isCompleted) {
+      if (target.calendarEventId) {
+        await deleteNoteCalendarEvent(target.calendarEventId);
+        target.calendarEventId = undefined;
+      }
+    } else if (target.reminderEnabled && target.reminderDate) {
+      const dt = new Date(target.reminderDate);
+      if (!isNaN(dt.getTime()) && dt.getTime() > Date.now()) {
+        target.calendarEventId = await scheduleNoteCalendarEvent(target);
+      }
+    }
 
     if (Platform.OS === 'ios' && target.appleReminderId) {
       try {

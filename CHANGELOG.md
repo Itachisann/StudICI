@@ -5,6 +5,16 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.3
+
+### Rate, Contributi e Calendario Avvisi
+- **Gestione dinamica rate e contributi Sapienza (`tuitionFees.ts`, `TuitionFeesModal.tsx`, `settings.tsx`)**: aggiunta nel Profilo la sezione **Rate e contributi** che estrae automaticamente da `uniroma1.it/it/pagina/contributi-e-agevolazioni` anno accademico, 1ª/2ª/3ª rata (gestendo eventuali proroghe), verifica ISEE su Infostud, termine di regolarizzazione, sanzioni per ritardo e guide opzionali su agevolazioni ed esoneri. Permette di segnare i pagamenti effettuati con barra di avanzamento e impostare multi-avvisi (di default 1 e 2 giorni prima sulle rate future non pagate) con i 4 preset tutto il giorno di Apple Calendario (`Giorno stesso`, `1 giorno prima`, `2 giorni prima`, `1 settimana prima`).
+- **Calendario unificato `StudICI - Avvisi` e multi-avviso su Note (`appleCalendar.ts`, `notesStorage.ts`, `NoteEditModal.tsx`)**: rinominato il calendario gestito da `StudICI - Scioperi` a `StudICI - Avvisi` (con migrazione automatica in-place per i calendari esistenti) unificando gli avvisi di scioperi, rate e note. In `NoteEditModal.tsx` e `notesStorage.ts` gli avvisi delle note vengono ora sincronizzati sul calendario `StudICI - Avvisi` con supporto al multi-avviso: le note `Giorno intero` usano i 4 preset tutto il giorno senza orario, mentre le note `Lezione` mantengono i preset orari ancorati alla lezione.
+
+### Calendario Accademico, Avvio e Aule
+- **Pre-idratazione all'avvio, banner compatto e chiusure multi-giorno (`academicCalendar.ts`, `tuitionFees.ts`, `StartupCheckScreen.tsx`, `_layout.tsx`, `index.tsx`, `aule.tsx`, `AcademicCalendarModal.tsx`)**: aggiunti `warmAcademicCalendarFromCache()` e `warmTuitionFromCache()` durante lo startup per eliminare il ritardo di comparsa all'apertura. Il banner `CALENDARIO ACCADEMICO` in `Orari` e `Aule` mostra sempre il periodo didattico corrente in formato compatto (`1° Semestre · GG/MM/AAAA – GG/MM/AAAA`) con sotto l'eventuale festività o chiusura del giorno (`Oggi: ...`). Le chiusure prolungate (Natale, Pasqua, chiusura estiva) usano una colorazione distinta (`#2dd4bf`) dalle singole festività (`#38bdf8`) sia nei banner sia in `AcademicCalendarModal.tsx`.
+- **Tag materie in `Aule` (`aule.tsx`)**: rimosso il limite fisso di larghezza (`maxWidth: 195`) sulle pillole delle materie così ogni materia utilizza fino all'intera larghezza della riga andando sulla riga successiva se non entra affiancata, e tronca solo oltre la riga piena.
+
 ## 3.0.2
 
 [Aggiornamento obbligatorio]

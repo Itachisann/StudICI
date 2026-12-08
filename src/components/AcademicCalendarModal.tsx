@@ -106,7 +106,9 @@ export const AcademicCalendarModal: React.FC<AcademicCalendarModalProps> = ({
     status.kind === 'exam_session'
       ? '#f59e0b'
       : status.kind === 'suspension' || status.kind === 'holiday_break'
-        ? '#38bdf8'
+        ? status.isLongBreak
+          ? '#2dd4bf'
+          : '#38bdf8'
         : theme.accent;
 
   const heroIcon: keyof typeof Ionicons.glyphMap =
@@ -191,7 +193,7 @@ export const AcademicCalendarModal: React.FC<AcademicCalendarModalProps> = ({
     <NativeSheetModal
       visible={visible}
       onClose={onClose}
-      title="Calendario Accademico"
+      title="Calendario accademico"
       backgroundColor={UNIFORM_MODAL_BG}
     >
       <View collapsable={false} style={styles.container}>
@@ -332,12 +334,17 @@ export const AcademicCalendarModal: React.FC<AcademicCalendarModalProps> = ({
                     const connectedNext = next
                       ? diffDaysIso(p.endDate, next.startDate) <= 1
                       : false;
+                    const isLongClosure = p.startDate !== p.endDate;
                     return renderPeriodRow(
                       p,
                       i,
                       closuresAndHolidays.length,
-                      p.isHoliday ? 'sparkles-outline' : 'sunny-outline',
-                      '#38bdf8',
+                      isLongClosure
+                        ? 'sunny-outline'
+                        : p.isHoliday
+                          ? 'sparkles-outline'
+                          : 'sunny-outline',
+                      isLongClosure ? '#2dd4bf' : '#38bdf8',
                       { connectedPrev, connectedNext }
                     );
                   })}
@@ -562,9 +569,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    marginTop: 20,
-    paddingVertical: 12,
-    borderRadius: CARD_RADIUS.card,
+    marginTop: 22,
+    paddingVertical: 13,
+    borderRadius: 999,
     backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderWidth: 1,
     borderColor: UNIFORM_MODAL_CARD_BORDER,

@@ -156,7 +156,8 @@ export const DEFAULT_LESSONS_CALENDAR_TITLE = "StudICI - Lezioni Sapienza";
 export const DEFAULT_TRAIN_UNIFIED_CALENDAR_TITLE = "StudICI - Treni";
 export const DEFAULT_TRAIN_OUTBOUND_CALENDAR_TITLE = "StudICI - Treni andata";
 export const DEFAULT_TRAIN_RETURN_CALENDAR_TITLE = "StudICI - Treni ritorno";
-export const DEFAULT_STRIKES_CALENDAR_TITLE = "StudICI - Scioperi";
+export const LEGACY_STRIKES_CALENDAR_TITLE = "StudICI - Scioperi";
+export const DEFAULT_STRIKES_CALENDAR_TITLE = "StudICI - Avvisi";
 export const DEFAULT_TRAIN_CALENDAR_TITLE = DEFAULT_TRAIN_UNIFIED_CALENDAR_TITLE;
 export const DEFAULT_CALENDAR_TITLE = DEFAULT_LESSONS_CALENDAR_TITLE;
 
@@ -884,6 +885,11 @@ export async function getCalendarTitle(
     } else if (type === "strikes") {
       key = STRIKES_CALENDAR_NAME_KEY;
       defaultTitle = DEFAULT_STRIKES_CALENDAR_TITLE;
+      const val = await AsyncStorage.getItem(key);
+      if (val && val.trim() === LEGACY_STRIKES_CALENDAR_TITLE) {
+        return defaultTitle;
+      }
+      return val && val.trim() ? val.trim() : defaultTitle;
     }
 
     const val = await AsyncStorage.getItem(key);
@@ -1147,7 +1153,10 @@ async function findManagedAppleCalendar(
   } else if (type === "strikes") {
     idKey = STRIKES_CALENDAR_ID_KEY;
     internalNames = ["studici_strikes"];
-    defaultTitles = [DEFAULT_STRIKES_CALENDAR_TITLE];
+    defaultTitles = [
+      DEFAULT_STRIKES_CALENDAR_TITLE,
+      LEGACY_STRIKES_CALENDAR_TITLE,
+    ];
   }
 
   const [storedId, fallbackId, savedTitle] = await Promise.all([
@@ -1346,7 +1355,9 @@ async function _pullExternalChangesInternal(
           await AsyncStorage.setItem(TRAIN_CALENDAR_NAME_KEY, calTitle);
           await patchSavedFingerprintTitle(TRAIN_CALENDAR_SCHEDULE_HASH_KEY, "t", calTitle);
         } else if (type === "strikes") {
-          await AsyncStorage.setItem(STRIKES_CALENDAR_NAME_KEY, calTitle);
+          if (calTitle !== LEGACY_STRIKES_CALENDAR_TITLE) {
+            await AsyncStorage.setItem(STRIKES_CALENDAR_NAME_KEY, calTitle);
+          }
         } else {
           await AsyncStorage.setItem(TRAIN_RETURN_CALENDAR_NAME_KEY, calTitle);
           await patchSavedFingerprintTitle(
@@ -1701,7 +1712,8 @@ export async function deleteStudICICalendar(
           (c.id === storedStrikeId ||
             c.name === "studici_strikes" ||
             c.title === strikeTitle ||
-            c.title === DEFAULT_STRIKES_CALENDAR_TITLE),
+            c.title === DEFAULT_STRIKES_CALENDAR_TITLE ||
+            c.title === LEGACY_STRIKES_CALENDAR_TITLE),
       );
       for (const cal of matchingStrikes) {
         try {
@@ -1718,11 +1730,11 @@ export async function deleteStudICICalendar(
 
     const label =
       target === "all"
-        ? "I calendari StudICI (Lezioni, Treni e Scioperi) sono stati rimossi"
+        ? "I calendari StudICI (Lezioni, Treni e Avvisi) sono stati rimossi"
         : target === "lessons"
           ? "Il calendario Lezioni è stato rimosso"
           : target === "strikes"
-            ? "Il calendario Scioperi è stato rimosso"
+            ? "Il calendario Avvisi è stato rimosso"
             : "I calendari dei treni sono stati rimossi";
 
     return {
@@ -1819,6 +1831,27 @@ export async function ensureManagedStrikeCalendar(
       skipClearEvents: true,
       prefetchedCalendars: preCalendars.length > 0 ? preCalendars : undefined,
     });
+
+    // Migra automaticamente l'eventuale calendario nativo ancora chiamato "StudICI - Scioperi" -> "StudICI - Avvisi"
+    const existingStrikeCal = preCalendars.find((c) => c.id === calendarId);
+    if (
+      existingStrikeCal &&
+      existingStrikeCal.title?.trim() === LEGACY_STRIKES_CALENDAR_TITLE &&
+      activeTitle !== LEGACY_STRIKES_CALENDAR_TITLE
+    ) {
+      try {
+        if (Platform.OS === "ios" && StudICIAlarms?.updateEventCalendarMetadata) {
+          await StudICIAlarms.updateEventCalendarMetadata(
+            calendarId,
+            activeTitle,
+            null,
+          );
+        } else {
+          await Calendar.updateCalendarAsync(calendarId, { title: activeTitle });
+        }
+        await AsyncStorage.setItem(STRIKES_CALENDAR_NAME_KEY, activeTitle);
+      } catch {}
+    }
 
     const writableCalendarIds = Array.from(
       new Set(

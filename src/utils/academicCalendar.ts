@@ -48,6 +48,9 @@ export interface AcademicPeriodStatus {
   shortBadge: string;
   dateRangeLabel: string;
   activePeriod?: DateRangePeriod;
+  activeLectureCycle?: DateRangePeriod;
+  todayBreakNote?: string;
+  isLongBreak?: boolean;
   activeExtraordinary?: DateRangePeriod;
   nextPeriod?: {
     kind: 'lectures' | 'exam_session';
@@ -1155,11 +1158,16 @@ export function getAcademicPeriodStatus(
     }
   }
 
+  const activeLectureToday = calendar.lectures.find(
+    (p) => todayIso >= p.startDate && todayIso <= p.endDate
+  );
+
   // 1. Sospensione didattica ufficiale (es. Pasqua)
   const activeSuspension = calendar.suspensions.find(
     (s) => todayIso >= s.startDate && todayIso <= s.endDate
   );
   if (activeSuspension) {
+    const isMultiDay = activeSuspension.startDate !== activeSuspension.endDate;
     return {
       kind: 'suspension',
       isLecturesActiveToday: false,
@@ -1167,6 +1175,9 @@ export function getAcademicPeriodStatus(
       shortBadge: 'Sospensione',
       dateRangeLabel: `${formatIsoDateShort(activeSuspension.startDate)} – ${formatIsoDateShort(activeSuspension.endDate)}`,
       activePeriod: activeSuspension,
+      activeLectureCycle: activeLectureToday,
+      todayBreakNote: `Oggi: ${activeSuspension.label}`,
+      isLongBreak: isMultiDay,
       activeExtraordinary,
       nextPeriod,
       scheduleRelation,
@@ -1182,13 +1193,19 @@ export function getAcademicPeriodStatus(
     (h) => todayIso >= h.startDate && todayIso <= h.endDate
   );
   if (activeHoliday) {
+    const isMultiDay = activeHoliday.startDate !== activeHoliday.endDate;
     return {
       kind: 'holiday_break',
       isLecturesActiveToday: false,
       title: activeHoliday.label,
       shortBadge: 'Festivo',
-      dateRangeLabel: formatIsoDateShort(activeHoliday.startDate),
+      dateRangeLabel: isMultiDay
+        ? `${formatIsoDateShort(activeHoliday.startDate)} – ${formatIsoDateShort(activeHoliday.endDate)}`
+        : formatIsoDateShort(activeHoliday.startDate),
       activePeriod: activeHoliday,
+      activeLectureCycle: activeLectureToday,
+      todayBreakNote: `Oggi: ${activeHoliday.label}`,
+      isLongBreak: isMultiDay,
       activeExtraordinary,
       nextPeriod,
       scheduleRelation,
@@ -1200,9 +1217,7 @@ export function getAcademicPeriodStatus(
   }
 
   // 3. Ciclo di lezioni attivo
-  const activeLecture = calendar.lectures.find(
-    (p) => todayIso >= p.startDate && todayIso <= p.endDate
-  );
+  const activeLecture = activeLectureToday;
   if (activeLecture) {
     return {
       kind: 'lectures',
@@ -1260,6 +1275,7 @@ export function getAcademicPeriodStatus(
     dateRangeLabel: nextPeriod
       ? `${nextPeriod.label} dal ${nextPeriod.startDisplay}`
       : '',
+    isLongBreak: true,
     activeExtraordinary,
     nextPeriod,
     scheduleRelation,
@@ -1291,12 +1307,31 @@ export function getCurrentLectureCycle(
 }
 
 /**
- * Formatta un ciclo di lezioni nel formato standard della card "CALENDARIO DIDATTICO":
- * es. "1° Semestre · Lezioni dal 24/09/2026 al 22/12/2026".
+ * Formatta un ciclo di lezioni nel formato compatto della card "CALENDARIO ACCADEMICO":
+ * es. "1° Semestre · 21/09/2026 – 18/12/2026".
  */
 export function formatLectureCycleBannerText(cycle: DateRangePeriod | null): string {
   if (!cycle) return '';
-  return `${cycle.label} · Lezioni dal ${formatIsoDateSlash(cycle.startDate)} al ${formatIsoDateSlash(cycle.endDate)}`;
+  return `${cycle.label} · ${formatIsoDateSlash(cycle.startDate)} – ${formatIsoDateSlash(cycle.endDate)}`;
+}
+
+/**
+ * Pre-idrata in RAM la cache locale del calendario accademico (0 byte di rete)
+ * per evitare ritardi di comparsa all'apertura di Orari/Aule.
+ */
+export async function warmAcademicCalendarFromCache(): Promise<AcademicCalendarData | null> {
+  if (memoryCalendarCache) return memoryCalendarCache;
+  try {
+    const raw = await AsyncStorage.getItem(CALENDAR_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as AcademicCalendarData;
+      if (parsed && Array.isArray(parsed.lectures) && parsed.lectures.length > 0) {
+        memoryCalendarCache = parsed;
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
 }
 
 /**
