@@ -20,6 +20,8 @@ import { getAttendanceRecords } from '../utils/attendance';
 import { getManualEvents } from '../utils/manualEvents';
 import { getExcludedLessons } from '../utils/excludedLessons';
 import { getNotes } from '../utils/notesStorage';
+import { fetchAcademicCalendar, warmAcademicCalendarFromCache } from '../utils/academicCalendar';
+import { fetchTuitionFees, warmTuitionFromCache } from '../utils/tuitionFees';
 import { refreshCommuterAlarmsInBackground } from '../utils/alarmSync';
 import {
   invalidateViaggioStartupSnapshot,
@@ -130,7 +132,12 @@ export function StartupCheckScreen({
           getAttendanceRecords(degreeUrl),
           getExcludedLessons(degreeUrl),
           getNotes(),
+          warmAcademicCalendarFromCache(),
+          warmTuitionFromCache(),
         ]);
+        // Avvia refresh silenzioso di calendario accademico e rate in background se la cache è scaduta
+        fetchAcademicCalendar().catch(() => {});
+        fetchTuitionFees().catch(() => {});
 
         // Controllo simultaneo di aggiornamenti app obbligatori e orario lezioni
         const [appUpdateRes, courseUpdateRes] = await Promise.allSettled([

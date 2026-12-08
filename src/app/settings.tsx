@@ -63,9 +63,20 @@ import { NotesRegistryModal } from "../components/NotesRegistryModal";
 import { PastAttendanceModal } from "../components/PastAttendanceModal";
 import { StudentInfoModal } from "../components/StudentInfoModal";
 import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
+import { TuitionFeesModal } from "../components/TuitionFeesModal";
 import { parseTabHierarchy } from "../components/YearChannelSelector";
 import { CommuterConfig } from "../types/commuter";
 import { FriendsSnapshot } from "../types/commuterRoom";
+import {
+  fetchTuitionFees,
+  getCachedTuitionFeesSync,
+  getCachedTuitionUserStateSync,
+  getTuitionSummary,
+  loadTuitionUserState,
+  subscribeToTuitionStateChanges,
+  TuitionFeesData,
+  TuitionUserStateMap,
+} from "../utils/tuitionFees";
 import {
   ensureMyFriendProfile,
   getCachedFriendsSnapshotSync,
@@ -556,6 +567,43 @@ export default function ProfiloScreen() {
     degreesLengthRef.current = degrees.length;
   }, [degrees.length]);
   const [courseModalVisible, setCourseModalVisible] = useState(false);
+  const [tuitionModalVisible, setTuitionModalVisible] = useState(false);
+  const [tuitionData, setTuitionData] = useState<TuitionFeesData | null>(() =>
+    getCachedTuitionFeesSync(),
+  );
+  const [tuitionUserState, setTuitionUserState] = useState<TuitionUserStateMap>(
+    () => getCachedTuitionUserStateSync() || {},
+  );
+
+  useEffect(() => {
+    let active = true;
+    fetchTuitionFees()
+      .then((res) => {
+        if (active && res) setTuitionData(res);
+      })
+      .catch(() => {});
+    loadTuitionUserState()
+      .then((st) => {
+        if (active) setTuitionUserState(st);
+      })
+      .catch(() => {});
+    const unsub = subscribeToTuitionStateChanges(() => {
+      loadTuitionUserState()
+        .then((st) => {
+          if (active) setTuitionUserState(st);
+        })
+        .catch(() => {});
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  const tuitionSummary = useMemo(
+    () => getTuitionSummary(tuitionData, tuitionUserState),
+    [tuitionData, tuitionUserState],
+  );
   const [channelModalVisible, setChannelModalVisible] = useState(false);
   const [selectedTabForSpecifiche, setSelectedTabForSpecifiche] =
     useState<Tab | null>(null);
@@ -3431,6 +3479,87 @@ export default function ProfiloScreen() {
         </View>
         <Text style={styles.sectionFooter}>Salva i tuoi dati.</Text>
 
+        {/* Gruppo: RATE E CONTRIBUTI */}
+        <Text style={styles.sectionHeader}>RATE E CONTRIBUTI</Text>
+        <View style={styles.groupedCard}>
+          <TouchableOpacity
+            style={styles.tableRow}
+            activeOpacity={0.7}
+            onPress={() => setTuitionModalVisible(true)}
+          >
+            <View
+              style={[
+                styles.iconBox,
+                {
+                  backgroundColor:
+                    tuitionSummary.badgeTone === "success"
+                      ? "rgba(16, 185, 129, 0.16)"
+                      : tuitionSummary.badgeTone === "danger"
+                        ? "rgba(239, 68, 68, 0.16)"
+                        : tuitionSummary.badgeTone === "warning"
+                          ? "rgba(245, 158, 11, 0.16)"
+                          : theme.subtle,
+                  borderColor:
+                    tuitionSummary.badgeTone === "success"
+                      ? "rgba(16, 185, 129, 0.35)"
+                      : tuitionSummary.badgeTone === "danger"
+                        ? "rgba(239, 68, 68, 0.35)"
+                        : tuitionSummary.badgeTone === "warning"
+                          ? "rgba(245, 158, 11, 0.35)"
+                          : theme.border,
+                },
+              ]}
+            >
+              <Ionicons
+                name="wallet-outline"
+                size={17}
+                color={
+                  tuitionSummary.badgeTone === "success"
+                    ? "#34d399"
+                    : tuitionSummary.badgeTone === "danger"
+                      ? "#f87171"
+                      : tuitionSummary.badgeTone === "warning"
+                        ? "#fbbf24"
+                        : theme.accent
+                }
+              />
+            </View>
+            <View style={{ flex: 1, marginRight: 8 }}>
+              <Text style={styles.rowTitle}>Rate e pagamenti</Text>
+              <Text style={styles.docRowSubtitle} numberOfLines={1}>
+                {tuitionSummary.subtitle}
+              </Text>
+            </View>
+            {tuitionSummary.badgeText ? (
+              <Text
+                style={[
+                  styles.rowDetail,
+                  {
+                    fontSize: 12.5,
+                    fontWeight: "600",
+                    color:
+                      tuitionSummary.badgeTone === "success"
+                        ? "#34d399"
+                        : tuitionSummary.badgeTone === "danger"
+                          ? "#f87171"
+                          : tuitionSummary.badgeTone === "warning"
+                            ? "#fbbf24"
+                            : theme.accent,
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                {tuitionSummary.badgeText}
+              </Text>
+            ) : null}
+            <Ionicons name="chevron-forward" size={15} color="#48484a" />
+          </TouchableOpacity>
+        </View>
+        <Text style={styles.sectionFooter}>
+          Scadenze rate, verifica ISEE, avvisi e agevolazioni ufficiali
+          Sapienza.
+        </Text>
+
         {/* Gruppo Unificato: PROMEMORIA, DOCUMENTI E LINK */}
         <Text style={styles.sectionHeader}>Documenti salvati</Text>
         <View style={styles.groupedCard}>
@@ -6132,6 +6261,17 @@ export default function ProfiloScreen() {
           </KeyboardAvoidingView>
         </View>
       </NativeSheetModal>
+      )}
+
+      {tuitionModalVisible && (
+        <TuitionFeesModal
+          visible={tuitionModalVisible}
+          onClose={() => setTuitionModalVisible(false)}
+          data={tuitionData}
+          userState={tuitionUserState}
+          onDataUpdated={setTuitionData}
+          onUserStateUpdated={setTuitionUserState}
+        />
       )}
 
       {studentModalVisible && (

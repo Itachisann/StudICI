@@ -13,6 +13,8 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import * as Linking from 'expo-linking';
 import { linkDeviceWithCode, subscribeToAppReset, subscribeToLiveSync } from '@/utils/cloudSync';
 import { subscribeToDegreeChanges, warmCourseStartupData } from '@/utils/scraper';
+import { warmAcademicCalendarFromCache } from '@/utils/academicCalendar';
+import { warmTuitionFromCache } from '@/utils/tuitionFees';
 import { refreshCommuterAlarmsInBackground } from '@/utils/alarmSync';
 import { pullExternalAppleCalendarChanges } from '@/utils/appleCalendar';
 import { prefetchViaggioStartupData } from '@/utils/commuterOptimizer';
@@ -110,7 +112,11 @@ function AppLayoutContent() {
       const url = await AsyncStorage.getItem('selectedDegreeUrl');
       const name = await AsyncStorage.getItem('selectedDegreeName');
       if (url) {
-        await warmCourseStartupData(url).catch(() => {});
+        await Promise.allSettled([
+          warmCourseStartupData(url),
+          warmAcademicCalendarFromCache(),
+          warmTuitionFromCache(),
+        ]);
       }
       setStartupCheckDone(true); // L'onboarding ha appena scaricato tutto al 100%
       setDegreeUrl(url);

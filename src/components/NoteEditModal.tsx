@@ -26,6 +26,7 @@ import {
   AppNote,
   deleteNote,
   getAppleReminderStatus,
+  getNoteCalendarEventStatus,
   NoteTargetType,
   saveNote,
 } from '../utils/notesStorage';
@@ -46,15 +47,12 @@ const LESSON_REMINDER_PRESETS = [
   { id: 'custom', label: 'Orario' },
 ];
 
+// 4 preset nativi Apple Calendario per eventi "Tutto il giorno" (ore 09:00)
 const DAY_REMINDER_PRESETS = [
-  { id: '15m', label: '-15 min' },
-  { id: '30m', label: '-30 min' },
-  { id: '1h', label: '-1 ora' },
-  { id: '2h', label: '-2 ore' },
-  { id: '4h', label: '-4 ore' },
-  { id: '12h', label: '-12 ore' },
-  { id: '1d', label: '-1 giorno' },
-  { id: 'custom', label: 'Orario' },
+  { id: '0d', label: 'Giorno stesso' },
+  { id: '1d', label: '1 giorno prima' },
+  { id: '2d', label: '2 giorni prima' },
+  { id: '7d', label: '1 settimana prima' },
 ];
 
 export interface NoteEditModalProps {
@@ -212,6 +210,13 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
 
   // Data di riferimento per il promemoria: permette di impostare promemoria anche per settimane future
   const [reminderTargetDate, setReminderTargetDate] = useState<Date>(() => {
+    if (noteToEdit?.reminderTargetDateStr) {
+      try {
+        const [y, m, d] = noteToEdit.reminderTargetDateStr.split('-').map(Number);
+        const dt = new Date(y, m - 1, d);
+        if (!isNaN(dt.getTime())) return dt;
+      } catch {}
+    }
     if (noteToEdit?.reminderDate) {
       try {
         const d = new Date(noteToEdit.reminderDate);
@@ -239,11 +244,27 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
     return new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffDays);
   });
 
-  // Promemoria
+  // Avvisi (supporto multi-avviso)
   const [reminderEnabled, setReminderEnabled] = useState(() => Boolean(noteToEdit?.reminderEnabled));
-  const [reminderPreset, setReminderPreset] = useState<string>(() => {
-    if (noteToEdit?.reminderDate) return 'custom';
-    return '15m';
+  const [reminderPresets, setReminderPresets] = useState<string[]>(() => {
+    const initialType: NoteTargetType = noteToEdit
+      ? noteToEdit.targetType
+      : initialDay
+      ? 'day'
+      : 'lesson';
+    const validIds = (
+      initialType === 'lesson' ? LESSON_REMINDER_PRESETS : DAY_REMINDER_PRESETS
+    ).map((p) => p.id);
+    if (Array.isArray(noteToEdit?.reminderPresets) && noteToEdit.reminderPresets.length > 0) {
+      const filtered = noteToEdit.reminderPresets.filter((id) => validIds.includes(id));
+      if (filtered.length > 0) return filtered;
+    }
+    if (noteToEdit?.reminderPreset && validIds.includes(noteToEdit.reminderPreset)) {
+      return [noteToEdit.reminderPreset];
+    }
+    if (initialType === 'day') return ['0d'];
+    if (noteToEdit?.reminderDate) return ['custom'];
+    return ['15m'];
   });
   const [customTimeDate, setCustomTimeDate] = useState<Date>(() => {
     if (noteToEdit?.reminderDate) {
@@ -262,14 +283,21 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
     setReminderEnabled(val);
   };
 
-  const selectPreset = (presetId: string) => {
+  const togglePreset = (presetId: string) => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setReminderPreset(presetId);
+    setReminderPresets((prev) => {
+      if (prev.includes(presetId)) {
+        if (prev.length <= 1) return prev; // mantiene almeno un avviso selezionato
+        return prev.filter((id) => id !== presetId);
+      }
+      return [...prev, presetId];
+    });
   };
 
   const selectTargetType = (type: NoteTargetType) => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setTargetType(type);
+    setReminderPresets(type === 'day' ? ['0d'] : ['15m']);
   };
 
   const handleReminderDateChange = (event: DateTimePickerChangeEvent, selectedDate?: Date) => {
@@ -296,88 +324,84 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
     }
   };
 
-  // Se il promemoria nativo Apple è stato eliminato dall'app Promemoria, disattiva il toggle
+  // Se l'evento calendario o il vecchio promemoria Apple è stato eliminato esternamente, disattiva il toggle
   useEffect(() => {
-    if (visible && noteToEdit?.appleReminderId) {
+    if (!visible) return;
+    if (noteToEdit?.calendarEventId) {
+      getNoteCalendarEventStatus(noteToEdit.calendarEventId).then((status) => {
+        if (!status.exists) {
+          setReminderEnabled(false);
+        }
+      });
+    } else if (noteToEdit?.appleReminderId) {
       getAppleReminderStatus(noteToEdit.appleReminderId).then((status) => {
         if (!status.exists) {
           setReminderEnabled(false);
         }
       });
     }
-  }, [visible, noteToEdit?.appleReminderId]);
+  }, [visible, noteToEdit?.calendarEventId, noteToEdit?.appleReminderId]);
 
-  // Calcola la data/ora esatta del promemoria in base alla data target e al preset scelto
-  const computeReminderDateIso = useCallback((): string | undefined => {
-    if (!reminderEnabled) return undefined;
+  // Calcola tutte le date/ore degli avvisi selezionati (multi-avviso)
+  const computeReminderDatesIso = useCallback((): string[] => {
+    if (!reminderEnabled || reminderPresets.length === 0) return [];
 
     const year = reminderTargetDate.getFullYear();
     const month = reminderTargetDate.getMonth();
     const day = reminderTargetDate.getDate();
 
-    if (targetType === 'lesson') {
-      const startTimeStr = (lessonTime.split('-')[0] || '').trim();
-      let lessonH = 8;
-      let lessonM = 30;
-      if (startTimeStr.includes(':')) {
-        const [h, m] = startTimeStr.split(':').map(Number);
-        if (!isNaN(h)) lessonH = h;
-        if (!isNaN(m)) lessonM = m;
-      }
-
-      const targetD = new Date(year, month, day, lessonH, lessonM, 0, 0);
-
-      switch (reminderPreset) {
-        case '15m':
-          return new Date(targetD.getTime() - 15 * 60 * 1000).toISOString();
-        case '30m':
-          return new Date(targetD.getTime() - 30 * 60 * 1000).toISOString();
-        case '1h':
-          return new Date(targetD.getTime() - 60 * 60 * 1000).toISOString();
-        case '2h':
-          return new Date(targetD.getTime() - 2 * 60 * 60 * 1000).toISOString();
-        case '4h':
-          return new Date(targetD.getTime() - 4 * 60 * 60 * 1000).toISOString();
-        case '12h':
-          return new Date(targetD.getTime() - 12 * 60 * 60 * 1000).toISOString();
-        case '1d':
-          return new Date(targetD.getTime() - 24 * 60 * 60 * 1000).toISOString();
-        case 'custom':
-        default: {
-          const cH = customTimeDate.getHours();
-          const cM = customTimeDate.getMinutes();
-          const cD = new Date(year, month, day, cH, cM, 0, 0);
-          return cD.toISOString();
+    const computeSingle = (presetId: string): string => {
+      if (targetType === 'lesson') {
+        const startTimeStr = (lessonTime.split('-')[0] || '').trim();
+        let lessonH = 8;
+        let lessonM = 30;
+        if (startTimeStr.includes(':')) {
+          const [h, m] = startTimeStr.split(':').map(Number);
+          if (!isNaN(h)) lessonH = h;
+          if (!isNaN(m)) lessonM = m;
+        }
+        const targetD = new Date(year, month, day, lessonH, lessonM, 0, 0);
+        switch (presetId) {
+          case '15m':
+            return new Date(targetD.getTime() - 15 * 60 * 1000).toISOString();
+          case '30m':
+            return new Date(targetD.getTime() - 30 * 60 * 1000).toISOString();
+          case '1h':
+            return new Date(targetD.getTime() - 60 * 60 * 1000).toISOString();
+          case '2h':
+            return new Date(targetD.getTime() - 2 * 60 * 60 * 1000).toISOString();
+          case '4h':
+            return new Date(targetD.getTime() - 4 * 60 * 60 * 1000).toISOString();
+          case '12h':
+            return new Date(targetD.getTime() - 12 * 60 * 60 * 1000).toISOString();
+          case '1d':
+            return new Date(targetD.getTime() - 24 * 60 * 60 * 1000).toISOString();
+          case 'custom':
+          default: {
+            const cH = customTimeDate.getHours();
+            const cM = customTimeDate.getMinutes();
+            return new Date(year, month, day, cH, cM, 0, 0).toISOString();
+          }
+        }
+      } else {
+        const baseDayD = new Date(year, month, day, 9, 0, 0, 0);
+        switch (presetId) {
+          case '1d':
+            return new Date(baseDayD.getTime() - 24 * 60 * 60 * 1000).toISOString();
+          case '2d':
+            return new Date(baseDayD.getTime() - 2 * 24 * 60 * 60 * 1000).toISOString();
+          case '7d':
+            return new Date(baseDayD.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+          case '0d':
+          default:
+            return baseDayD.toISOString();
         }
       }
-    } else {
-      // Per il giorno (riferimento convenzionale alle 09:00 del giorno)
-      const baseDayD = new Date(year, month, day, 9, 0, 0, 0);
-      switch (reminderPreset) {
-        case '15m':
-          return new Date(baseDayD.getTime() - 15 * 60 * 1000).toISOString();
-        case '30m':
-          return new Date(baseDayD.getTime() - 30 * 60 * 1000).toISOString();
-        case '1h':
-          return new Date(baseDayD.getTime() - 60 * 60 * 1000).toISOString();
-        case '2h':
-          return new Date(baseDayD.getTime() - 2 * 60 * 60 * 1000).toISOString();
-        case '4h':
-          return new Date(baseDayD.getTime() - 4 * 60 * 60 * 1000).toISOString();
-        case '12h':
-          return new Date(baseDayD.getTime() - 12 * 60 * 60 * 1000).toISOString();
-        case '1d':
-          return new Date(baseDayD.getTime() - 24 * 60 * 60 * 1000).toISOString();
-        case 'custom':
-        default: {
-          const cH = customTimeDate.getHours();
-          const cM = customTimeDate.getMinutes();
-          const cD = new Date(year, month, day, cH, cM, 0, 0);
-          return cD.toISOString();
-        }
-      }
-    }
-  }, [reminderEnabled, reminderTargetDate, targetType, lessonTime, reminderPreset, customTimeDate]);
+    };
+
+    const unique = Array.from(new Set(reminderPresets.map(computeSingle)));
+    return unique.sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+  }, [reminderEnabled, reminderTargetDate, targetType, lessonTime, reminderPresets, customTimeDate]);
 
   const handleSave = async () => {
     if (!content.trim()) {
@@ -386,7 +410,11 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
     }
 
     try {
-      const reminderDate = computeReminderDateIso();
+      const reminderDates = computeReminderDatesIso();
+      const reminderDate = reminderDates[0];
+      const targetDateStr = `${reminderTargetDate.getFullYear()}-${String(
+        reminderTargetDate.getMonth() + 1
+      ).padStart(2, '0')}-${String(reminderTargetDate.getDate()).padStart(2, '0')}`;
 
       const saved = await saveNote({
         id: noteToEdit ? noteToEdit.id : undefined,
@@ -401,6 +429,10 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
         dateStr: dateStr || new Date().toISOString().split('T')[0],
         reminderEnabled,
         reminderDate,
+        reminderDates: reminderEnabled ? reminderDates : undefined,
+        reminderTargetDateStr: reminderEnabled ? targetDateStr : undefined,
+        reminderPreset: reminderEnabled ? reminderPresets[0] : undefined,
+        reminderPresets: reminderEnabled ? reminderPresets : undefined,
         isCompleted: noteToEdit?.isCompleted ?? false,
       });
 
@@ -433,15 +465,33 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
 
   if (!visible) return null;
 
-  const reminderDisplayIso = computeReminderDateIso();
+  const reminderDisplayIsos = computeReminderDatesIso();
   let reminderPreviewText = '';
-  if (reminderEnabled && reminderDisplayIso) {
+  if (reminderEnabled && reminderDisplayIsos.length > 0) {
     try {
-      const d = new Date(reminderDisplayIso);
-      const isPast = d.getTime() <= nowTs;
-      const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      const datePretty = `${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
-      reminderPreviewText = `${datePretty} alle ore ${timeStr}${isPast ? ' (Orario già trascorso)' : ''}`;
+      const dates = reminderDisplayIsos
+        .map((iso) => new Date(iso))
+        .filter((d) => !isNaN(d.getTime()));
+      if (dates.length > 0) {
+        if (targetType === 'day') {
+          const allPast = dates.every((d) => d.getTime() <= nowTs);
+          const listStr = dates
+            .map((d) => `${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`)
+            .join(', ');
+          reminderPreviewText = `${listStr}${allPast ? ' (Data già trascorsa)' : ''}`;
+        } else {
+          const allPast = dates.every((d) => d.getTime() <= nowTs);
+          const listStr = dates
+            .map((d) => {
+              const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+              return dates.length === 1
+                ? `${d.getDate()} ${MONTH_NAMES[d.getMonth()]} alle ore ${timeStr}`
+                : `${d.getDate()} ${MONTH_NAMES[d.getMonth()]} ${timeStr}`;
+            })
+            .join(', ');
+          reminderPreviewText = `${listStr}${allPast ? ' (Orario già trascorso)' : ''}`;
+        }
+      }
     } catch {}
   }
 
@@ -668,9 +718,9 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
               </View>
             </View>
 
-            {/* Sezione Promemoria e Avvisi */}
+            {/* Sezione Avvisi */}
             <View>
-              <Text style={styles.sectionHeader}>PROMEMORIA</Text>
+              <Text style={styles.sectionHeader}>AVVISO</Text>
               <View style={styles.cardSection}>
                 <View style={styles.switchRow}>
                   <View
@@ -689,9 +739,9 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                     />
                   </View>
                   <View style={{ marginLeft: 12, flex: 1 }}>
-                    <Text style={styles.switchTitle}>Attiva promemoria</Text>
+                    <Text style={styles.switchTitle}>Attiva avviso</Text>
                     <Text style={styles.switchSubtitle}>
-                      Sincronizzato con l&apos;app Promemoria
+                      Notifica automatica in calendario
                     </Text>
                   </View>
                   <Switch
@@ -726,7 +776,7 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                       </View>
                       <View style={styles.pickerTextColumn}>
                         <Text style={styles.pickerRowTitle} numberOfLines={1}>
-                          Data promemoria
+                          Data avviso
                         </Text>
                         <Text style={styles.pickerRowSubtitle} numberOfLines={1}>
                           {formatReminderTargetPretty(reminderTargetDate)}
@@ -752,12 +802,13 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                         ? LESSON_REMINDER_PRESETS
                         : DAY_REMINDER_PRESETS
                       ).map((preset) => {
-                        const isSelected = reminderPreset === preset.id;
+                        const isSelected = reminderPresets.includes(preset.id);
                         return (
                           <TouchableOpacity
                             key={preset.id}
                             style={[
                               styles.presetPill,
+                              targetType === 'day' && styles.presetPillWide,
                               isSelected && [
                                 styles.presetPillActive,
                                 {
@@ -767,7 +818,7 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                                 },
                               ],
                             ]}
-                            onPress={() => selectPreset(preset.id)}
+                            onPress={() => togglePreset(preset.id)}
                             activeOpacity={0.7}
                           >
                             <Text
@@ -787,7 +838,7 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                       })}
                     </View>
 
-                    {reminderPreset === 'custom' && (
+                    {targetType === 'lesson' && reminderPresets.includes('custom') && (
                       <View style={styles.timePickerRow}>
                         <View
                           style={[
@@ -849,7 +900,8 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                             { color: activeTheme.accent },
                           ]}
                         >
-                          Promemoria: {reminderPreviewText}
+                          {reminderDisplayIsos.length > 1 ? 'Avvisi: ' : 'Avviso: '}
+                          {reminderPreviewText}
                         </Text>
                       </View>
                     ) : null}
@@ -1104,6 +1156,9 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.09)',
+  },
+  presetPillWide: {
+    flexBasis: '47%',
   },
   presetPillActive: {
     shadowOffset: { width: 0, height: 1 },
