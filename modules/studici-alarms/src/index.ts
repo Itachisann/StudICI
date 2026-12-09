@@ -69,6 +69,7 @@ export interface NativeDiscoveredCarRoute {
 
 export interface NativeSavedRouteEvalInput {
   id: string;
+  name?: string;
   distanceMeters: number;
   waypoints: NativeRouteWaypoint[];
 }

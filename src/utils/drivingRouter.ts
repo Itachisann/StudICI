@@ -1935,7 +1935,8 @@ export function getItalianHolidayProfile(
   };
 }
 
-const MAPKIT_BASE_ROUTES_STORAGE_KEY = "@studici_mapkit_base_routes_v4";
+const MAPKIT_BASE_ROUTES_STORAGE_KEY = "@studici_mapkit_base_routes_v5";
+const BASE_ROUTES_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 giorni: rigenera periodicamente il tempo base delle 03:00
 
 interface StoredBaseRoutesEntry {
   source: "apple_mapkit_03am" | "fallback";
@@ -2268,17 +2269,22 @@ async function fetchRouteWeatherOverlay(
 }
 
 /**
- * Calcola il solo impatto meteo Open-Meteo sopra il dato di Apple MapKit:
- * - 100% su partenze future (i profili storici MapKit non conoscono il meteo previsto)
- * - 40% su partenze live (i sensori GPS MapKit misurano già parte del rallentamento)
+ * Calcola l'impatto meteo Open-Meteo:
+ * - Su Apple MapKit Live (`isLiveMapKit === true`): 0 extra, perché i sensori GPS di MapKit
+ *   misurano già il rallentamento reale su strada in caso di pioggia/maltempo.
+ * - Su Apple MapKit Non-Live (partenze future / giorni successivi): applica il rallentamento
+ *   meteo previsto (i profili storici MapKit non conoscono le previsioni meteo future).
+ * - Su fallback non-MapKit (OSRM/offline): applica 40% live / 100% futuro.
  */
 function computeWeatherExtraSeconds(params: {
   baseSec: number;
   isLiveMapKit: boolean;
   weather: RouteDrivingWeather | null;
+  isAppleMapKit?: boolean;
 }): number {
-  const { baseSec, isLiveMapKit, weather } = params;
+  const { baseSec, isLiveMapKit, weather, isAppleMapKit = true } = params;
   if (!weather || weather.slowdownRatio <= 0) return 0;
+  if (isAppleMapKit && isLiveMapKit) return 0;
   const scale = isLiveMapKit ? 0.4 : 1.0;
   return Math.round(baseSec * weather.slowdownRatio * scale);
 }
@@ -2400,7 +2406,11 @@ export async function getOrDiscoverSavedCarRoutes(
 
   if (!forceRefresh) {
     const mem = baseRoutesMemoryCache.get(key);
-    if (mem && mem.routes.length > 0) {
+    const isMemFresh =
+      Boolean(mem) &&
+      typeof mem?.savedAt === "number" &&
+      Date.now() - mem.savedAt < BASE_ROUTES_TTL_MS;
+    if (mem && mem.routes.length > 0 && isMemFresh) {
       // Se ora siamo su iOS nativo ma la cache proveniva dal fallback o da una build senza polylineCoords nativo, aggiorna a MapKit 03:00
       if (
         !canUseMapKit ||
@@ -2413,6 +2423,7 @@ export async function getOrDiscoverSavedCarRoutes(
         };
       }
     } else if (
+      !mem &&
       preloadedSavedRoutes &&
       preloadedSavedRoutes.length > 0 &&
       (!canUseMapKit ||
@@ -2592,8 +2603,12 @@ function resolveTargetDepartureMsForMapKit(
     dep.getDate() === now.getDate();
   const diffMs = dep.getTime() - now.getTime();
 
-  // Usa il traffico LIVE immediato (nil) SOLO se il viaggio è oggi e parte letteralmente adesso (±5 min)
-  if (isSameCalendarDay && Math.abs(diffMs) <= 5 * 60 * 1000) {
+  // Usa il traffico LIVE immediato (nil) se il viaggio è oggi e parte tra -5 min e +30 min da adesso
+  if (
+    isSameCalendarDay &&
+    diffMs >= -5 * 60 * 1000 &&
+    diffMs <= 30 * 60 * 1000
+  ) {
     return null;
   }
 
@@ -2653,6 +2668,7 @@ async function evaluateRoutesTrafficMapKit(
           r.returnDistanceMeters > 0;
         return {
           id: r.id,
+          name: r.name,
           distanceMeters: isRet ? r.returnDistanceMeters! : r.distanceMeters,
           waypoints: isRet ? r.returnWaypoints || [] : r.waypoints || [],
         };
@@ -3279,8 +3295,10 @@ export async function calculateDrivingEstimate(
           fetchRouteWeatherOverlay(midLat, midLon, targetDate, targetTimeStr),
         ]);
 
-        // Valuta ogni percorso salvato: max(0, (expectedTravelTime - tempo_base) + margine_prudenziale + meteo) con km fissi
+        // Valuta ogni percorso salvato con arrotondamento diretto sul tempo MapKit (1:1 con Apple Maps)
+        // evitando il doppio arrotondamento (round(base) + round(delay)) e il blocco artificiale >= baseSec.
         const isLiveMapKit = depMs === null;
+        const isAppleMapKit = source === "apple_mapkit";
         const preliminaryEvaluated: EvaluatedCarRouteOption[] =
           savedBaseRoutes.map((r) => {
             const baseSec =
@@ -3289,7 +3307,7 @@ export async function calculateDrivingEstimate(
               r.returnBaseTravelTimeSeconds > 0
                 ? r.returnBaseTravelTimeSeconds
                 : r.baseTravelTimeSeconds;
-            const baseMins = Math.max(1, Math.round(baseSec / 60));
+            const rawBaseMins = Math.max(1, Math.round(baseSec / 60));
 
             const liveItem = trafficMap.get(r.id);
             const rawCurrentSec = liveItem
@@ -3299,21 +3317,19 @@ export async function calculateDrivingEstimate(
               baseSec,
               isLiveMapKit,
               weather: routeWeather,
+              isAppleMapKit,
             });
-            const adjustedCurrentSec = Math.max(
-              baseSec,
-              rawCurrentSec + extraSec,
-            );
-            const clampedDelaySec = Math.max(0, adjustedCurrentSec - baseSec);
-            const trafficDelayMinutes = Math.max(
-              0,
-              Math.round(clampedDelaySec / 60),
-            );
-            const currentTravelTimeSeconds = adjustedCurrentSec;
+            const adjustedCurrentSec = Math.max(60, rawCurrentSec + extraSec);
             const currentDurationMinutes = Math.max(
               1,
-              baseMins + trafficDelayMinutes,
+              Math.round(adjustedCurrentSec / 60),
             );
+            const baseMins = Math.min(rawBaseMins, currentDurationMinutes);
+            const trafficDelayMinutes = Math.max(
+              0,
+              currentDurationMinutes - baseMins,
+            );
+            const currentTravelTimeSeconds = adjustedCurrentSec;
             const fluencyStatus = classifyCarDelayFluency(trafficDelayMinutes);
 
             const outBaseMins = Math.max(
@@ -3365,7 +3381,8 @@ export async function calculateDrivingEstimate(
           selectionMode === "fixed" && requestedFixedId
             ? evaluatedRoutes.find((er) => er.id === requestedFixedId)
             : undefined;
-        const effectiveMode: "auto" | "fixed" = fixedMatch ? "fixed" : "auto";
+        const effectiveMode: "auto" | "fixed" =
+          selectionMode === "fixed" ? "fixed" : "auto";
         const chosen = fixedMatch || fastestRoute;
 
         let altRouteComparisonHint: string | undefined = undefined;
@@ -3463,6 +3480,7 @@ export async function calculateDrivingEstimate(
         isPeakHour: false,
         fluencyStatus: "scorrevole",
         trafficSource: "fallback",
+        routeSelectionMode: selectionMode,
       };
     }
   } catch {}

@@ -669,11 +669,18 @@ function CommuterConfigModalContent({
           },
         );
         if (!cancelled && !controller.signal.aborted) {
-          const ceilDuration = Math.ceil(est.durationMinutes);
+          const roundedDuration = Math.max(1, Math.round(est.durationMinutes));
           setInitDrivingEstimate({
             ...est,
-            durationMinutes: ceilDuration,
+            durationMinutes: roundedDuration,
           });
+          if (
+            initRouteSelectionMode === "fixed" &&
+            est.activeRouteId &&
+            est.activeRouteId !== initSelectedRouteId
+          ) {
+            setInitSelectedRouteId(est.activeRouteId);
+          }
         }
       } catch (err) {
         if (!controller.signal.aborted) {
@@ -729,9 +736,8 @@ function CommuterConfigModalContent({
           controller.signal,
           {
             direction: "outbound",
-            routeSelectionMode: pairChanged
-              ? "auto"
-              : localConfig.carLeg.routeSelectionMode || "auto",
+            routeSelectionMode:
+              localConfig.carLeg.routeSelectionMode || "auto",
             selectedRouteId: pairChanged
               ? undefined
               : localConfig.carLeg.selectedRouteId,
@@ -768,10 +774,14 @@ function CommuterConfigModalContent({
               trafficCondition: est.trafficCondition,
               trafficFluency: est.fluencyStatus,
               distanceKm: est.distanceKm,
-              routeSelectionMode: est.routeSelectionMode || "auto",
+              routeSelectionMode:
+                est.routeSelectionMode ||
+                prev.carLeg.routeSelectionMode ||
+                "auto",
               selectedRouteId:
-                est.routeSelectionMode === "fixed"
-                  ? est.activeRouteId
+                (est.routeSelectionMode || prev.carLeg.routeSelectionMode) ===
+                "fixed"
+                  ? est.activeRouteId || prev.carLeg.selectedRouteId
                   : undefined,
               activeRouteName: est.activeRouteName,
               savedRoutes: est.savedBaseRoutes || prev.carLeg.savedRoutes,
@@ -1131,11 +1141,11 @@ function CommuterConfigModalContent({
         distanceKm: initDrivingEstimate?.distanceKm || 6.2,
         parkingBufferMinutes: initParkingBufferMinutes ?? 7,
         routeSelectionMode:
-          initRouteSelectionMode === "fixed" && initSelectedRouteId
-            ? "fixed"
-            : "auto",
+          initRouteSelectionMode === "fixed" ? "fixed" : "auto",
         selectedRouteId:
-          initRouteSelectionMode === "fixed" ? initSelectedRouteId : undefined,
+          initRouteSelectionMode === "fixed"
+            ? initSelectedRouteId || initDrivingEstimate?.activeRouteId
+            : undefined,
         activeRouteName: initDrivingEstimate?.activeRouteName,
         savedRoutes: initDrivingEstimate?.savedBaseRoutes,
         stationAddress: getStationNavigationQuery(
