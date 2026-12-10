@@ -85,11 +85,15 @@ import {
   subscribeToManualEventsChanges,
 } from "../utils/manualEvents";
 import {
+  areSameClassroom,
   formatSapienzaAddress,
+  getCanonicalRoomKey,
+  normalizeDisplayName,
   resolveClassroom,
+  resolveSapienzaBuildingByCode,
   ResolvedClassroom,
-  SAPIENZA_BUILDINGS,
 } from "../utils/classroomLocations";
+import { getCachedEngineeringClassroomsSync } from "../utils/sapienzaRoomsCatalog";
 import {
   getICloudAutoSyncEnabled,
   syncWithICloudStorage,
@@ -114,6 +118,7 @@ import {
   fetchScheduleData,
   getWarmCourseStartupSnapshot,
   ScheduleData,
+  subscribeToDegreeChanges,
   Tab,
 } from "../utils/scraper";
 import {
@@ -313,7 +318,18 @@ function ScheduleClassCard({
               {cls.subject?.toUpperCase() || ""}
             </AnimatedStrikethroughText>
             {cls.isManual && (
-              <Reanimated.View style={[{ marginTop: 4, alignSelf: "flex-start" }, animatedDimStyle]}>
+              <Reanimated.View
+                style={[
+                  {
+                    marginTop: 4,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    alignSelf: "flex-start",
+                  },
+                  animatedDimStyle,
+                ]}
+              >
                 <TouchableOpacity
                   onPress={onEditManual}
                   hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
@@ -328,6 +344,49 @@ function ScheduleClassCard({
                     <Text style={styles.manualBadgeText}>Manuale</Text>
                   </View>
                 </TouchableOpacity>
+
+                {/* Se la lezione manuale non ha un'aula, sposta il tasto rapido nota affianco al badge Manuale */}
+                {!cls.room && lectureNotes.length === 0 && (
+                  <TouchableOpacity
+                    style={[
+                      styles.lectureNoteCircleBadge,
+                      {
+                        backgroundColor: "rgba(255, 255, 255, 0.04)",
+                        borderColor: "rgba(255, 255, 255, 0.08)",
+                      },
+                    ]}
+                    onPress={onAddNote}
+                    activeOpacity={0.7}
+                    accessibilityLabel="Aggiungi nota per questa lezione"
+                  >
+                    <Ionicons name="create-outline" size={12} color="#94a3b8" />
+                  </TouchableOpacity>
+                )}
+
+                {!cls.room && lectureNotes.length > 0 && (
+                  <TouchableOpacity
+                    style={[
+                      styles.lectureNoteCircleBadge,
+                      {
+                        backgroundColor: theme.subtle,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                    activeOpacity={0.7}
+                    onPress={onOpenNotes}
+                    accessibilityLabel={`${lectureNotes.length} note per questa lezione`}
+                  >
+                    <Ionicons
+                      name={
+                        lectureNotes.some((n) => n.reminderEnabled)
+                          ? "notifications"
+                          : "document-text"
+                      }
+                      size={12.5}
+                      color={theme.accent}
+                    />
+                  </TouchableOpacity>
+                )}
               </Reanimated.View>
             )}
           </View>
@@ -353,93 +412,95 @@ function ScheduleClassCard({
           </Reanimated.View>
         ) : null}
 
-        {/* Badge Aula e Tasto Rapido Nota */}
-        <Reanimated.View
-          style={[
-            {
-              flexDirection: "row",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: 6,
-              marginTop: 3,
-            },
-            animatedDimStyle,
-          ]}
-        >
-          {cls.room ? (
-            <TouchableOpacity
-              style={[
-                styles.roomBadge,
-                {
-                  backgroundColor: theme.cardTint,
-                  borderColor: theme.border,
-                  borderWidth: 1,
-                  marginTop: 0,
-                },
-              ]}
-              onPress={onPressRoom}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="navigate" size={11.5} color={theme.accent} />
-              <Text
-                style={[styles.roomBadgeText, { color: theme.accent }]}
-                numberOfLines={1}
+        {/* Badge Aula e Tasto Rapido Nota (nascosto se lezione manuale senza aula: l'icona nota è già affianco a Manuale) */}
+        {(cls.room || !cls.isManual) && (
+          <Reanimated.View
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 6,
+                marginTop: 3,
+              },
+              animatedDimStyle,
+            ]}
+          >
+            {cls.room ? (
+              <TouchableOpacity
+                style={[
+                  styles.roomBadge,
+                  {
+                    backgroundColor: theme.cardTint,
+                    borderColor: theme.border,
+                    borderWidth: 1,
+                    marginTop: 0,
+                  },
+                ]}
+                onPress={onPressRoom}
+                activeOpacity={0.7}
               >
-                {cls.room}
-              </Text>
-              <Ionicons
-                name="chevron-forward"
-                size={11}
-                color={theme.accent}
-                style={{ marginLeft: 2, opacity: 0.8 }}
-              />
-            </TouchableOpacity>
-          ) : null}
+                <Ionicons name="navigate" size={11.5} color={theme.accent} />
+                <Text
+                  style={[styles.roomBadgeText, { color: theme.accent }]}
+                  numberOfLines={1}
+                >
+                  {cls.room}
+                </Text>
+                <Ionicons
+                  name="chevron-forward"
+                  size={11}
+                  color={theme.accent}
+                  style={{ marginLeft: 2, opacity: 0.8 }}
+                />
+              </TouchableOpacity>
+            ) : null}
 
-          {/* Icona circolare aggiungi nota (se non ci sono ancora note per questa lezione) */}
-          {lectureNotes.length === 0 && (
-            <TouchableOpacity
-              style={[
-                styles.lectureNoteCircleBadge,
-                {
-                  backgroundColor: "rgba(255, 255, 255, 0.04)",
-                  borderColor: "rgba(255, 255, 255, 0.08)",
-                },
-              ]}
-              onPress={onAddNote}
-              activeOpacity={0.7}
-              accessibilityLabel="Aggiungi nota per questa lezione"
-            >
-              <Ionicons name="create-outline" size={12} color="#94a3b8" />
-            </TouchableOpacity>
-          )}
+            {/* Icona circolare aggiungi nota (se non ci sono ancora note per questa lezione) */}
+            {lectureNotes.length === 0 && (
+              <TouchableOpacity
+                style={[
+                  styles.lectureNoteCircleBadge,
+                  {
+                    backgroundColor: "rgba(255, 255, 255, 0.04)",
+                    borderColor: "rgba(255, 255, 255, 0.08)",
+                  },
+                ]}
+                onPress={onAddNote}
+                activeOpacity={0.7}
+                accessibilityLabel="Aggiungi nota per questa lezione"
+              >
+                <Ionicons name="create-outline" size={12} color="#94a3b8" />
+              </TouchableOpacity>
+            )}
 
-          {/* Cerchio color tema con icona nota se presenti note (senza scritta +1) */}
-          {lectureNotes.length > 0 && (
-            <TouchableOpacity
-              style={[
-                styles.lectureNoteCircleBadge,
-                {
-                  backgroundColor: theme.subtle,
-                  borderColor: theme.border,
-                },
-              ]}
-              activeOpacity={0.7}
-              onPress={onOpenNotes}
-              accessibilityLabel={`${lectureNotes.length} note per questa lezione`}
-            >
-              <Ionicons
-                name={
-                  lectureNotes.some((n) => n.reminderEnabled)
-                    ? "notifications"
-                    : "document-text"
-                }
-                size={12.5}
-                color={theme.accent}
-              />
-            </TouchableOpacity>
-          )}
-        </Reanimated.View>
+            {/* Cerchio color tema con icona nota se presenti note (senza scritta +1) */}
+            {lectureNotes.length > 0 && (
+              <TouchableOpacity
+                style={[
+                  styles.lectureNoteCircleBadge,
+                  {
+                    backgroundColor: theme.subtle,
+                    borderColor: theme.border,
+                  },
+                ]}
+                activeOpacity={0.7}
+                onPress={onOpenNotes}
+                accessibilityLabel={`${lectureNotes.length} note per questa lezione`}
+              >
+                <Ionicons
+                  name={
+                    lectureNotes.some((n) => n.reminderEnabled)
+                      ? "notifications"
+                      : "document-text"
+                  }
+                  size={12.5}
+                  color={theme.accent}
+                />
+              </TouchableOpacity>
+            )}
+          </Reanimated.View>
+        )}
       </View>
     </Reanimated.View>
   );
@@ -452,6 +513,12 @@ export default function ScheduleScreen() {
   const [schedule, setSchedule] = useState<ScheduleData | null>(
     () => initialCourseSeed?.selectedSchedule ?? null,
   );
+  const scheduleRef = useRef<ScheduleData | null>(
+    initialCourseSeed?.selectedSchedule ?? null,
+  );
+  useEffect(() => {
+    scheduleRef.current = schedule;
+  }, [schedule]);
   const [tabs, setTabs] = useState<Tab[]>(() => initialCourseSeed?.tabs ?? []);
   const [selectedTab, setSelectedTab] = useState<Tab | null>(
     () => initialCourseSeed?.selectedTab ?? null,
@@ -762,10 +829,17 @@ export default function ScheduleScreen() {
           prev.every(
             (e, idx) =>
               e.id === list[idx]?.id &&
+              e.updatedAt === list[idx]?.updatedAt &&
               e.subject === list[idx]?.subject &&
+              e.teacher === list[idx]?.teacher &&
+              e.room === list[idx]?.room &&
+              e.building === list[idx]?.building &&
+              e.address === list[idx]?.address &&
+              e.dayIndex === list[idx]?.dayIndex &&
               e.startTime === list[idx]?.startTime &&
               e.endTime === list[idx]?.endTime &&
-              e.room === list[idx]?.room &&
+              e.startDate === list[idx]?.startDate &&
+              e.repeatUntilDate === list[idx]?.repeatUntilDate &&
               e.repetitionType === list[idx]?.repetitionType
           )
         ) {
@@ -837,23 +911,24 @@ export default function ScheduleScreen() {
         }
 
         const prevDegree = degreeUrlRef.current;
-        if (prevDegree && storedUrl !== prevDegree) {
+        const degreeChanged = Boolean(prevDegree && storedUrl !== prevDegree);
+        if (degreeChanged) {
+          tabsRef.current = [];
+          selectedTabRef.current = null;
+          scheduleRef.current = null;
           setTabs([]);
           setSelectedTab(null);
           setSchedulesMap({});
           setSchedule(null);
         }
 
+        degreeUrlRef.current = storedUrl;
         setDegreeUrl(storedUrl);
         loadManualEvents(storedUrl);
         loadAttendance(storedUrl);
         loadExcludedLessons(storedUrl);
 
-        if (
-          tabsRef.current.length === 0 ||
-          force ||
-          (prevDegree && storedUrl !== prevDegree)
-        ) {
+        if (tabsRef.current.length === 0 || force || degreeChanged) {
           setLoading(true);
         }
 
@@ -861,9 +936,6 @@ export default function ScheduleScreen() {
           await fetchAllCourseData(storedUrl, force);
 
         if (fetchedTabs.length > 0) {
-          setTabs(fetchedTabs);
-          setSchedulesMap(fetchedSchedules);
-
           const currentActive =
             selectedTabRef.current &&
             fetchedTabs.find((t) => t.url === selectedTabRef.current?.url);
@@ -874,19 +946,33 @@ export default function ScheduleScreen() {
             currentActive ||
             fetchedTabs[0];
 
-          setSelectedTab(target);
-          if (fetchedSchedules[target.url]) {
-            setSchedule(fetchedSchedules[target.url]);
-            AsyncStorage.getItem("selectedDegreeName")
-              .then((degName) => {
-                triggerCalendarAutoSyncIfNeeded(
-                  fetchedSchedules[target.url],
-                  degName || "Corso di Laurea",
-                  target.name,
-                  theme.primary,
-                ).catch(() => {});
-              })
-              .catch(() => {});
+          const isSameActiveTabAndSchedule =
+            !force &&
+            !degreeChanged &&
+            selectedTabRef.current?.url === target.url &&
+            tabsRef.current.length === fetchedTabs.length &&
+            scheduleRef.current === fetchedSchedules[target.url];
+
+          if (!isSameActiveTabAndSchedule) {
+            tabsRef.current = fetchedTabs;
+            selectedTabRef.current = target;
+            scheduleRef.current = fetchedSchedules[target.url] ?? null;
+            setTabs(fetchedTabs);
+            setSchedulesMap(fetchedSchedules);
+            setSelectedTab(target);
+            if (fetchedSchedules[target.url]) {
+              setSchedule(fetchedSchedules[target.url]);
+              AsyncStorage.getItem("selectedDegreeName")
+                .then((degName) => {
+                  triggerCalendarAutoSyncIfNeeded(
+                    fetchedSchedules[target.url],
+                    degName || "Corso di Laurea",
+                    target.name,
+                    theme.primary,
+                  ).catch(() => {});
+                })
+                .catch(() => {});
+            }
           }
         }
         setLoading(false);
@@ -910,12 +996,19 @@ export default function ScheduleScreen() {
   }, [loadData]);
 
   useEffect(() => {
-    const unsub = subscribeToLiveSync((_status, updated) => {
+    const unsubSync = subscribeToLiveSync((_status, updated) => {
       if (updated) {
         loadDataRef.current(false);
       }
     });
-    return unsub;
+    // Aggiornamento istantaneo di orari, canali e aule appena l'utente cambia corso o scarica nuovi dati in Impostazioni
+    const unsubDegree = subscribeToDegreeChanges(() => {
+      loadDataRef.current(false);
+    });
+    return () => {
+      unsubSync();
+      unsubDegree();
+    };
   }, []);
 
   // Sincronizzazione istantanea in tempo reale tra tab per presenze, lezioni manuali e lezioni barrate
@@ -1171,30 +1264,141 @@ export default function ScheduleScreen() {
     }
   };
 
+  const availableClassrooms = useMemo<ResolvedClassroom[]>(() => {
+    if (!schedule) return [];
+    const roomMap = new Map<string, ResolvedClassroom>();
+    const contextHeader = [
+      schedule.info?.faculty || "",
+      schedule.info?.course || "",
+      schedule.info?.semester || "",
+      ...(schedule.alerts || []),
+    ].join("\n");
+
+    // 1. Aule dichiarate nell'intestazione del foglio attivo (anno/canale selezionato)
+    (schedule.classrooms || []).forEach((c) => {
+      const canon = getCanonicalRoomKey(c.aulaName);
+      const dispName = normalizeDisplayName(c.aulaName);
+      if (!canon || canon === "aula" || dispName.toLowerCase() === "aula") return;
+      const fallbackRes = resolveClassroom(c.aulaName, contextHeader);
+      const bCode = (c.building || fallbackRes.buildingCode || "")
+        .match(/(?:RM|CU|PL|LT)\d{3}/i)?.[0]
+        ?.toUpperCase();
+      const bInfo = bCode ? resolveSapienzaBuildingByCode(bCode) : null;
+      // La via ufficiale del foglio aule ha sempre priorità rispetto al foglio singolo del corso
+      const finalAddress =
+        bInfo?.address || formatSapienzaAddress(c.address || fallbackRes.address, bCode);
+      const existing = roomMap.get(canon);
+      if (!existing || (!existing.address && finalAddress)) {
+        roomMap.set(canon, {
+          displayName: dispName,
+          buildingName: bCode ? `Edificio ${bCode}` : c.building || fallbackRes.buildingName,
+          buildingCode: bCode || fallbackRes.buildingCode,
+          address: finalAddress,
+          campus: bInfo?.campus || fallbackRes.campus,
+          latitude: bInfo?.latitude || fallbackRes.latitude,
+          longitude: bInfo?.longitude || fallbackRes.longitude,
+        });
+      }
+    });
+
+    // 2. Aule effettivamente presenti nelle lezioni del foglio attivo
+    Object.values(schedule.days || {}).forEach((dayClasses) => {
+      (dayClasses || []).forEach((cls) => {
+        if (!cls.room) return;
+        const canon = getCanonicalRoomKey(cls.room);
+        const dispName = normalizeDisplayName(cls.room);
+        if (!canon || canon === "aula" || dispName.toLowerCase() === "aula") return;
+        if (roomMap.has(canon)) return;
+        const fallbackRes = resolveClassroom(cls.room, contextHeader);
+        const bCode = (cls.building || fallbackRes.buildingCode || "")
+          .match(/(?:RM|CU|PL|LT)\d{3}/i)?.[0]
+          ?.toUpperCase();
+        const bInfo = bCode ? resolveSapienzaBuildingByCode(bCode) : null;
+        const finalAddress =
+          bInfo?.address || formatSapienzaAddress(cls.address || fallbackRes.address, bCode);
+        roomMap.set(canon, {
+          displayName: dispName,
+          buildingName: bCode ? `Edificio ${bCode}` : cls.building || fallbackRes.buildingName,
+          buildingCode: bCode || fallbackRes.buildingCode,
+          address: finalAddress,
+          campus: bInfo?.campus || fallbackRes.campus,
+          latitude: bInfo?.latitude || fallbackRes.latitude,
+          longitude: bInfo?.longitude || fallbackRes.longitude,
+        });
+      });
+    });
+
+    return Array.from(roomMap.values()).sort((a, b) =>
+      a.displayName.localeCompare(b.displayName, "it", {
+        numeric: true,
+        sensitivity: "base",
+      }),
+    );
+  }, [schedule]);
+
   const handleRoomClick = (cls: ClassEvent) => {
     if (!cls.room) return;
+    if (cls.building && cls.address) {
+      const bCode =
+        cls.building.match(/(?:RM|CU|PL|LT)\d{3}/i)?.[0]?.toUpperCase() ||
+        cls.building.replace(/^Edificio\s+/i, "");
+      const bInfo = resolveSapienzaBuildingByCode(bCode, cls.building);
+      setSelectedRoomModal({
+        displayName: cls.room,
+        buildingName: bInfo?.code ? `Edificio ${bInfo.code}` : cls.building,
+        buildingCode: bInfo?.code || bCode,
+        // La via ufficiale del foglio aule ha sempre priorità rispetto al foglio singolo del corso
+        address: bInfo?.address || formatSapienzaAddress(cls.address, bInfo?.code || bCode),
+        campus: bInfo?.campus,
+        latitude: bInfo?.latitude,
+        longitude: bInfo?.longitude,
+      });
+      setSelectedRoomSubjects(cls.subject ? [cls.subject.toUpperCase()] : []);
+      return;
+    }
     if (cls.isManual) {
-      // Per le lezioni inserite manualmente dall'utente, rimuovi il plesso/edificio stimato
+      const targetRef = { displayName: cls.room, buildingCode: "" };
+      const catalogRooms = getCachedEngineeringClassroomsSync();
+      const matchedCourse = availableClassrooms.find((c) => areSameClassroom(c, targetRef));
+      const matchedCatalog = catalogRooms.find((c) =>
+        areSameClassroom(matchedCourse || targetRef, c),
+      );
+      if (matchedCatalog) {
+        setSelectedRoomModal({
+          ...matchedCatalog,
+          displayName: cls.room,
+        });
+        setSelectedRoomSubjects(cls.subject ? [cls.subject.toUpperCase()] : []);
+        return;
+      }
+      if (matchedCourse) {
+        setSelectedRoomModal({
+          ...matchedCourse,
+          displayName: cls.room,
+        });
+        setSelectedRoomSubjects(cls.subject ? [cls.subject.toUpperCase()] : []);
+        return;
+      }
+      const contextHeader = [
+        schedule?.info.faculty,
+        schedule?.info.course,
+        schedule?.info.semester,
+        ...(schedule?.alerts || []),
+      ].join("\n");
+      const resolved = resolveClassroom(cls.room, contextHeader);
+      if (resolved.address || resolved.buildingCode) {
+        setSelectedRoomModal({
+          ...resolved,
+          displayName: cls.room,
+        });
+        setSelectedRoomSubjects(cls.subject ? [cls.subject.toUpperCase()] : []);
+        return;
+      }
       setSelectedRoomModal({
         displayName: cls.room,
         buildingName: "",
         buildingCode: "",
         address: cls.address || "",
-      });
-      setSelectedRoomSubjects(cls.subject ? [cls.subject.toUpperCase()] : []);
-      return;
-    }
-    if (cls.building && cls.address) {
-      const bCode = cls.building.match(/RM\d{3}/i)?.[0]?.toUpperCase() || cls.building.replace(/^Edificio\s+/i, "");
-      const bInfo = bCode ? SAPIENZA_BUILDINGS[bCode] : undefined;
-      setSelectedRoomModal({
-        displayName: cls.room,
-        buildingName: cls.building,
-        buildingCode: bCode,
-        address: formatSapienzaAddress(cls.address, bCode),
-        campus: bInfo?.campus,
-        latitude: bInfo?.latitude,
-        longitude: bInfo?.longitude,
       });
       setSelectedRoomSubjects(cls.subject ? [cls.subject.toUpperCase()] : []);
       return;
@@ -1211,7 +1415,18 @@ export default function ScheduleScreen() {
   };
 
   const classesByDay = useMemo(() => {
+    const parseTimeMins = (t?: string): number => {
+      if (!t) return 9999;
+      const [h, m] = t.trim().split(":").map(Number);
+      if (Number.isNaN(h)) return 9999;
+      return h * 60 + (Number.isNaN(m) ? 0 : m);
+    };
     const map: ClassEvent[][] = [];
+    // Se lo schedule del corso sta ancora caricando, evita di mostrare le sole lezioni manuali in cima per 1 secondo
+    if (!schedule && loading) {
+      for (let dayIdx = 0; dayIdx < 7; dayIdx++) map[dayIdx] = [];
+      return map;
+    }
     for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
       const scraped = schedule?.days[dayIdx] || [];
       const { dateStr } = getDateForDayIndex(dayIdx);
@@ -1225,10 +1440,18 @@ export default function ScheduleScreen() {
         .map(manualEventToClassEvent);
 
       const combined = [...scraped, ...manualForDay];
-      map[dayIdx] = combined.sort((a, b) => a.startTime.localeCompare(b.startTime));
+      map[dayIdx] = combined.sort((a, b) => {
+        const startDiff = parseTimeMins(a.startTime) - parseTimeMins(b.startTime);
+        if (startDiff !== 0) return startDiff;
+        const manualDiff = (a.isManual ? 1 : 0) - (b.isManual ? 1 : 0);
+        if (manualDiff !== 0) return manualDiff;
+        const endDiff = parseTimeMins(a.endTime) - parseTimeMins(b.endTime);
+        if (endDiff !== 0) return endDiff;
+        return (a.subject || "").localeCompare(b.subject || "", "it");
+      });
     }
     return map;
-  }, [schedule, manualEvents, selectedTab?.url]);
+  }, [schedule, loading, manualEvents, selectedTab?.url]);
 
   const officialUsedColors = useMemo(() => {
     const set = new Set<string>();
@@ -1366,7 +1589,11 @@ export default function ScheduleScreen() {
 
     const cardElement = (
       <CardContextMenu
-        key={cls.manualId ? `manual-${cls.manualId}` : `class-${dayIdx}-${i}`}
+        key={
+          cls.manualId
+            ? `manual-${cls.manualId}`
+            : `class-${dayIdx}-${cls.startTime}-${cls.endTime}-${cls.subject}-${i}`
+        }
         title={cls.subject}
         isAttended={isAttended}
         isManual={isManualRow}
@@ -2073,6 +2300,7 @@ export default function ScheduleScreen() {
         tabUrl={selectedTab?.url}
         channelName={selectedTab?.name}
         existingEvents={manualEvents}
+        suggestedClassrooms={availableClassrooms}
         onClose={() => {
           setManualModalVisible(false);
           setEditingManualEvent(null);

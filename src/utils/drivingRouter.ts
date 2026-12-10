@@ -2290,6 +2290,91 @@ function computeWeatherExtraSeconds(params: {
 }
 
 /**
+ * Calcola il margine pessimistico stile Google Maps (estremo superiore ~85°-90° percentile)
+ * sopra il tempo restituito da Apple MapKit:
+ * - LIVE: 0 extra a strada libera (< 90s di ritardo); +20% del solo ritardo attivo (cap +5 min) se c'è coda in corso.
+ * - NON-LIVE (futuro / giorni successivi): combina la varianza sul ritardo storico MapKit (45%)
+ *   con il rischio di fascia di punta feriale (pesato tramite getItalianHolidayProfile)
+ *   e il fattore urbano ricavato dalla velocità media a strada libera, con cap a +35% di baseSec.
+ *
+ * Il tempo finale adottato è la media aritmetica tra la stima MapKit (+meteo se non-live)
+ * e l'estremo superiore pessimistico.
+ */
+function computePessimisticMarginSeconds(params: {
+  baseSec: number;
+  rawCurrentSec: number;
+  distanceMeters: number;
+  isLiveMapKit: boolean;
+  targetDate?: Date;
+  targetTimeStr?: string;
+}): number {
+  const {
+    baseSec,
+    rawCurrentSec,
+    distanceMeters,
+    isLiveMapKit,
+    targetDate,
+    targetTimeStr,
+  } = params;
+  if (baseSec <= 0 || rawCurrentSec <= 0) return 0;
+
+  const rawDelaySec = Math.max(0, rawCurrentSec - baseSec);
+
+  if (isLiveMapKit) {
+    if (rawDelaySec < 90) return 0;
+    return Math.min(5 * 60, Math.round(rawDelaySec * 0.2));
+  }
+
+  const delayVarianceSec = rawDelaySec * 0.45;
+
+  const dateObj = targetDate || new Date();
+  let totalMins = dateObj.getHours() * 60 + dateObj.getMinutes();
+  if (targetTimeStr && /^\d{1,2}:\d{2}$/.test(targetTimeStr.trim())) {
+    const [hStr, mStr] = targetTimeStr.trim().split(":");
+    const h = parseInt(hStr, 10);
+    const m = parseInt(mStr, 10);
+    if (!Number.isNaN(h) && !Number.isNaN(m)) {
+      totalMins = h * 60 + m;
+    }
+  }
+
+  const dayOfWeek = dateObj.getDay();
+  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+  const holidayProfile = getItalianHolidayProfile(dateObj, totalMins, 3);
+
+  let peakFactor = 0;
+  if (!isWeekend && !holidayProfile.isHoliday) {
+    const morningPeak = Math.exp(
+      -((totalMins - 495) * (totalMins - 495)) / (2 * 55 * 55),
+    );
+    const eveningPeak = Math.exp(
+      -((totalMins - 1095) * (totalMins - 1095)) / (2 * 60 * 60),
+    );
+    peakFactor =
+      Math.max(morningPeak, eveningPeak) *
+      holidayProfile.commuterReductionFactor;
+  }
+
+  const freeFlowKmh =
+    distanceMeters > 0 && baseSec > 0
+      ? distanceMeters / 1000 / (baseSec / 3600)
+      : 50;
+  const urbanFactor =
+    freeFlowKmh <= 35
+      ? 1.25
+      : freeFlowKmh >= 75
+        ? 0.85
+        : 1.25 - ((freeFlowKmh - 35) / 40) * 0.4;
+
+  const contextRiskSec = baseSec * (0.03 + 0.11 * peakFactor) * urbanFactor;
+  const combinedSec =
+    Math.max(delayVarianceSec, contextRiskSec) +
+    Math.min(delayVarianceSec, contextRiskSec) * 0.35;
+
+  return Math.min(Math.round(baseSec * 0.35), Math.round(combinedSec));
+}
+
+/**
  * Fallback OSRM (con alternatives=true) usato solo quando MapKit nativo iOS non è disponibile
  * (es. Expo Go / Android / Web). Non appena l'app gira su build nativa iOS viene aggiornato a MapKit 03:00.
  */
@@ -3309,17 +3394,46 @@ export async function calculateDrivingEstimate(
                 : r.baseTravelTimeSeconds;
             const rawBaseMins = Math.max(1, Math.round(baseSec / 60));
 
+            const routeDistanceMeters =
+              direction === "return" &&
+              typeof r.returnDistanceMeters === "number" &&
+              r.returnDistanceMeters > 0
+                ? r.returnDistanceMeters
+                : r.distanceMeters;
             const liveItem = trafficMap.get(r.id);
             const rawCurrentSec = liveItem
               ? liveItem.expectedTravelTimeSeconds
               : baseSec;
-            const extraSec = computeWeatherExtraSeconds({
+            const weatherExtraSec = computeWeatherExtraSeconds({
               baseSec,
               isLiveMapKit,
               weather: routeWeather,
               isAppleMapKit,
             });
-            const adjustedCurrentSec = Math.max(60, rawCurrentSec + extraSec);
+            const pessimisticUpperExtraSec = computePessimisticMarginSeconds({
+              baseSec,
+              rawCurrentSec,
+              distanceMeters: routeDistanceMeters,
+              isLiveMapKit,
+              targetDate,
+              targetTimeStr,
+            });
+            const cappedUpperExtraSec = Math.min(
+              Math.round(baseSec * 0.5),
+              weatherExtraSec + pessimisticUpperExtraSec,
+            );
+            const baseWithWeatherSec = Math.max(
+              60,
+              rawCurrentSec + weatherExtraSec,
+            );
+            const pessimisticUpperSec = Math.max(
+              baseWithWeatherSec,
+              rawCurrentSec + cappedUpperExtraSec,
+            );
+            // Media aritmetica tra tempo MapKit (+meteo non-live) ed estremo superiore pessimistico
+            const adjustedCurrentSec = Math.round(
+              (baseWithWeatherSec + pessimisticUpperSec) / 2,
+            );
             const currentDurationMinutes = Math.max(
               1,
               Math.round(adjustedCurrentSec / 60),

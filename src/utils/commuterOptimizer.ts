@@ -26,7 +26,7 @@ import {
   jsDayToScheduleDayIndex,
 } from './excludedLessons';
 import { getDateForDayIndex } from './attendance';
-import { resolveClassroom, formatSapienzaAddress, SAPIENZA_BUILDINGS } from './classroomLocations';
+import { resolveClassroom, formatSapienzaAddress } from './classroomLocations';
 import { getOptimalRomeTransit } from './transitRouter';
 import { getStationTransitBoard, TransitBoardResult } from './transitBoardService';
 import { calculateDrivingEstimate, getStationNavigationQuery } from './drivingRouter';
@@ -431,27 +431,9 @@ function findDayLecture(
     return classEventToLectureTarget(chosenClass);
   }
 
-  // Se la giornata ha lezioni ma tutte sono state barrate dall'utente, calcola solo i treni senza lezione fittizia
-  if (allDayClasses.length > 0) {
-    return null;
-  }
-
-  // Fallback se giornata libera o fine settimana
-  const defaultBuilding = SAPIENZA_BUILDINGS.RM102; // Ariosto
-  const defaultStart = direction === 'outbound' ? '08:30' : '15:30';
-  const defaultEnd = direction === 'outbound' ? '10:30' : '17:30';
-
-  return {
-    subject: 'Prima Lezione del Giorno',
-    room: 'Aula 1 (Sede Ariosto)',
-    buildingName: defaultBuilding.name,
-    buildingCode: 'RM102',
-    address: defaultBuilding.address,
-    startTime: defaultStart,
-    endTime: defaultEnd,
-    latitude: defaultBuilding.latitude,
-    longitude: defaultBuilding.longitude,
-  };
+  // Se la giornata non ha lezioni attive (giorno libero feriale o tutte le lezioni barrate),
+  // restituisce null esattamente come nel fine settimana: monitoraggio treni stazione-stazione senza aule fittizie.
+  return null;
 }
 
 function getInitialCollapsedDirectLines(

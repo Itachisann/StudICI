@@ -31,6 +31,8 @@ import {
   computeRoomMatchesForDay,
   declineFriendRequest,
   formatBoardingRelationLabel,
+  FriendChosenTrainGroup,
+  getFriendsChosenTrainsForDay,
   refreshFriends,
 } from "../utils/commuterFriendsService";
 import { ClassEvent } from "../utils/scraper";
@@ -68,6 +70,16 @@ function formatCompactBoarding(m: RoomTrainMatch): string {
   return `Possibile salita a ${m.memberDepartureStation} (${m.memberDepartureTime})`;
 }
 
+function formatConfirmedCompactBoarding(m: RoomTrainMatch): string {
+  if (!m.sameBoardingStation && m.boardingDiffMinutes < 0) {
+    return `Già a bordo da ${m.memberDepartureStation} (${m.memberDepartureTime})`;
+  }
+  if (!m.sameBoardingStation && m.boardingDiffMinutes > 0) {
+    return `Sale a ${m.memberDepartureStation} (${m.memberDepartureTime}, +${m.boardingDiffMinutes}m)`;
+  }
+  return `Sale a ${m.memberDepartureStation} (${m.memberDepartureTime})`;
+}
+
 interface GroupedAlternativeTrain {
   cleanNumber: string;
   trainNumber: string;
@@ -75,6 +87,7 @@ interface GroupedAlternativeTrain {
   myDepartureTime: string;
   myArrivalTime: string;
   hasPreferred: boolean;
+  takingFriendsCount: number;
   matches: RoomTrainMatch[];
 }
 
@@ -88,6 +101,7 @@ function groupAlternativeTrains(
     if (existing) {
       existing.matches.push(m);
       if (isMyPref) existing.hasPreferred = true;
+      if (m.isMemberCertifiedTrain) existing.takingFriendsCount += 1;
     } else {
       map.set(m.cleanNumber, {
         cleanNumber: m.cleanNumber,
@@ -96,11 +110,28 @@ function groupAlternativeTrains(
         myDepartureTime: m.myDepartureTime,
         myArrivalTime: m.myArrivalTime,
         hasPreferred: isMyPref,
+        takingFriendsCount: m.isMemberCertifiedTrain ? 1 : 0,
         matches: [m],
       });
     }
   }
-  return Array.from(map.values());
+  const groups = Array.from(map.values());
+  for (const g of groups) {
+    g.matches.sort((a, b) => {
+      const aCert = a.isMemberCertifiedTrain ? 1 : 0;
+      const bCert = b.isMemberCertifiedTrain ? 1 : 0;
+      if (aCert !== bCert) return bCert - aCert;
+      return a.member.displayName.localeCompare(b.member.displayName);
+    });
+  }
+  groups.sort((a, b) => {
+    if (a.takingFriendsCount !== b.takingFriendsCount) {
+      return b.takingFriendsCount - a.takingFriendsCount;
+    }
+    if (a.hasPreferred !== b.hasPreferred) return a.hasPreferred ? -1 : 1;
+    return a.myDepartureTime.localeCompare(b.myDepartureTime);
+  });
+  return groups;
 }
 
 interface FriendsSheetProps {
@@ -148,6 +179,9 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
   const [overrideDirection, setOverrideDirection] = useState<
     "outbound" | "return" | null
   >(null);
+  const [expandedFriendsTrainsByDay, setExpandedFriendsTrainsByDay] = useState<
+    Record<number, boolean>
+  >({});
   const [expandedAltByDay, setExpandedAltByDay] = useState<
     Record<number, boolean>
   >({});
@@ -279,7 +313,16 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
     if (dir === viewDirection) return;
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setOverrideDirection(dir);
+    setExpandedFriendsTrainsByDay({});
     setExpandedAltByDay({});
+  };
+
+  const toggleFriendsTrainsForDay = (dayIdx: number) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setExpandedFriendsTrainsByDay((prev) => ({
+      ...prev,
+      [dayIdx]: !prev[dayIdx],
+    }));
   };
 
   const toggleAltForDay = (dayIdx: number) => {
@@ -304,16 +347,34 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
       });
       const exactOut = summary.exactOutboundMatches;
       const exactRet = summary.exactReturnMatches;
+      const friendsChosenOut: FriendChosenTrainGroup[] =
+        getFriendsChosenTrainsForDay({
+          room: snapshot.room,
+          myMemberId: myCode,
+          dayIdx: row.dayIdx,
+          direction: "outbound",
+        });
+      const friendsChosenRet: FriendChosenTrainGroup[] =
+        getFriendsChosenTrainsForDay({
+          room: snapshot.room,
+          myMemberId: myCode,
+          dayIdx: row.dayIdx,
+          direction: "return",
+        });
       const altOut = groupAlternativeTrains(summary.alternativeOutboundMatches);
       const altRet = groupAlternativeTrains(summary.alternativeReturnMatches);
-      const hasExactMatch = exactOut.length + exactRet.length > 0;
+      const hasExactOut = exactOut.length > 0;
+      const hasExactRet = exactRet.length > 0;
       return {
         ...row,
         exactOut,
         exactRet,
+        friendsChosenOut,
+        friendsChosenRet,
         altOut,
         altRet,
-        hasExactMatch,
+        hasExactOut,
+        hasExactRet,
       };
     });
   }, [
@@ -498,10 +559,15 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
                   )}
                   {weekData.map((d, idx) => {
                     const isToday = d.dayIdx === todayDayIdx;
-                    const dotColor = isToday
-                      ? "#ffffff"
-                      : d.hasExactMatch
-                        ? "#34d399"
+                    const hasExactForDir =
+                      viewDirection === "outbound"
+                        ? d.hasExactOut
+                        : d.hasExactRet;
+                    // Pallino verde ESCLUSIVAMENTE se ci sono coincidenze certificate tra i treni standard/preferenziali
+                    const dotColor = hasExactForDir
+                      ? "#34d399"
+                      : isToday
+                        ? "#ffffff"
                         : null;
                     const labelColor =
                       pagerWidth > 0
@@ -562,8 +628,15 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
               {weekData.map((day) => {
                 const exactMatches =
                   viewDirection === "outbound" ? day.exactOut : day.exactRet;
+                const friendsChosenTrains =
+                  viewDirection === "outbound"
+                    ? day.friendsChosenOut
+                    : day.friendsChosenRet;
                 const altTrains =
                   viewDirection === "outbound" ? day.altOut : day.altRet;
+                const isFriendsChosenOpen = Boolean(
+                  expandedFriendsTrainsByDay[day.dayIdx],
+                );
                 const isAltOpen = Boolean(expandedAltByDay[day.dayIdx]);
 
                 return (
@@ -582,65 +655,73 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
                     </Text>
 
                     {exactMatches.length > 0 ? (
-                      <View style={styles.exactHeroCard}>
-                        <View style={styles.exactHeroHeader}>
-                          <View style={styles.trainNumberPill}>
-                            <Ionicons
-                              name="train"
-                              size={13}
-                              color="#34d399"
-                              style={{ marginRight: 5 }}
-                            />
-                            <Text style={styles.trainNumberPillText}>
-                              {exactMatches[0].trainNumber}
-                            </Text>
-                            {exactMatches[0].isMyPreferredTrain && (
+                      groupAlternativeTrains(exactMatches).map((exactGroup, egIdx) => (
+                        <View
+                          key={`exact-group-${exactGroup.cleanNumber}`}
+                          style={[
+                            styles.exactHeroCard,
+                            egIdx > 0 && { marginTop: 10 },
+                          ]}
+                        >
+                          <View style={styles.exactHeroHeader}>
+                            <View style={styles.trainNumberPill}>
                               <Ionicons
-                                name="star"
-                                size={11}
-                                color="#fbbf24"
-                                style={{ marginLeft: 5 }}
+                                name="train"
+                                size={13}
+                                color="#34d399"
+                                style={{ marginRight: 5 }}
                               />
-                            )}
-                          </View>
-                          {exactMatches[0].myDepartureTime ? (
-                            <Text style={styles.exactTimeText}>
-                              {exactMatches[0].myDepartureTime}
-                              {exactMatches[0].myArrivalTime
-                                ? ` → ${exactMatches[0].myArrivalTime}`
-                                : ""}
-                            </Text>
-                          ) : null}
-                        </View>
-
-                        {exactMatches.map((m, idx) => (
-                          <React.Fragment
-                            key={`${m.member.id}_${m.cleanNumber}`}
-                          >
-                            {idx > 0 && <View style={styles.exactSeparator} />}
-                            <View style={styles.exactMemberRow}>
-                              <View
-                                style={[
-                                  styles.avatarCircle,
-                                  { backgroundColor: m.member.avatarColor },
-                                ]}
-                              >
-                                <Text style={styles.avatarText}>
-                                  {m.member.avatarInitials}
-                                </Text>
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <Text style={styles.memberName}>
-                                  {m.member.displayName}
-                                </Text>
-                                <Text style={styles.exactBoardingText}>
-                                  {formatBoardingRelationLabel(m)}
-                                </Text>
-                              </View>
+                              <Text style={styles.trainNumberPillText}>
+                                {exactGroup.trainNumber}
+                              </Text>
+                              {exactGroup.hasPreferred && (
+                                <Ionicons
+                                  name="star"
+                                  size={11}
+                                  color="#fbbf24"
+                                  style={{ marginLeft: 5 }}
+                                />
+                              )}
                             </View>
-                          </React.Fragment>
-                        ))}
-                      </View>
+                            {exactGroup.myDepartureTime ? (
+                              <Text style={styles.exactTimeText}>
+                                {exactGroup.myDepartureTime}
+                                {exactGroup.myArrivalTime
+                                  ? ` → ${exactGroup.myArrivalTime}`
+                                  : ""}
+                              </Text>
+                            ) : null}
+                          </View>
+
+                          {exactGroup.matches.map((m, idx) => (
+                            <React.Fragment
+                              key={`${m.member.id}_${m.cleanNumber}`}
+                            >
+                              {idx > 0 && <View style={styles.exactSeparator} />}
+                              <View style={styles.exactMemberRow}>
+                                <View
+                                  style={[
+                                    styles.avatarCircle,
+                                    { backgroundColor: m.member.avatarColor },
+                                  ]}
+                                >
+                                  <Text style={styles.avatarText}>
+                                    {m.member.avatarInitials}
+                                  </Text>
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.memberName}>
+                                    {m.member.displayName}
+                                  </Text>
+                                  <Text style={styles.exactBoardingText}>
+                                    {formatBoardingRelationLabel(m)}
+                                  </Text>
+                                </View>
+                              </View>
+                            </React.Fragment>
+                          ))}
+                        </View>
+                      ))
                     ) : (
                       <View style={styles.noExactCard}>
                         <Ionicons
@@ -666,7 +747,122 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
                       </View>
                     )}
 
-                    {/* Accordion Altri treni in comune (chiuso di default) */}
+                    {/* SEZIONE 2: Menu a tendina "Treni scelti dagli amici" (indipendente dalle mie coincidenze, raggruppati per treno) */}
+                    {friendsChosenTrains.length > 0 && (
+                      <View style={styles.accordionCard}>
+                        <TouchableOpacity
+                          style={styles.accordionHeader}
+                          activeOpacity={0.75}
+                          onPress={() => toggleFriendsTrainsForDay(day.dayIdx)}
+                        >
+                          <View style={styles.accordionHeaderLeft}>
+                            <View style={styles.accordionIconBox}>
+                              <Ionicons
+                                name="train-outline"
+                                size={15}
+                                color="#34d399"
+                              />
+                            </View>
+                            <Text style={styles.accordionTitle}>
+                              Treni scelti dagli amici
+                            </Text>
+                          </View>
+                          <View style={styles.accordionHeaderRight}>
+                            <View style={styles.countPill}>
+                              <Text style={styles.countPillText}>
+                                {friendsChosenTrains.length}
+                              </Text>
+                            </View>
+                            <Ionicons
+                              name={
+                                isFriendsChosenOpen
+                                  ? "chevron-up"
+                                  : "chevron-down"
+                              }
+                              size={17}
+                              color="#8e8e93"
+                            />
+                          </View>
+                        </TouchableOpacity>
+
+                        {isFriendsChosenOpen && (
+                          <View style={styles.accordionBody}>
+                            {friendsChosenTrains.map((group, gIdx) => (
+                              <React.Fragment
+                                key={`friend-chosen-${group.cleanNumber}`}
+                              >
+                                {gIdx > 0 && <View style={styles.separator} />}
+                                <View style={styles.altTrainBlock}>
+                                  <View style={styles.altTrainTopRow}>
+                                    <View style={styles.altTrainIdRow}>
+                                      <Text style={styles.altTrainNumber}>
+                                        {group.trainNumber}
+                                      </Text>
+                                      {group.earliestDepartureTime ? (
+                                        <Text style={styles.altTrainTime}>
+                                          · {group.earliestDepartureTime}
+                                        </Text>
+                                      ) : null}
+                                    </View>
+                                    {group.members.length > 1 && (
+                                      <View style={styles.countPill}>
+                                        <Text style={styles.countPillText}>
+                                          {group.members.length} amici
+                                        </Text>
+                                      </View>
+                                    )}
+                                  </View>
+
+                                  <View style={styles.altFriendsList}>
+                                    {group.members.map((fm) => (
+                                      <View
+                                        key={`${fm.member.id}_${group.cleanNumber}`}
+                                        style={styles.altFriendRow}
+                                      >
+                                        <View
+                                          style={[
+                                            styles.miniAvatar,
+                                            {
+                                              backgroundColor:
+                                                fm.member.avatarColor,
+                                            },
+                                          ]}
+                                        >
+                                          <Text style={styles.miniAvatarText}>
+                                            {fm.member.avatarInitials}
+                                          </Text>
+                                        </View>
+                                        <View style={{ flex: 1 }}>
+                                          <Text style={styles.altFriendName}>
+                                            {fm.member.displayName}
+                                          </Text>
+                                          <Text
+                                            style={[
+                                              styles.altFriendText,
+                                              { color: "#cbd5e1" },
+                                            ]}
+                                          >
+                                            {fm.departureStation &&
+                                            fm.departureTime
+                                              ? `Da ${fm.departureStation} · ${fm.departureTime}${fm.arrivalTime ? ` → ${fm.arrivalTime}` : ""}`
+                                              : fm.departureTime
+                                                ? `Partenza ${fm.departureTime}`
+                                                : fm.departureStation ||
+                                                  "Treno di giornata"}
+                                          </Text>
+                                        </View>
+                                      </View>
+                                    ))}
+                                  </View>
+                                </View>
+                              </React.Fragment>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+                    )}
+
+                    {/* SEZIONE 3: Accordion Treni in comune (chiuso di default) */}
                     {altTrains.length > 0 && (
                       <View style={styles.accordionCard}>
                         <TouchableOpacity
@@ -683,7 +879,7 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
                               />
                             </View>
                             <Text style={styles.accordionTitle}>
-                              Altri treni in comune
+                              Treni in comune
                             </Text>
                           </View>
                           <View style={styles.accordionHeaderRight}>
@@ -744,33 +940,46 @@ export const FriendsSheet: React.FC<FriendsSheetProps> = ({
                                   </View>
 
                                   <View style={styles.altFriendsList}>
-                                    {group.matches.map((m) => (
-                                      <View
-                                        key={`${m.member.id}_${group.cleanNumber}`}
-                                        style={styles.altFriendRow}
-                                      >
+                                    {group.matches.map((m) => {
+                                      const isTaking = Boolean(
+                                        m.isMemberCertifiedTrain,
+                                      );
+                                      return (
                                         <View
-                                          style={[
-                                            styles.miniAvatar,
-                                            {
-                                              backgroundColor:
-                                                m.member.avatarColor,
-                                            },
-                                          ]}
+                                          key={`${m.member.id}_${group.cleanNumber}`}
+                                          style={styles.altFriendRow}
                                         >
-                                          <Text style={styles.miniAvatarText}>
-                                            {m.member.avatarInitials}
-                                          </Text>
+                                          <View
+                                            style={[
+                                              styles.miniAvatar,
+                                              {
+                                                backgroundColor:
+                                                  m.member.avatarColor,
+                                              },
+                                            ]}
+                                          >
+                                            <Text style={styles.miniAvatarText}>
+                                              {m.member.avatarInitials}
+                                            </Text>
+                                          </View>
+                                          <View style={{ flex: 1 }}>
+                                            <Text style={styles.altFriendName}>
+                                              {m.member.displayName}
+                                            </Text>
+                                            <Text
+                                              style={[
+                                                styles.altFriendText,
+                                                isTaking && { color: "#cbd5e1" },
+                                              ]}
+                                            >
+                                              {isTaking
+                                                ? formatConfirmedCompactBoarding(m)
+                                                : formatCompactBoarding(m)}
+                                            </Text>
+                                          </View>
                                         </View>
-                                        <Text style={styles.altFriendText}>
-                                          <Text style={styles.altFriendName}>
-                                            {m.member.displayName}
-                                          </Text>
-                                          {" · "}
-                                          {formatCompactBoarding(m)}
-                                        </Text>
-                                      </View>
-                                    ))}
+                                      );
+                                    })}
                                   </View>
                                 </View>
                               </React.Fragment>
@@ -1125,6 +1334,7 @@ const styles = StyleSheet.create({
     lineHeight: 17,
   },
   altFriendName: {
+    fontSize: 13,
     color: "#e4e4e7",
     fontWeight: "600",
   },

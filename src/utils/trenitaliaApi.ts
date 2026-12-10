@@ -2780,6 +2780,49 @@ function findPenultimateActiveStop(
  * binari e ritardi specifici alle due stazioni del pendolare, stato di partenza/arrivo.
  * Funziona anche per treni già conclusi (ViaggiaTreno conserva la corsa fino a fine giornata).
  */
+/**
+ * Rileva se un payload ViaggiaTreno (andamentoTreno, /partenze o /arrivi) riporta
+ * ESPLICITAMENTE uno stato N.D. / non disponibile / non rilevato.
+ * Non scatta mai per normali treni fermi in stazione con ritardo numerico valido.
+ */
+function isExplicitViaggiaTrenoND(data: any): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const stato = String(data.statoTreno || '').trim().toUpperCase();
+  if (stato === 'NON_DISPONIBILE' || stato === 'N.D.') {
+    return true;
+  }
+  const compRit0 = Array.isArray(data.compRitardo) ? String(data.compRitardo[0] || '') : '';
+  const compRitAnd0 = Array.isArray(data.compRitardoAndamento)
+    ? String(data.compRitardoAndamento[0] || '')
+    : '';
+  const ndPattern = /\bn\.?\s*d\.?\b|non\s+disponibil|non\s+rilevat/i;
+  return ndPattern.test(compRit0) || ndPattern.test(compRitAnd0);
+}
+
+/**
+ * Imposta lo stato N.D. / Info non disponibili sul treno azzerando qualsiasi ritardo
+ * o stato "Fermo a ..." fittizio calcolato dall'orologio locale.
+ */
+function markTrainTelemetryUnavailable(train: LiveTrainInfo): void {
+  train.isTelemetryUnavailable = true;
+  train.trainStatusType = 'telemetry_unavailable';
+  train.statusDescription = 'Info non disponibili';
+  train.delayMinutes = 0;
+  train.arrivalDelayAtStation = undefined;
+  train.departureDelayAtStation = undefined;
+  train.arrivalTimeActual = train.arrivalTimePlanned;
+  if (!train.isDepartedFromStation) {
+    train.departureTimeActual = train.departureTimePlanned;
+  }
+  train.isArrivedAtDestination = false;
+  train.isStoppedInStation = false;
+  train.stoppedStationName = undefined;
+  train.stoppedSinceMillis = undefined;
+  train.stoppedMinutes = undefined;
+  train.stoppedStationEstimatedDep = undefined;
+  train.isLive = false;
+}
+
 function applyAndamentoToTrain(
   train: LiveTrainInfo,
   aData: any,
@@ -2865,6 +2908,49 @@ function applyAndamentoToTrain(
 
   const planDepM = parseTimeToMinutes(train.departureTimePlanned);
   const planArrM = parseTimeToMinutes(train.arrivalTimePlanned || '');
+
+  // Se ViaggiaTreno segnala ESPLICITAMENTE N.D. / Non disponibile (o ritardo nullo senza alcun rilevamento
+  // dopo la partenza programmata) su un treno non ancora arrivato a destinazione, NON fabbricare
+  // ritardi fittizi dall'orologio locale né stati "Fermo a ...": marca subito N.D.
+  // (I treni normalmente fermi in stazione con ritardo numerico valido NON entrano in questo ramo.)
+  const arrStopAlreadyReached = Boolean(
+    (arrStop &&
+      ((typeof arrStop.arrivoReale === 'number' && arrStop.arrivoReale > 0) ||
+        (typeof arrStop.partenzaReale === 'number' && arrStop.partenzaReale > 0))) ||
+      (arrIdx >= 0 && latestProgressIdx > arrIdx) ||
+      (aData.arrivato === true && arrIdx >= 0 && arrIdx === aData.fermate.length - 1)
+  );
+  const isCancelledOrDiverted =
+    aData.provvedimento === 1 ||
+    aData.statoTreno === 'SOPPRESSO' ||
+    aData.provvedimento === 3 ||
+    aData.statoTreno === 'DEVIATO' ||
+    train.trainStatusType === 'cancelled' ||
+    train.trainStatusType === 'diverted';
+  const explicitNd = isExplicitViaggiaTrenoND(aData);
+  const nullDelayNoDetection =
+    (aData.ritardo === null || aData.ritardo === undefined) &&
+    (!aData.stazioneUltimoRilevamento || aData.stazioneUltimoRilevamento === '--') &&
+    typeof aData.oraUltimoRilevamento !== 'number' &&
+    !hasAnyReal &&
+    planDepM > 0 &&
+    sameDayMinutesElapsed(planDepM, nowM) >= 2;
+
+  if (!arrStopAlreadyReached && !isCancelledOrDiverted && (explicitNd || nullDelayNoDetection)) {
+    const depRealMs =
+      depStop && typeof depStop.partenzaReale === 'number' && depStop.partenzaReale > 0
+        ? depStop.partenzaReale
+        : undefined;
+    if (depRealMs) {
+      train.isDeparted = true;
+      train.isDepartedFromStation = true;
+      train.departureTimeActual = formatMillisToTime(depRealMs);
+    } else {
+      train.isDepartedFromStation = false;
+    }
+    markTrainTelemetryUnavailable(train);
+    return true;
+  }
 
   // Stato di sosta attiva in una fermata precedente o intermedia (es. treno fermo a Terni prima di Orte)
   const stoppedMatch = !notDepartedFromOrigin
@@ -3231,15 +3317,20 @@ function isAndamentoAnomalousOrND(
     return true;
   }
 
-  const compRitStr = Array.isArray(aData.compRitardo)
-    ? String(aData.compRitardo[0] || '')
-    : '';
-  const hasNdText = /n\.?d\.?|non\s+disponibil/i.test(compRitStr);
-  if (hasNdText) {
+  if (isExplicitViaggiaTrenoND(aData)) {
     return true;
   }
 
-  if (estArrM > 0 && sameDayMinutesElapsed(estArrM, nowM) >= 0 && !train.isArrivedAtDestination) {
+  // Un treno legittimamente fermo in stazione con ritardo numerico valido da ViaggiaTreno non è N.D.
+  if (
+    train.isStoppedInStation &&
+    typeof aData.ritardo === 'number' &&
+    !(estArrM > 0 && sameDayMinutesElapsed(estArrM, nowM) >= 3)
+  ) {
+    return false;
+  }
+
+  if (estArrM > 0 && sameDayMinutesElapsed(estArrM, nowM) >= 3 && !train.isArrivedAtDestination) {
     return true;
   }
 
@@ -3339,18 +3430,7 @@ async function crossCheckStationBoardForTrain(
   );
 
   const markUnavailable = () => {
-    train.isTelemetryUnavailable = true;
-    train.trainStatusType = 'telemetry_unavailable';
-    train.statusDescription = 'Info non disponibili';
-    train.delayMinutes = 0;
-    train.arrivalDelayAtStation = undefined;
-    train.departureDelayAtStation = undefined;
-    train.arrivalTimeActual = train.arrivalTimePlanned;
-    if (!train.isDepartedFromStation) {
-      train.departureTimeActual = train.departureTimePlanned;
-    }
-    train.isArrivedAtDestination = false;
-    train.isLive = false;
+    markTrainTelemetryUnavailable(train);
   };
 
   if (!entry) {
@@ -3360,9 +3440,10 @@ async function crossCheckStationBoardForTrain(
       train.isTelemetryUnavailable = false;
       return;
     }
-    // Se il treno ha già telemetria live confermata (es. partito dalla stazione con orario effettivo o binario live),
+    // Se il treno ha già telemetria live confermata (e NON è già stato marcato N.D. da andamentoTreno),
     // non degradarlo a "Info non disponibili / N.D." solo perché non compare nella finestra corrente del tabellone.
     const hasConfirmedLiveData = Boolean(
+      !train.isTelemetryUnavailable &&
       train.isDepartedFromStation &&
         (train.departureTimeActual ||
           typeof train.departureDelayAtStation === 'number' ||
@@ -3409,10 +3490,7 @@ async function crossCheckStationBoardForTrain(
     return;
   }
 
-  const entryCompRit = Array.isArray(entry.compRitardo)
-    ? String(entry.compRitardo[0] || '')
-    : '';
-  const entrySaysNd = /n\.?d\.?|non\s+disponibil/i.test(entryCompRit);
+  const entrySaysNd = isExplicitViaggiaTrenoND(entry);
 
   if (!isPreDeparture) {
     const isArrivedBoard = Boolean(
@@ -3483,8 +3561,14 @@ async function crossCheckStationBoardForTrain(
   const boardDepDelay =
     !entrySaysNd && typeof entry.ritardo === 'number' ? entry.ritardo : undefined;
   const planArrM = parseTimeToMinutes(train.arrivalTimePlanned || '');
+  const hasRealBoardDepSignal = Boolean(
+    boardDepDelay !== undefined ||
+      cleanEffDep ||
+      entry.inStazione === true ||
+      isBeforeScheduledDep
+  );
 
-  if (!entrySaysNd) {
+  if (!entrySaysNd && hasRealBoardDepSignal) {
     const resolvedDelay =
       boardDepDelay !== undefined
         ? boardDepDelay
@@ -5350,4 +5434,124 @@ export function evaluateTrainStatus(
       capacityWarning: train.capacityWarning,
     };
   }
+}
+
+
+export interface RailTimetableChangeNotice {
+  season: 'invernale' | 'estivo';
+  changeDateIso: string;
+  changeDateDisplay: string;
+  severity: 'warning' | 'info';
+  title: string;
+  message: string;
+  isReducedFeedLikely: boolean;
+}
+
+/**
+ * Calcola dinamicamente la 2ª domenica del mese indicato (0-based: 5 = Giugno, 11 = Dicembre),
+ * data ufficiale del cambio orario ferroviario europeo (UIC / Trenitalia / RFI) ogni anno.
+ */
+function getSecondSundayOfMonth(year: number, monthIndex: number): Date {
+  const first = new Date(year, monthIndex, 1, 12, 0, 0, 0);
+  const firstDay = first.getDay();
+  const firstSundayDay = firstDay === 0 ? 1 : 8 - firstDay;
+  return new Date(year, monthIndex, firstSundayDay + 7, 12, 0, 0, 0);
+}
+
+/**
+ * Analizza dinamicamente la data selezionata (e il numero di treni restituiti dai feed GTFS)
+ * per segnalare i giorni a cavallo del cambio orario ferroviario Trenitalia (estivo / invernale),
+ * in cui Transitous/GTFS possono esporre temporaneamente solo una parte delle corse.
+ */
+export function getRailTimetableChangeNotice(params: {
+  targetDate: Date;
+  availableTrainsCount?: number;
+  today?: Date;
+}): RailTimetableChangeNotice | null {
+  const { targetDate, availableTrainsCount, today = new Date() } = params;
+  const targetNoon = new Date(
+    targetDate.getFullYear(),
+    targetDate.getMonth(),
+    targetDate.getDate(),
+    12,
+    0,
+    0,
+    0
+  );
+  const todayNoon = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate(),
+    12,
+    0,
+    0,
+    0
+  );
+
+  const year = targetNoon.getFullYear();
+  const candidates: { date: Date; season: 'estivo' | 'invernale'; monthLabel: string }[] = [
+    { date: getSecondSundayOfMonth(year - 1, 11), season: 'invernale', monthLabel: 'Dicembre' },
+    { date: getSecondSundayOfMonth(year, 5), season: 'estivo', monthLabel: 'Giugno' },
+    { date: getSecondSundayOfMonth(year, 11), season: 'invernale', monthLabel: 'Dicembre' },
+    { date: getSecondSundayOfMonth(year + 1, 5), season: 'estivo', monthLabel: 'Giugno' },
+  ];
+
+  const MS_PER_DAY = 86_400_000;
+  for (const cand of candidates) {
+    const dayDiffFromChange = Math.round(
+      (targetNoon.getTime() - cand.date.getTime()) / MS_PER_DAY
+    );
+    const todayDiffFromChange = Math.round(
+      (todayNoon.getTime() - cand.date.getTime()) / MS_PER_DAY
+    );
+
+    const yyyy = cand.date.getFullYear();
+    const mm = String(cand.date.getMonth() + 1).padStart(2, '0');
+    const dd = String(cand.date.getDate()).padStart(2, '0');
+    const changeDateIso = `${yyyy}-${mm}-${dd}`;
+    const changeDateDisplay = `${cand.date.getDate()} ${cand.monthLabel}`;
+
+    // Giorno selezionato dal cambio orario in poi (primi 10 giorni) mentre siamo prima o nei primi 4 giorni del cambio
+    if (dayDiffFromChange >= 0 && dayDiffFromChange <= 10 && todayDiffFromChange <= 4) {
+      const isReducedFeedLikely =
+        typeof availableTrainsCount === 'number' && availableTrainsCount <= 5;
+      if (isReducedFeedLikely) {
+        return {
+          season: cand.season,
+          changeDateIso,
+          changeDateDisplay,
+          severity: 'warning',
+          title: `Cambio orario ${cand.season} (${changeDateDisplay})`,
+          message: `Da domenica ${changeDateDisplay} entra in vigore l'orario ${cand.season} Trenitalia: i feed esterni per questa data potrebbero mostrare temporaneamente meno treni finché non vengono aggiornati.`,
+          isReducedFeedLikely: true,
+        };
+      }
+      if (dayDiffFromChange <= 7) {
+        return {
+          season: cand.season,
+          changeDateIso,
+          changeDateDisplay,
+          severity: 'info',
+          title: `Nuovo orario ${cand.season} dal ${changeDateDisplay}`,
+          message: `Da domenica ${changeDateDisplay} entra in vigore l'orario ${cand.season} Trenitalia: alcuni treni potrebbero subire variazioni di orario o numero.`,
+          isReducedFeedLikely: false,
+        };
+      }
+    }
+
+    // Vigilia (sabato) del cambio orario
+    if (dayDiffFromChange === -1 && todayDiffFromChange <= 0) {
+      return {
+        season: cand.season,
+        changeDateIso,
+        changeDateDisplay,
+        severity: 'info',
+        title: `Cambio orario ${cand.season} domani`,
+        message: `Da domenica ${changeDateDisplay} cambia l'orario ferroviario Trenitalia: le corse della prossima settimana potrebbero variare.`,
+        isReducedFeedLikely: false,
+      };
+    }
+  }
+
+  return null;
 }

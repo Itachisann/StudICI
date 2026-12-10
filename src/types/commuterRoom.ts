@@ -129,6 +129,10 @@ export interface RoomTrainMatch {
   isMemberSelectedTrain: boolean;
   isMyPreferredTrain?: boolean;
   isMemberPreferredTrain?: boolean;
+  /** True se il treno rientra nei treni certificati di giornata dell'utente (preferenziali XOR standard di giornata) */
+  isMyCertifiedTrain?: boolean;
+  /** True se l'amico prende effettivamente questo treno come proprio treno certificato di giornata (preferenziali XOR standard) */
+  isMemberCertifiedTrain?: boolean;
 }
 
 export interface RoomTimeSlot {

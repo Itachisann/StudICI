@@ -183,6 +183,7 @@ import {
 } from "../utils/savedDocuments";
 import {
   checkCourseUpdates,
+  clearScraperMemoryCache,
   Degree,
   fetchAllCourseData,
   fetchDegrees,
@@ -194,6 +195,7 @@ import {
   ScheduleData,
   Tab,
 } from "../utils/scraper";
+import { invalidateViaggioStartupSnapshot } from "../utils/commuterOptimizer";
 import {
   getStudentInfo,
   saveStudentInfo,
@@ -1679,12 +1681,14 @@ export default function ProfiloScreen() {
             ["selectedDegreeName", degree.name],
             ["selectedDegreeClassName", degree.className || ""],
           ]);
-          notifyDegreeChanged(degree.url, degree.name);
           await saveCourseDefaultTabPreference(
             degree.url,
             activeTab,
             activeTabObj?.name,
           );
+          invalidateViaggioStartupSnapshot();
+          notifyCourseConfigChanged();
+          notifyDegreeChanged(degree.url, degree.name);
 
           setDegreeUrl(degree.url);
           setDegreeName(degree.name);
@@ -1734,7 +1738,6 @@ export default function ProfiloScreen() {
       if (degree.className) {
         await AsyncStorage.setItem("selectedDegreeClassName", degree.className);
       }
-      notifyDegreeChanged(degree.url, degree.name);
 
       const savedTabForDegree = await AsyncStorage.getItem(
         `defaultTabUrl_${degree.url}`,
@@ -1748,6 +1751,9 @@ export default function ProfiloScreen() {
         firstTab,
         firstTabObj?.name,
       );
+      invalidateViaggioStartupSnapshot();
+      notifyCourseConfigChanged();
+      notifyDegreeChanged(degree.url, degree.name);
 
       setDegreeUrl(degree.url);
       setDegreeName(degree.name);
@@ -1791,7 +1797,9 @@ export default function ProfiloScreen() {
       }
     }
     await AsyncStorage.multiSet(pairs);
+    invalidateViaggioStartupSnapshot();
     notifyCourseConfigChanged();
+    notifyDegreeChanged(degreeUrl, degreeName || undefined);
     setChannelModalVisible(false);
     refreshCommuterAlarmsInBackground(true).catch(() => {});
   };
@@ -1816,11 +1824,15 @@ export default function ProfiloScreen() {
       ];
       const cacheKeys = allKeys.filter((k) => !keysToKeep.includes(k));
       await AsyncStorage.multiRemove(cacheKeys);
+      clearScraperMemoryCache();
 
       const { tabs } = await fetchAllCourseData(degreeUrl, true, (stepMsg) => {
         setDownloadProgressText(stepMsg);
       });
       setAvailableTabs(tabs);
+      invalidateViaggioStartupSnapshot();
+      notifyCourseConfigChanged();
+      notifyDegreeChanged(degreeUrl, degreeName || undefined);
       setDownloadingCourse(null);
 
       Alert.alert(
