@@ -2235,8 +2235,8 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         </View>
       )}
 
-      {/* ── Sezione "Linee consigliate" nascosta quando si consultano le Corse passate ── */}
-      {boardData && visibleDirectLines.length > 0 && !showPastDepartures && (
+      {/* ── Sezione "Linee consigliate" sempre visibile anche quando si apre la tendina Corse passate ── */}
+      {boardData && visibleDirectLines.length > 0 && (
         <View style={styles.chipsSection}>
           <Text style={styles.chipsLabel}>Linee consigliate</Text>
           <View style={styles.chipsContainer}>

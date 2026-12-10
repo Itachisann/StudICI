@@ -11,6 +11,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   fetchAllCourseData,
   getWarmCourseStartupSnapshot,
+  subscribeToDegreeChanges,
   Tab,
   ScheduleData,
 } from '../utils/scraper';
@@ -108,9 +109,10 @@ function extractRoomEntries(
     const dispName = normalizeDisplayName(c.aulaName);
     if (!canon || canon === 'aula' || dispName.toLowerCase() === 'aula') return;
     const fallbackRes = resolveClassroom(c.aulaName, contextHeader);
-    const bCode = (c.building || fallbackRes.buildingCode || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
+    const bCode = (c.building || fallbackRes.buildingCode || '').match(/(?:RM|CU|PL|LT)\d{3}/i)?.[0]?.toUpperCase();
     const bInfo = bCode ? SAPIENZA_BUILDINGS[bCode] : undefined;
-    const finalAddress = formatSapienzaAddress(c.address || bInfo?.address || fallbackRes.address, bCode);
+    // La via ufficiale del foglio aule (SAPIENZA_BUILDINGS) ha sempre priorità rispetto al foglio singolo del corso
+    const finalAddress = bInfo?.address || formatSapienzaAddress(c.address || fallbackRes.address, bCode);
     const res: ResolvedClassroom = {
       displayName: dispName,
       buildingName: c.building || bInfo?.name || fallbackRes.buildingName,
@@ -137,9 +139,9 @@ function extractRoomEntries(
         if (!canon || canon === 'aula' || dispName.toLowerCase() === 'aula') return;
 
         const fallbackRes = resolveClassroom(cls.room, contextHeader);
-        const bCode = (cls.building || fallbackRes.buildingCode || '').match(/RM\d{3}/i)?.[0]?.toUpperCase();
+        const bCode = (cls.building || fallbackRes.buildingCode || '').match(/(?:RM|CU|PL|LT)\d{3}/i)?.[0]?.toUpperCase();
         const bInfo = bCode ? SAPIENZA_BUILDINGS[bCode] : undefined;
-        const finalAddress = formatSapienzaAddress(cls.address || bInfo?.address || fallbackRes.address, bCode);
+        const finalAddress = bInfo?.address || formatSapienzaAddress(cls.address || fallbackRes.address, bCode);
 
         // Verifica se per questa aula e questo giorno della settimana esiste una variante specifica (es. "15 (lunedi)")
         const escapedCanon = canon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -380,7 +382,10 @@ export default function AuleScreen() {
     try {
       const storagePairs = await AsyncStorage.multiGet(['selectedDegreeUrl', 'defaultTabUrl']);
       const storedUrl = storagePairs[0]?.[1] || null;
-      const storedDefaultTab = storagePairs[1]?.[1] || null;
+      const fallbackDefaultTab = storagePairs[1]?.[1] || null;
+      const storedDefaultTab =
+        (storedUrl ? await AsyncStorage.getItem(`defaultTabUrl_${storedUrl}`) : null) ||
+        fallbackDefaultTab;
 
       if (!storedUrl) {
         degreeUrlRef.current = null;
@@ -414,7 +419,10 @@ export default function AuleScreen() {
       const { tabs: fetchedTabs, schedules } = courseData;
       const curSelected = selectedTabRef.current;
       const currentActive = curSelected && fetchedTabs.find(t => t.url === curSelected.url);
-      const target = currentActive || fetchedTabs.find(t => t.url === storedDefaultTab) || fetchedTabs[0];
+      const target =
+        (storedDefaultTab ? fetchedTabs.find(t => t.url === storedDefaultTab) : undefined) ||
+        currentActive ||
+        fetchedTabs[0];
 
       // Fast-skip su ritorno tab se corso, canale, orario e lezioni manuali sono identici in RAM
       if (
@@ -459,7 +467,14 @@ export default function AuleScreen() {
     const timer = setTimeout(() => {
       void loadData(false);
     }, 0);
-    return () => clearTimeout(timer);
+    // Aggiornamento istantaneo di Aule al cambio corso o download nuovi dati
+    const unsubDegree = subscribeToDegreeChanges(() => {
+      void loadData(false);
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubDegree();
+    };
   }, [loadData]);
 
   useFocusEffect(

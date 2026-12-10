@@ -163,6 +163,7 @@ import {
   cleanPlatform,
   enrichTrainFromCachedAndamento,
   evaluateTrainStatus,
+  getRailTimetableChangeNotice,
   isSameStation,
   minutesToTime,
   parseTimeToMinutes,
@@ -1536,6 +1537,15 @@ export default function ViaggioScreen() {
     const d = getWeekdayDate(selectedDayIdx);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }, [selectedDayIdx]);
+
+  const railTimetableChangeNotice = useMemo(
+    () =>
+      getRailTimetableChangeNotice({
+        targetDate: getWeekdayDate(selectedDayIdx),
+        availableTrainsCount: itinerary?.availableTrains?.length,
+      }),
+    [selectedDayIdx, itinerary?.availableTrains?.length],
+  );
 
   // Helper lezioni attive (non escluse) per un giorno specifico — usato per Stanza Pendolari
   const getActiveClassesForDay = useCallback(
@@ -7525,6 +7535,75 @@ export default function ViaggioScreen() {
                                   );
                                 })()}
 
+                                {/* Eventuale Avviso cambio orario ferroviario Trenitalia (2ª domenica di Giugno / Dicembre) */}
+                                {railTimetableChangeNotice && (
+                                  <View
+                                    style={{
+                                      flexDirection: "row",
+                                      alignItems: "flex-start",
+                                      gap: 8,
+                                      marginTop: 2,
+                                      marginBottom: 14,
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 8,
+                                      borderRadius: 10,
+                                      borderWidth: 1,
+                                      backgroundColor:
+                                        railTimetableChangeNotice.severity ===
+                                        "warning"
+                                          ? "rgba(245, 158, 11, 0.14)"
+                                          : "rgba(56, 189, 248, 0.12)",
+                                      borderColor:
+                                        railTimetableChangeNotice.severity ===
+                                        "warning"
+                                          ? "rgba(245, 158, 11, 0.36)"
+                                          : "rgba(56, 189, 248, 0.30)",
+                                    }}
+                                  >
+                                    <Ionicons
+                                      name={
+                                        railTimetableChangeNotice.severity ===
+                                        "warning"
+                                          ? "alert-circle"
+                                          : "calendar-outline"
+                                      }
+                                      size={15}
+                                      color={
+                                        railTimetableChangeNotice.severity ===
+                                        "warning"
+                                          ? "#fbbf24"
+                                          : "#38bdf8"
+                                      }
+                                      style={{ marginTop: 1 }}
+                                    />
+                                    <View style={{ flex: 1 }}>
+                                      <Text
+                                        style={{
+                                          fontSize: 11.5,
+                                          fontWeight: "700",
+                                          color:
+                                            railTimetableChangeNotice.severity ===
+                                            "warning"
+                                              ? "#fcd34d"
+                                              : "#7dd3fc",
+                                          marginBottom: 2,
+                                        }}
+                                      >
+                                        {railTimetableChangeNotice.title}
+                                      </Text>
+                                      <Text
+                                        style={{
+                                          fontSize: 11,
+                                          lineHeight: 15,
+                                          color: "#cbd5e1",
+                                        }}
+                                      >
+                                        {railTimetableChangeNotice.message}
+                                      </Text>
+                                    </View>
+                                  </View>
+                                )}
+
                                 {/* Eventuale Sciopero Treni programmato per il giorno e orario selezionato */}
                                 {currentTrainDisruptions.length > 0 && (
                                   <TouchableOpacity
@@ -8254,26 +8333,71 @@ export default function ViaggioScreen() {
                                   theme={theme}
                                 />
 
-                                {/* Banner Compagni sul tuo stesso treno (anche da stazioni diverse) */}
-                                {roomSession &&
-                                  activeExactTrainMatches.length > 0 && (
+                                {/* Banner Compagni sul treno selezionato: mostrato SOLO se il treno attivo sullo slider ha l'iconcina degli amici */}
+                                {(() => {
+                                  if (!roomSession || !itinerary.liveTrain) {
+                                    return null;
+                                  }
+                                  const selectedCleanNum = cleanTrainDigits(
+                                    itinerary.liveTrain.trainNumber,
+                                  );
+                                  const sliderMembers = selectedCleanNum
+                                    ? roomDayMatches
+                                        .sliderPrimaryMatchesByTrain[
+                                        selectedCleanNum
+                                      ] || []
+                                    : [];
+                                  if (sliderMembers.length === 0) return null;
+
+                                  const dirPool =
+                                    direction === "outbound"
+                                      ? [
+                                          ...roomDayMatches.exactOutboundMatches,
+                                          ...roomDayMatches.alternativeOutboundMatches,
+                                        ]
+                                      : [
+                                          ...roomDayMatches.exactReturnMatches,
+                                          ...roomDayMatches.alternativeReturnMatches,
+                                        ];
+                                  const matchedForSelected = sliderMembers
+                                    .map((mem) =>
+                                      dirPool.find(
+                                        (m) =>
+                                          m.member.id === mem.id &&
+                                          m.cleanNumber === selectedCleanNum,
+                                      ),
+                                    )
+                                    .filter(
+                                      (m): m is NonNullable<typeof m> =>
+                                        Boolean(m),
+                                    );
+                                  const displayList =
+                                    matchedForSelected.length > 0
+                                      ? matchedForSelected
+                                      : sliderMembers.map((mem) => ({
+                                          member: mem,
+                                          fallbackOnly: true as const,
+                                        }));
+
+                                  return (
                                     <TouchableOpacity
                                       activeOpacity={0.82}
                                       style={styles.roomTrainMatchBanner}
-                    onPress={() => setRoomModalVisible(true)}
+                                      onPress={() => setRoomModalVisible(true)}
                                     >
                                       <View style={styles.roomMatchAvatarStack}>
-                                        {activeExactTrainMatches
+                                        {displayList
                                           .slice(0, 3)
-                                          .map((m, idx) => (
+                                          .map((entry, idx) => (
                                             <View
-                                              key={m.member.id}
+                                              key={entry.member.id}
                                               style={[
                                                 styles.roomMatchAvatar,
                                                 {
                                                   backgroundColor:
-                                                    m.member.avatarColor,
-                                                  marginLeft: idx === 0 ? 0 : -7,
+                                                    entry.member.avatarColor,
+                                                  marginLeft:
+                                                    idx === 0 ? 0 : -7,
                                                   zIndex: 10 - idx,
                                                 },
                                               ]}
@@ -8283,7 +8407,7 @@ export default function ViaggioScreen() {
                                                   styles.roomMatchAvatarText
                                                 }
                                               >
-                                                {m.member.avatarInitials}
+                                                {entry.member.avatarInitials}
                                               </Text>
                                             </View>
                                           ))}
@@ -8296,33 +8420,33 @@ export default function ViaggioScreen() {
                                             style={styles.roomMatchTitle}
                                             numberOfLines={1}
                                           >
-                                            {activeExactTrainMatches.length === 1
-                                              ? `Sul tuo treno con ${activeExactTrainMatches[0].member.displayName}`
-                                              : activeExactTrainMatches.length ===
-                                                  2
-                                                ? `Sul tuo treno con ${activeExactTrainMatches[0].member.displayName} e ${activeExactTrainMatches[1].member.displayName}`
-                                                : `Sul tuo treno con ${activeExactTrainMatches[0].member.displayName} e altri ${activeExactTrainMatches.length - 1}`}
+                                            {displayList.length === 1
+                                              ? `Sul tuo treno con ${displayList[0].member.displayName}`
+                                              : displayList.length === 2
+                                                ? `Sul tuo treno con ${displayList[0].member.displayName} e ${displayList[1].member.displayName}`
+                                                : `Sul tuo treno con ${displayList[0].member.displayName} e altri ${displayList.length - 1}`}
                                           </Text>
                                         </View>
                                         <Text
                                           style={styles.roomMatchSubtitle}
                                           numberOfLines={1}
                                         >
-                                          {activeExactTrainMatches.length === 1
+                                          {matchedForSelected.length === 1
                                             ? formatBoardingRelationLabel(
-                                                activeExactTrainMatches[0],
+                                                matchedForSelected[0],
                                               )
-                                            : activeExactTrainMatches
-                                                .slice(0, 2)
-                                                .map(
-                                                  (m) =>
-                                                    `${m.member.displayName} (${m.memberDepartureStation} ${m.memberDepartureTime})`,
-                                                )
-                                                .join(" · ") +
-                                              (activeExactTrainMatches.length >
-                                              2
-                                                ? ` +${activeExactTrainMatches.length - 2}`
-                                                : "")}
+                                            : matchedForSelected.length > 1
+                                              ? matchedForSelected
+                                                  .slice(0, 2)
+                                                  .map(
+                                                    (m) =>
+                                                      `${m.member.displayName} (${m.memberDepartureStation} ${m.memberDepartureTime})`,
+                                                  )
+                                                  .join(" · ") +
+                                                (matchedForSelected.length > 2
+                                                  ? ` +${matchedForSelected.length - 2}`
+                                                  : "")
+                                              : "Tocca per vedere i dettagli"}
                                         </Text>
                                       </View>
                                       <Ionicons
@@ -8331,7 +8455,8 @@ export default function ViaggioScreen() {
                                         color="#34d399"
                                       />
                                     </TouchableOpacity>
-                                  )}
+                                  );
+                                })()}
 
                                 {/* Consiglio Treno Smart (Andata o Ritorno, quando conviene nettamente e non c'è preferenza) */}
                                 {dayPreferredTrains.length === 0 &&

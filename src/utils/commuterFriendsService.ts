@@ -817,6 +817,64 @@ function buildPreferredOnlySnapshot(
   };
 }
 
+function getTodayIsoLocal(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/**
+ * Se per la giornata odierna esiste già un treno standard di giornata già partito (es. 06:00)
+ * e più tardi nella stessa giornata (es. 10:00) lo snapshot live propone un treno successivo,
+ * mantiene il treno standard di giornata come primario e sposta il treno successivo tra le alternative.
+ * Non interviene se l'utente ha impostato treni preferenziali (che hanno priorità assoluta).
+ */
+function mergePreservingDepartedDailyStandard(
+  existingSnap: RoomTrainSnapshot | null | undefined,
+  freshSnap: RoomTrainSnapshot | null | undefined,
+  dateIso?: string,
+): RoomTrainSnapshot | null {
+  if (!freshSnap) return existingSnap ?? null;
+  if (!existingSnap) return freshSnap;
+  if (freshSnap.isPreferred || existingSnap.isPreferred) return freshSnap;
+  if (existingSnap.cleanNumber === freshSnap.cleanNumber) return freshSnap;
+
+  const todayIso = getTodayIsoLocal();
+  if (dateIso && dateIso !== todayIso) return freshSnap;
+
+  const now = new Date();
+  const nowM = now.getHours() * 60 + now.getMinutes();
+  const existingDepM = parseTimeToMinutes(existingSnap.departureTime);
+  const freshDepM = parseTimeToMinutes(freshSnap.departureTime);
+
+  if (existingDepM >= 0 && freshDepM >= 0 && existingDepM < nowM && freshDepM > existingDepM) {
+    const mergedAlts: RoomAlternativeTrain[] = [];
+    const seen = new Set<string>([existingSnap.cleanNumber]);
+    const pushAlt = (alt: RoomAlternativeTrain) => {
+      if (!alt.cleanNumber || seen.has(alt.cleanNumber)) return;
+      seen.add(alt.cleanNumber);
+      mergedAlts.push(alt);
+    };
+    pushAlt({
+      trainNumber: freshSnap.trainNumber,
+      cleanNumber: freshSnap.cleanNumber,
+      departureTime: freshSnap.departureTime,
+      arrivalTime: freshSnap.arrivalTime,
+      departureStation: freshSnap.departureStation,
+      arrivalStation: freshSnap.arrivalStation,
+      isPreferred: false,
+    });
+    for (const a of freshSnap.alternativeTrains || []) pushAlt(a);
+    for (const a of existingSnap.alternativeTrains || []) pushAlt(a);
+
+    return {
+      ...existingSnap,
+      alternativeTrains: mergedAlts,
+    };
+  }
+
+  return freshSnap;
+}
+
 export function buildMyRoomTrainSnapshot(
   itinerary: CommuterItinerary | null | undefined,
   config: CommuterConfig | null | undefined,
@@ -825,18 +883,17 @@ export function buildMyRoomTrainSnapshot(
   if (!itinerary?.liveTrain || !config) return null;
   const lt = itinerary.liveTrain;
   const dir = itinerary.direction;
-  const cleanNum = cleanTrainDigits(lt.trainNumber);
-  if (!cleanNum) return null;
+  const avail = itinerary.availableTrains || [];
 
   const dayPrefs =
     dayIdx !== undefined
       ? getPreferredTrainsForDayDirection(config.trainPreferences, dir, dayIdx)
       : [];
-  const isTrainPref = (t: LiveTrainInfo) =>
-    dayPrefs.some((p) => doesPreferredTrainMatchLiveTrain(p, t));
 
   const myHomeStation =
     config.departureStation.shortName || config.departureStation.name || "";
+  const romeFallback =
+    config.arrivalStation.shortName || config.arrivalStation.name || "Roma";
   const resolveDepStation = (t: LiveTrainInfo) =>
     dir === "outbound" ? myHomeStation : getRomeStationName(config, t, "return");
   const resolveArrStation = (t: LiveTrainInfo) =>
@@ -844,37 +901,46 @@ export function buildMyRoomTrainSnapshot(
       ? getRomeStationName(config, t, "outbound")
       : myHomeStation;
 
-  const avail = itinerary.availableTrains || [];
+  // Regola XOR di giornata coerente con l'orario reale della lezione/fascia:
+  // `itinerary.liveTrain` (lt) è già stato scelto da commuterOptimizer tenendo conto dei preferiti
+  // compatibili con la fascia oraria della lezione (filterPreferredByTargetWindow).
+  // Quindi consideriamo attivi come preferiti di giornata SOLO quelli compatibili con la fascia
+  // di `lt` (entro ±90 min), evitando che un vecchio preferito di un'altra fascia (es. 12:16 vs 07:00)
+  // sostituisca il treno reale di giornata.
+  const ltDepStr = lt.departureTimePlanned || lt.departureTimeActual || "";
+  const ltDepM = parseTimeToMinutes(ltDepStr);
+  const compatibleDayPrefs = dayPrefs.filter((pref) => {
+    if (doesPreferredTrainMatchLiveTrain(pref, lt)) return true;
+    const prefDepM = parseTimeToMinutes(pref.departureTime || "");
+    if (ltDepM < 0 || prefDepM < 0) return false;
+    return Math.abs(prefDepM - ltDepM) <= 90;
+  });
+  const isCompatiblePref = (t: LiveTrainInfo) =>
+    compatibleDayPrefs.some((p) => doesPreferredTrainMatchLiveTrain(p, t));
+
+  const primaryTrainNumber = lt.trainNumber;
+  const primaryClean = cleanTrainDigits(lt.trainNumber);
+  const primaryCategory: string | undefined = lt.category;
+  const primaryDepTime = ltDepStr;
+  const primaryArrTime = lt.arrivalTimePlanned || lt.arrivalTimeActual || "";
+  const primaryDepStation = resolveDepStation(lt);
+  const primaryArrStation = resolveArrStation(lt);
+  const primaryIsPreferred = isCompatiblePref(lt);
+
+  if (!primaryClean) return null;
+
   const selIdx =
     itinerary.selectedTrainIndex ??
-    avail.findIndex((t) => cleanTrainDigits(t.trainNumber) === cleanNum);
-  const startIdx = Math.max(0, (selIdx >= 0 ? selIdx : 0) - 3);
-  const endIdx = Math.min(avail.length, (selIdx >= 0 ? selIdx : 0) + 4);
+    avail.findIndex((t) => cleanTrainDigits(t.trainNumber) === primaryClean);
+  const anchorIdx = selIdx >= 0 ? selIdx : 0;
+  const startIdx = Math.max(0, anchorIdx - 3);
+  const endIdx = Math.min(avail.length, anchorIdx + 4);
 
   const alternativeTrains: RoomAlternativeTrain[] = [];
-  const seenAlt = new Set<string>([cleanNum]);
+  const seenAlt = new Set<string>([primaryClean]);
 
-  for (let i = startIdx; i < endIdx; i++) {
-    const t = avail[i];
-    if (!t) continue;
-    const tClean = cleanTrainDigits(t.trainNumber);
-    if (!tClean || seenAlt.has(tClean)) continue;
-    seenAlt.add(tClean);
-    alternativeTrains.push({
-      trainNumber: t.trainNumber,
-      cleanNumber: tClean,
-      departureTime: t.departureTimePlanned || t.departureTimeActual || "",
-      arrivalTime: t.arrivalTimePlanned || t.arrivalTimeActual || "",
-      departureStation: resolveDepStation(t),
-      arrivalStation: resolveArrStation(t),
-      isPreferred: isTrainPref(t),
-    });
-  }
-
-  // Assicura che tutti i treni preferiti del giorno/direzione siano sempre inclusi nel pool
-  const romeFallback =
-    config.arrivalStation.shortName || config.arrivalStation.name || "Roma";
-  for (const pref of dayPrefs) {
+  // Include eventuali altri treni preferiti compatibili con la stessa fascia oraria del giorno/direzione
+  for (const pref of compatibleDayPrefs) {
     const pClean = extractCleanTrainNumber(pref.trainNumber, pref.label);
     if (!pClean || seenAlt.has(pClean)) continue;
     const matchedLive = avail.find((t) =>
@@ -908,15 +974,32 @@ export function buildMyRoomTrainSnapshot(
     });
   }
 
+  for (let i = startIdx; i < endIdx; i++) {
+    const t = avail[i];
+    if (!t) continue;
+    const tClean = cleanTrainDigits(t.trainNumber);
+    if (!tClean || seenAlt.has(tClean)) continue;
+    seenAlt.add(tClean);
+    alternativeTrains.push({
+      trainNumber: t.trainNumber,
+      cleanNumber: tClean,
+      departureTime: t.departureTimePlanned || t.departureTimeActual || "",
+      arrivalTime: t.arrivalTimePlanned || t.arrivalTimeActual || "",
+      departureStation: resolveDepStation(t),
+      arrivalStation: resolveArrStation(t),
+      isPreferred: isCompatiblePref(t),
+    });
+  }
+
   return {
-    trainNumber: lt.trainNumber,
-    cleanNumber: cleanNum,
-    category: lt.category,
-    departureTime: lt.departureTimePlanned || lt.departureTimeActual || "",
-    arrivalTime: lt.arrivalTimePlanned || lt.arrivalTimeActual || "",
-    departureStation: resolveDepStation(lt),
-    arrivalStation: resolveArrStation(lt),
-    isPreferred: isTrainPref(lt),
+    trainNumber: primaryTrainNumber,
+    cleanNumber: primaryClean,
+    category: primaryCategory,
+    departureTime: primaryDepTime,
+    arrivalTime: primaryArrTime,
+    departureStation: primaryDepStation,
+    arrivalStation: primaryArrStation,
+    isPreferred: primaryIsPreferred,
     alternativeTrains,
   };
 }
@@ -973,12 +1056,23 @@ export async function publishMyDayPlan(params: {
   const identity = state.identity;
   if (!identity || !params.config) return;
 
-  const trainSnap =
+  const rawTrainSnap =
     buildMyRoomTrainSnapshot(params.itinerary, params.config, params.dayIdx) ??
     buildPreferredOnlySnapshot(params.config, params.dayIdx, params.direction);
   const campusWin = buildMyRoomCampusWindow(params.activeClasses);
   const dayKey = String(params.dayIdx);
   const existingDay = state.myDays[dayKey];
+  const existingSameDir =
+    existingDay?.dateIso === params.dateIso
+      ? params.direction === "outbound"
+        ? existingDay.outbound
+        : existingDay.return
+      : null;
+  const trainSnap = mergePreservingDepartedDailyStandard(
+    existingSameDir,
+    rawTrainSnap,
+    params.dateIso,
+  );
   const dep =
     params.config.departureStation?.shortName ||
     params.config.departureStation?.name ||
@@ -1056,11 +1150,13 @@ export async function publishMyDayPlan(params: {
 
 
 function normalizeStationForCompare(name?: string): string {
-  return (name || "")
+  const cleaned = (name || "")
     .toLowerCase()
-    .replace(/\b(stazione|roma|f\.s\.)\b/g, "")
-    .replace(/[^a-z0-9]/g, "")
+    .replace(/\b(stazione|f\.s\.)\b/g, "")
     .trim();
+  const withoutRoma = cleaned.replace(/\broma\b/g, "").replace(/[^a-z0-9]/g, "").trim();
+  if (withoutRoma) return withoutRoma;
+  return cleaned.replace(/[^a-z0-9]/g, "").trim();
 }
 
 function computeBoardingDiffMinutes(myDep: string, memberDep: string): number {
@@ -1195,14 +1291,26 @@ export function computeRoomMatchesForDay(params: {
     params.myConfig,
     params.dayIdx,
   );
-  const myOut =
+  const myOutLive =
     params.myOutboundSnapshot ??
-    (params.activeDirection === "outbound" ? myLiveSnap : null) ??
+    (params.activeDirection === "outbound" ? myLiveSnap : null);
+  const myOut =
+    mergePreservingDepartedDailyStandard(
+      myStoredDay?.outbound,
+      myOutLive,
+      myStoredDay?.dateIso,
+    ) ??
     myStoredDay?.outbound ??
     buildPreferredOnlySnapshot(params.myConfig, params.dayIdx, "outbound");
-  const myRet =
+  const myRetLive =
     params.myReturnSnapshot ??
-    (params.activeDirection === "return" ? myLiveSnap : null) ??
+    (params.activeDirection === "return" ? myLiveSnap : null);
+  const myRet =
+    mergePreservingDepartedDailyStandard(
+      myStoredDay?.return,
+      myRetLive,
+      myStoredDay?.dateIso,
+    ) ??
     myStoredDay?.return ??
     buildPreferredOnlySnapshot(params.myConfig, params.dayIdx, "return");
   const myCampus = params.myCampusWindow ?? myStoredDay?.campusWindow ?? null;
@@ -1218,18 +1326,35 @@ export function computeRoomMatchesForDay(params: {
     altOut: RoomTrainMatch[],
   ) => {
     if (!mySnap) return;
-    const myDayPrefs = params.myConfig
+    const hasAuthoritativeConfig = Boolean(params.myConfig);
+    const rawMyDayPrefs = params.myConfig
       ? getPreferredTrainsForDayDirection(
           params.myConfig.trainPreferences,
           dir,
           params.dayIdx,
         )
       : [];
+    // Filtra i preferiti della giornata mantenendo SOLO quelli compatibili con la fascia oraria
+    // del treno reale di giornata (`mySnap.departureTime`, entro ±90 min), così un vecchio preferito
+    // di un'altra fascia oraria (es. 12:16 quando il treno del giorno è alle 07:00) non diventa mai coincidenza.
+    const snapDepM = parseTimeToMinutes(mySnap.departureTime || "");
+    const myDayPrefs = rawMyDayPrefs.filter((p) => {
+      const pClean = extractCleanTrainNumber(p.trainNumber, p.label);
+      if (pClean && pClean === mySnap.cleanNumber) return true;
+      const pDepM = parseTimeToMinutes(p.departureTime || "");
+      if (snapDepM < 0 || pDepM < 0) return false;
+      return Math.abs(pDepM - snapDepM) <= 90;
+    });
     const myPrefNumbers = new Set(
       myDayPrefs
         .map((p) => extractCleanTrainNumber(p.trainNumber, p.label))
         .filter(Boolean),
     );
+
+    const resolveIsMyPref = (cleanNum: string, snapFlag?: boolean) =>
+      hasAuthoritativeConfig
+        ? myPrefNumbers.has(cleanNum)
+        : Boolean(snapFlag || myPrefNumbers.has(cleanNum));
 
     const myTrainsPool = [
       {
@@ -1240,16 +1365,48 @@ export function computeRoomMatchesForDay(params: {
         departureStation: mySnap.departureStation,
         arrivalStation: mySnap.arrivalStation,
         isSelected: true,
-        isPreferred: Boolean(
-          mySnap.isPreferred || myPrefNumbers.has(mySnap.cleanNumber),
-        ),
+        isPreferred: resolveIsMyPref(mySnap.cleanNumber, mySnap.isPreferred),
       },
       ...(mySnap.alternativeTrains || []).map((t) => ({
         ...t,
         isSelected: false,
-        isPreferred: Boolean(t.isPreferred || myPrefNumbers.has(t.cleanNumber)),
+        isPreferred: resolveIsMyPref(t.cleanNumber, t.isPreferred),
       })),
     ];
+
+    // Assicura che tutti i preferiti correnti in myConfig siano presenti nel pool (anche se myStoredDay era datato)
+    if (params.myConfig && myDayPrefs.length > 0) {
+      const homeSt =
+        params.myConfig.departureStation?.shortName ||
+        params.myConfig.departureStation?.name ||
+        "";
+      const romeSt =
+        params.myConfig.arrivalStation?.shortName ||
+        params.myConfig.arrivalStation?.name ||
+        "Roma";
+      const seenMy = new Set(myTrainsPool.map((t) => t.cleanNumber));
+      for (const pref of myDayPrefs) {
+        const pClean = extractCleanTrainNumber(pref.trainNumber, pref.label);
+        if (!pClean || seenMy.has(pClean)) continue;
+        seenMy.add(pClean);
+        myTrainsPool.push({
+          trainNumber: pref.trainNumber || pref.label || pClean,
+          cleanNumber: pClean,
+          departureTime: pref.departureTime || "",
+          arrivalTime: "",
+          departureStation: dir === "outbound" ? homeSt : romeSt,
+          arrivalStation: dir === "outbound" ? romeSt : homeSt,
+          isSelected: false,
+          isPreferred: true,
+        });
+      }
+    }
+
+    const myHasPreferred = hasAuthoritativeConfig
+      ? myPrefNumbers.size > 0
+      : myPrefNumbers.size > 0 || myTrainsPool.some((t) => t.isPreferred);
+    const isMyCertified = (t: (typeof myTrainsPool)[number]) =>
+      myHasPreferred ? t.isPreferred : t.isSelected;
 
     for (const member of otherMembers) {
       const memSnap = member.days?.[dayKey]?.[dir];
@@ -1272,9 +1429,12 @@ export function computeRoomMatchesForDay(params: {
           isPreferred: Boolean(t.isPreferred),
         })),
       ];
+      const memHasPreferred = memTrainsPool.some((t) => t.isPreferred);
+      const isMemCertified = (t: (typeof memTrainsPool)[number]) =>
+        memHasPreferred ? t.isPreferred : t.isSelected;
 
-      // Popola mappe per lo slider treni nella direzione attiva
-      // (include treno principale e treni preferiti dell'amico nei primari dello slider)
+      // Popola mappe per lo slider treni nella direzione attiva:
+      // nei primari solo i treni certificati di giornata dell'amico (preferenziali XOR standard)
       if (dir === params.activeDirection) {
         const pushSliderPrimary = (num: string) => {
           if (!num) return;
@@ -1289,21 +1449,25 @@ export function computeRoomMatchesForDay(params: {
             empty.sliderPrimaryMatchesByTrain[num].push(member);
           }
         };
-        pushSliderPrimary(memSnap.cleanNumber);
-        for (const altT of memSnap.alternativeTrains || []) {
-          if (!altT.cleanNumber) continue;
-          if (altT.isPreferred) {
-            pushSliderPrimary(altT.cleanNumber);
-          }
-          if (!empty.sliderAltMatchesByTrain[altT.cleanNumber]) {
-            empty.sliderAltMatchesByTrain[altT.cleanNumber] = [];
+        const pushSliderAlt = (num: string) => {
+          if (!num) return;
+          if (!empty.sliderAltMatchesByTrain[num]) {
+            empty.sliderAltMatchesByTrain[num] = [];
           }
           if (
-            !empty.sliderAltMatchesByTrain[altT.cleanNumber].some(
+            !empty.sliderAltMatchesByTrain[num].some(
               (x) => x.id === member.id,
             )
           ) {
-            empty.sliderAltMatchesByTrain[altT.cleanNumber].push(member);
+            empty.sliderAltMatchesByTrain[num].push(member);
+          }
+        };
+        for (const ft of memTrainsPool) {
+          if (!ft.cleanNumber) continue;
+          if (isMemCertified(ft)) {
+            pushSliderPrimary(ft.cleanNumber);
+          } else {
+            pushSliderAlt(ft.cleanNumber);
           }
         }
       }
@@ -1317,6 +1481,26 @@ export function computeRoomMatchesForDay(params: {
           if (seenPair.has(pairKey)) continue;
           seenPair.add(pairKey);
 
+          const myDepM = parseTimeToMinutes(mt.departureTime);
+          const memDepM = parseTimeToMinutes(ft.departureTime);
+          const boardingDiff = computeBoardingDiffMinutes(
+            mt.departureTime,
+            ft.departureTime,
+          );
+          // Esclude falsi match tra treni con stesso numero ma in fasce orarie incompatibili (> 3 ore di scarto)
+          if (myDepM >= 0 && memDepM >= 0 && Math.abs(boardingDiff) > 180) {
+            continue;
+          }
+
+          const myCert = isMyCertified(mt);
+          const memCert = isMemCertified(ft);
+          const resolvedMemDepStation =
+            ft.departureStation && ft.departureStation.toLowerCase() !== "stazione"
+              ? ft.departureStation
+              : dir === "outbound"
+                ? member.departureStationName || ft.departureStation || ""
+                : member.arrivalStationName || ft.departureStation || "";
+
           const match: RoomTrainMatch = {
             member,
             direction: dir,
@@ -1328,22 +1512,25 @@ export function computeRoomMatchesForDay(params: {
             myArrivalStation: mt.arrivalStation,
             memberDepartureTime: ft.departureTime,
             memberArrivalTime: ft.arrivalTime,
-            memberDepartureStation: ft.departureStation,
+            memberDepartureStation: resolvedMemDepStation,
             memberArrivalStation: ft.arrivalStation,
-            boardingDiffMinutes: computeBoardingDiffMinutes(
-              mt.departureTime,
-              ft.departureTime,
-            ),
-            sameBoardingStation:
-              normalizeStationForCompare(mt.departureStation) ===
-              normalizeStationForCompare(ft.departureStation),
+            boardingDiffMinutes: boardingDiff,
+            sameBoardingStation: (() => {
+              const nMy = normalizeStationForCompare(mt.departureStation);
+              const nMem = normalizeStationForCompare(resolvedMemDepStation);
+              return Boolean(nMy && nMem && nMy === nMem);
+            })(),
             isMySelectedTrain: mt.isSelected,
             isMemberSelectedTrain: ft.isSelected,
             isMyPreferredTrain: mt.isPreferred,
             isMemberPreferredTrain: ft.isPreferred,
+            isMyCertifiedTrain: myCert,
+            isMemberCertifiedTrain: memCert,
           };
 
-          if (mt.isSelected && ft.isSelected) {
+          // Coincidenza certificata ("Sul tuo treno") SOLO quando il treno è certificato di giornata
+          // (preferenziali XOR standard di giornata) per ENTRAMBI. Tutto il resto va in possibili coincidenze.
+          if (myCert && memCert) {
             exactOut.push(match);
           } else {
             altOut.push(match);
@@ -1362,8 +1549,11 @@ export function computeRoomMatchesForDay(params: {
       return a.member.displayName.localeCompare(b.member.displayName);
     });
 
-    // Ordina gli alternativi dando precedenza assoluta ai preferiti, poi ai treni principali
+    // Ordina gli alternativi dando precedenza ai treni che almeno un amico prende davvero, poi ai preferiti
     altOut.sort((a, b) => {
+      const aMemCert = a.isMemberCertifiedTrain ? 1 : 0;
+      const bMemCert = b.isMemberCertifiedTrain ? 1 : 0;
+      if (aMemCert !== bMemCert) return bMemCert - aMemCert;
       const pDiff = prefScore(b) - prefScore(a);
       if (pDiff !== 0) return pDiff;
       if (a.isMemberSelectedTrain !== b.isMemberSelectedTrain) {
@@ -1406,6 +1596,131 @@ export function computeRoomMatchesForDay(params: {
   empty.campusOverlaps.sort((a, b) => b.overlapMinutes - a.overlapMinutes);
 
   return empty;
+}
+
+export interface FriendChosenTrainMember {
+  member: RoomMemberProfile;
+  departureTime: string;
+  arrivalTime: string;
+  departureStation: string;
+  arrivalStation: string;
+  isPreferred: boolean;
+}
+
+export interface FriendChosenTrainGroup {
+  cleanNumber: string;
+  trainNumber: string;
+  direction: "outbound" | "return";
+  hasPreferred: boolean;
+  earliestDepartureTime: string;
+  members: FriendChosenTrainMember[];
+}
+
+/**
+ * Restituisce i treni scelti dagli amici (preferenziali XOR standard di giornata)
+ * per uno specifico giorno e direzione, raggruppando sotto lo stesso treno
+ * tutti gli amici che lo prendono, indipendentemente dalle coincidenze dell'utente.
+ */
+export function getFriendsChosenTrainsForDay(params: {
+  room: CommuterRoomDoc | null;
+  myMemberId: string | null;
+  dayIdx: number;
+  direction: "outbound" | "return";
+}): FriendChosenTrainGroup[] {
+  const { room, myMemberId, dayIdx, direction } = params;
+  if (!room || !myMemberId) return [];
+
+  const dayKey = String(dayIdx);
+  const otherMembers = Object.values(room.members || {}).filter(
+    (m) => m && m.id && m.id !== myMemberId,
+  );
+
+  const map = new Map<string, FriendChosenTrainGroup>();
+
+  for (const member of otherMembers) {
+    const memSnap = member.days?.[dayKey]?.[direction];
+    if (!memSnap) continue;
+
+    const pool = [
+      {
+        trainNumber: memSnap.trainNumber,
+        cleanNumber: memSnap.cleanNumber,
+        departureTime: memSnap.departureTime,
+        arrivalTime: memSnap.arrivalTime,
+        departureStation: memSnap.departureStation,
+        arrivalStation: memSnap.arrivalStation,
+        isSelected: true,
+        isPreferred: Boolean(memSnap.isPreferred),
+      },
+      ...(memSnap.alternativeTrains || []).map((t) => ({
+        ...t,
+        isSelected: false,
+        isPreferred: Boolean(t.isPreferred),
+      })),
+    ];
+
+    const hasPref = pool.some((t) => t.isPreferred);
+    const chosenForMember = hasPref
+      ? pool.filter((t) => t.isPreferred)
+      : pool.filter((t) => t.isSelected);
+
+    const seenForMember = new Set<string>();
+    for (const t of chosenForMember) {
+      if (!t.cleanNumber || seenForMember.has(t.cleanNumber)) continue;
+      seenForMember.add(t.cleanNumber);
+
+      const entry: FriendChosenTrainMember = {
+        member,
+        departureTime: t.departureTime || "",
+        arrivalTime: t.arrivalTime || "",
+        departureStation: t.departureStation || "",
+        arrivalStation: t.arrivalStation || "",
+        isPreferred: Boolean(t.isPreferred),
+      };
+
+      const existing = map.get(t.cleanNumber);
+      if (existing) {
+        if (!existing.members.some((x) => x.member.id === member.id)) {
+          existing.members.push(entry);
+        }
+        if (entry.isPreferred) existing.hasPreferred = true;
+        const curM = parseTimeToMinutes(existing.earliestDepartureTime);
+        const newM = parseTimeToMinutes(entry.departureTime);
+        if (newM >= 0 && (curM < 0 || newM < curM)) {
+          existing.earliestDepartureTime = entry.departureTime;
+        }
+      } else {
+        map.set(t.cleanNumber, {
+          cleanNumber: t.cleanNumber,
+          trainNumber: t.trainNumber || t.cleanNumber,
+          direction,
+          hasPreferred: entry.isPreferred,
+          earliestDepartureTime: entry.departureTime,
+          members: [entry],
+        });
+      }
+    }
+  }
+
+  const groups = Array.from(map.values());
+  for (const g of groups) {
+    g.members.sort((a, b) => {
+      const mDiff =
+        parseTimeToMinutes(a.departureTime) -
+        parseTimeToMinutes(b.departureTime);
+      if (mDiff !== 0) return mDiff;
+      return a.member.displayName.localeCompare(b.member.displayName);
+    });
+  }
+  groups.sort((a, b) => {
+    const mDiff =
+      parseTimeToMinutes(a.earliestDepartureTime) -
+      parseTimeToMinutes(b.earliestDepartureTime);
+    if (mDiff !== 0) return mDiff;
+    return b.members.length - a.members.length;
+  });
+
+  return groups;
 }
 
 export function formatBoardingRelationLabel(match: RoomTrainMatch): string {

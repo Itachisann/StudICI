@@ -39,6 +39,15 @@ import {
   getCachedAcademicCalendarSync,
 } from '@/utils/academicCalendar';
 import { getDateForDayIndex, calculateLessonDuration } from '@/utils/attendance';
+import {
+  areSameClassroom,
+  getCanonicalRoomKey,
+  ResolvedClassroom,
+} from '@/utils/classroomLocations';
+import {
+  fetchEngineeringClassroomsCatalog,
+  getCachedEngineeringClassroomsSync,
+} from '@/utils/sapienzaRoomsCatalog';
 
 interface ManualEventModalProps {
   visible: boolean;
@@ -47,6 +56,7 @@ interface ManualEventModalProps {
   tabUrl?: string;
   channelName?: string;
   existingEvents?: ManualClassEvent[];
+  suggestedClassrooms?: ResolvedClassroom[];
   onClose: () => void;
   onSave: (eventData: Omit<ManualClassEvent, 'id' | 'createdAt' | 'courseUrl'>, id?: string) => void;
   onDelete?: (id: string) => void;
@@ -123,6 +133,7 @@ function ManualEventForm({
   tabUrl,
   channelName,
   existingEvents = [],
+  suggestedClassrooms = [],
   onClose,
   onSave,
   onDelete,
@@ -157,6 +168,144 @@ function ManualEventForm({
   const [subject, setSubject] = useState(editingEvent?.subject || '');
   const [teacher, setTeacher] = useState(editingEvent?.teacher || '');
   const [room, setRoom] = useState(editingEvent?.room || '');
+  const [selectedBuilding, setSelectedBuilding] = useState<string | undefined>(
+    editingEvent?.building
+  );
+  const [selectedAddress, setSelectedAddress] = useState<string | undefined>(
+    editingEvent?.address
+  );
+  const [roomFocused, setRoomFocused] = useState(false);
+
+  const [sapienzaCatalog, setSapienzaCatalog] = useState<ResolvedClassroom[]>(
+    () => getCachedEngineeringClassroomsSync()
+  );
+
+  useEffect(() => {
+    let active = true;
+    fetchEngineeringClassroomsCatalog()
+      .then((rooms) => {
+        if (active && rooms.length > 0) {
+          setSapienzaCatalog(rooms);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const roomSuggestions = useMemo(() => {
+    const rawQuery = room.trim();
+    if (!roomFocused || !rawQuery) return [];
+    const qLower = rawQuery.toLowerCase();
+    const qCanon = getCanonicalRoomKey(rawQuery);
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+
+    // Arricchisce le aule del corso attivo con la via/edificio ufficiali del catalogo Sapienza
+    // quando rappresentano la stessa aula (anche con nomi abbreviati vs estesi), mantenendo il nome del corso.
+    const enrichedCourseRooms: { item: ResolvedClassroom; aliases: string[] }[] =
+      suggestedClassrooms.map((courseRoom) => {
+        const catalogMatch = sapienzaCatalog.find((cat) =>
+          areSameClassroom(courseRoom, cat)
+        );
+        if (!catalogMatch) {
+          return { item: courseRoom, aliases: [] };
+        }
+        return {
+          item: {
+            ...courseRoom,
+            buildingCode: catalogMatch.buildingCode || courseRoom.buildingCode,
+            buildingName: catalogMatch.buildingCode
+              ? `Edificio ${catalogMatch.buildingCode}`
+              : courseRoom.buildingName,
+            // La via ufficiale del foglio aule ha sempre priorità rispetto a quella del foglio singolo del corso
+            address: catalogMatch.address || courseRoom.address,
+            campus: catalogMatch.campus || courseRoom.campus,
+            latitude: catalogMatch.latitude ?? courseRoom.latitude,
+            longitude: catalogMatch.longitude ?? courseRoom.longitude,
+          },
+          aliases:
+            catalogMatch.displayName.toLowerCase() !== courseRoom.displayName.toLowerCase()
+              ? [catalogMatch.displayName]
+              : [],
+        };
+      });
+
+    const scoreItem = (item: ResolvedClassroom, aliases: string[] = []): number => {
+      const dispLower = item.displayName.toLowerCase();
+      const canon = getCanonicalRoomKey(item.displayName);
+      const bCodeLower = (item.buildingCode || '').toLowerCase();
+      const bNameLower = (item.buildingName || '').toLowerCase();
+      const campusLower = (item.campus || '').toLowerCase();
+      const aliasLower = aliases.map((a) => a.toLowerCase()).join(' ');
+      const aliasCanon = aliases.map((a) => getCanonicalRoomKey(a)).join(' ');
+      const haystack = `${dispLower} ${canon} ${aliasLower} ${aliasCanon} ${bCodeLower} ${bNameLower} ${campusLower}`;
+
+      if (
+        selectedBuilding &&
+        dispLower === qLower &&
+        item.buildingName === selectedBuilding
+      ) {
+        return -1;
+      }
+
+      if (qCanon && (canon === qCanon || aliases.some((a) => getCanonicalRoomKey(a) === qCanon))) return 0;
+      if (qCanon && (canon.startsWith(qCanon) || aliases.some((a) => getCanonicalRoomKey(a).startsWith(qCanon)))) return 1;
+      if (
+        dispLower.includes(qLower) ||
+        aliasLower.includes(qLower) ||
+        (qCanon && (canon.includes(qCanon) || aliasCanon.includes(qCanon)))
+      ) {
+        return 2;
+      }
+      if (
+        bCodeLower.includes(qLower) ||
+        bNameLower.includes(qLower) ||
+        campusLower.includes(qLower)
+      ) {
+        return 3;
+      }
+      if (tokens.length > 1 && tokens.every((t) => haystack.includes(t))) {
+        return 4;
+      }
+      return -1;
+    };
+
+    const courseMatches: { item: ResolvedClassroom; score: number; isUserCourse: boolean }[] = [];
+    for (const { item, aliases } of enrichedCourseRooms) {
+      const s = scoreItem(item, aliases);
+      if (s < 0) continue;
+      if (courseMatches.some((m) => areSameClassroom(m.item, item))) continue;
+      courseMatches.push({ item, score: s, isUserCourse: true });
+    }
+    courseMatches.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      return a.item.displayName.localeCompare(b.item.displayName, 'it', {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    });
+
+    const sapienzaMatches: { item: ResolvedClassroom; score: number; isUserCourse: boolean }[] = [];
+    for (const item of sapienzaCatalog) {
+      // Esclude duplicati già coperti da un'aula del corso (anche se con nome esteso vs abbreviato)
+      if (enrichedCourseRooms.some((c) => areSameClassroom(c.item, item))) continue;
+      const s = scoreItem(item);
+      if (s < 0) continue;
+      if (sapienzaMatches.some((m) => areSameClassroom(m.item, item))) continue;
+      sapienzaMatches.push({ item, score: s, isUserCourse: false });
+    }
+    sapienzaMatches.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      return a.item.displayName.localeCompare(b.item.displayName, 'it', {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    });
+
+    // Prima sempre le aule del tuo corso, poi le altre aule di Ingegneria (fino a 10 risultati scorrevoli)
+    return [...courseMatches.slice(0, 5), ...sapienzaMatches.slice(0, 8)].slice(0, 10);
+  }, [room, roomFocused, suggestedClassrooms, sapienzaCatalog, selectedBuilding]);
   const [dayIndex, setDayIndex] = useState(
     typeof editingEvent?.dayIndex === 'number' ? editingEvent.dayIndex : safeInitialDay
   );
@@ -319,10 +468,33 @@ function ManualEventForm({
         finalDayIndex = rawDay === 0 ? 6 : rawDay - 1;
       }
     }
+    const trimmedRoom = room.trim() || undefined;
+    let finalBuilding = trimmedRoom ? selectedBuilding : undefined;
+    let finalAddress = trimmedRoom ? selectedAddress : undefined;
+    if (trimmedRoom && !finalBuilding && !finalAddress) {
+      const tempTarget = { displayName: trimmedRoom, buildingCode: '' };
+      const exactCourse = suggestedClassrooms.find((c) => areSameClassroom(c, tempTarget));
+      const exactCatalog = sapienzaCatalog.find((c) =>
+        areSameClassroom(exactCourse || tempTarget, c)
+      );
+      if (exactCatalog) {
+        finalBuilding = exactCatalog.buildingCode
+          ? `Edificio ${exactCatalog.buildingCode}`
+          : exactCatalog.buildingName || undefined;
+        finalAddress = exactCatalog.address || undefined;
+      } else if (exactCourse) {
+        finalBuilding = exactCourse.buildingCode
+          ? `Edificio ${exactCourse.buildingCode}`
+          : exactCourse.buildingName || undefined;
+        finalAddress = exactCourse.address || undefined;
+      }
+    }
     const payload: Omit<ManualClassEvent, 'id' | 'createdAt' | 'courseUrl'> = {
       subject: trimmedSubject,
       teacher: teacher.trim() || undefined,
-      room: room.trim() || undefined,
+      room: trimmedRoom,
+      building: finalBuilding,
+      address: finalAddress,
       dayIndex: finalDayIndex,
       startTime: startTime.trim(),
       endTime: endTime.trim(),
@@ -468,12 +640,100 @@ function ManualEventForm({
               <TextInput
                 style={styles.textInput}
                 value={room}
-                onChangeText={setRoom}
-                placeholder="Opzionale (es. Aula 1)"
+                onChangeText={(txt) => {
+                  setRoom(txt);
+                  setSelectedBuilding(undefined);
+                  setSelectedAddress(undefined);
+                }}
+                onFocus={() => setRoomFocused(true)}
+                onBlur={() => setTimeout(() => setRoomFocused(false), 150)}
+                placeholder="Opzionale (es. Aula 6)"
                 placeholderTextColor="#64748b"
                 clearButtonMode="while-editing"
               />
             </View>
+
+            {roomSuggestions.length > 0 && (
+              <ScrollView
+                style={styles.roomSuggestionsContainer}
+                nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
+              >
+                {roomSuggestions.map(({ item: sugg, isUserCourse }, idx) => {
+                  const bCode =
+                    sugg.buildingCode ||
+                    sugg.buildingName?.match(/(?:RM|CU|PL|LT)\d{3}/i)?.[0]?.toUpperCase() ||
+                    '';
+                  const buildingLabel = bCode ? `Edificio: ${bCode}` : sugg.buildingName || '';
+                  const metaLine = [buildingLabel, sugg.address]
+                    .filter(Boolean)
+                    .join(' • ');
+                  return (
+                    <TouchableOpacity
+                      key={`${sugg.displayName}_${bCode}_${idx}`}
+                      style={[
+                        styles.roomSuggestionRow,
+                        idx > 0 && styles.roomSuggestionRowBorder,
+                      ]}
+                      activeOpacity={0.7}
+                      onPress={() => {
+                        setRoom(sugg.displayName);
+                        setSelectedBuilding(bCode ? `Edificio ${bCode}` : sugg.buildingName || undefined);
+                        setSelectedAddress(sugg.address || undefined);
+                        setRoomFocused(false);
+                      }}
+                    >
+                      <View
+                        style={[
+                          styles.roomSuggestionIcon,
+                          {
+                            backgroundColor: isUserCourse
+                              ? `${theme.primary}26`
+                              : 'rgba(255, 255, 255, 0.06)',
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name={isUserCourse ? 'school-outline' : 'location-outline'}
+                          size={14}
+                          color={isUserCourse ? theme.accent : '#94a3b8'}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={[styles.roomSuggestionTitle, { flexShrink: 1 }]} numberOfLines={1}>
+                            {sugg.displayName}
+                          </Text>
+                          {isUserCourse && (
+                            <View
+                              style={[
+                                styles.courseRoomTag,
+                                { backgroundColor: `${theme.primary}22`, borderColor: `${theme.accent}45` },
+                              ]}
+                            >
+                              <Text style={[styles.courseRoomTagText, { color: theme.accent }]}>
+                                Tuo corso
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        {metaLine ? (
+                          <Text style={styles.roomSuggestionSubtitle} numberOfLines={1}>
+                            {metaLine}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Ionicons
+                        name="arrow-up-outline"
+                        size={14}
+                        color="#64748b"
+                        style={{ transform: [{ rotate: '-45deg' }] }}
+                      />
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
           </View>
 
           {/* Giorno della settimana (Liquid Glass Week Bar con pillola animata identica a Orari, senza pallini) */}
@@ -856,6 +1116,9 @@ function ManualEventForm({
                         setSubject(ev.subject);
                         setTeacher(ev.teacher || '');
                         setRoom(ev.room || '');
+                        setSelectedBuilding(ev.building);
+                        setSelectedAddress(ev.address);
+                        setRoomFocused(false);
                         setDayIndex(ev.dayIndex);
                         setStartTime(ev.startTime);
                         setEndTime(ev.endTime);
@@ -871,6 +1134,9 @@ function ManualEventForm({
                           setSubject('');
                           setTeacher('');
                           setRoom('');
+                          setSelectedBuilding(undefined);
+                          setSelectedAddress(undefined);
+                          setRoomFocused(false);
                         }
                         onDelete?.(ev.id);
                       }}
@@ -997,6 +1263,50 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     backgroundColor: 'rgba(255, 255, 255, 0.08)',
     marginLeft: 14,
+  },
+  roomSuggestionsContainer: {
+    maxHeight: 240,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255, 255, 255, 0.08)',
+    backgroundColor: 'rgba(255, 255, 255, 0.025)',
+  },
+  courseRoomTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  courseRoomTagText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  roomSuggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  roomSuggestionRowBorder: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  roomSuggestionIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  roomSuggestionTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#ffffff',
+  },
+  roomSuggestionSubtitle: {
+    fontSize: 11.5,
+    color: '#94a3b8',
+    marginTop: 1,
   },
 
   /* Selezione giorni - Liquid Glass Week Bar (Uniforme a Orari) */

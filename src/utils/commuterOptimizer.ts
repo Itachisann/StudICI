@@ -26,7 +26,7 @@ import {
   jsDayToScheduleDayIndex,
 } from './excludedLessons';
 import { getDateForDayIndex } from './attendance';
-import { resolveClassroom, formatSapienzaAddress, SAPIENZA_BUILDINGS } from './classroomLocations';
+import { resolveClassroom, formatSapienzaAddress } from './classroomLocations';
 import { getOptimalRomeTransit } from './transitRouter';
 import { getStationTransitBoard, TransitBoardResult } from './transitBoardService';
 import { calculateDrivingEstimate, getStationNavigationQuery } from './drivingRouter';
@@ -431,27 +431,9 @@ function findDayLecture(
     return classEventToLectureTarget(chosenClass);
   }
 
-  // Se la giornata ha lezioni ma tutte sono state barrate dall'utente, calcola solo i treni senza lezione fittizia
-  if (allDayClasses.length > 0) {
-    return null;
-  }
-
-  // Fallback se giornata libera o fine settimana
-  const defaultBuilding = SAPIENZA_BUILDINGS.RM102; // Ariosto
-  const defaultStart = direction === 'outbound' ? '08:30' : '15:30';
-  const defaultEnd = direction === 'outbound' ? '10:30' : '17:30';
-
-  return {
-    subject: 'Prima Lezione del Giorno',
-    room: 'Aula 1 (Sede Ariosto)',
-    buildingName: defaultBuilding.name,
-    buildingCode: 'RM102',
-    address: defaultBuilding.address,
-    startTime: defaultStart,
-    endTime: defaultEnd,
-    latitude: defaultBuilding.latitude,
-    longitude: defaultBuilding.longitude,
-  };
+  // Se la giornata non ha lezioni attive (giorno libero feriale o tutte le lezioni barrate),
+  // restituisce null esattamente come nel fine settimana: monitoraggio treni stazione-stazione senza aule fittizie.
+  return null;
 }
 
 function getInitialCollapsedDirectLines(
@@ -1005,20 +987,43 @@ async function computeOutboundItinerary(
     const exactCarDepTimeStr = minutesToTime(
       trainDepMins - parkDuration - carTrafficBaseline
     );
-    const drivingEst = await calculateDrivingEstimate(
+    const drivingOptions = {
+      direction: 'outbound' as const,
+      routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
+      selectedRouteId: config.carLeg.selectedRouteId,
+      savedRoutes: config.carLeg.savedRoutes,
+    };
+    let drivingEst = await calculateDrivingEstimate(
       config.originAddress,
       config.departureStation.shortName || config.departureStation.name,
       exactCarDepTimeStr,
       config.originCoords,
       targetDate,
       undefined,
-      {
-        direction: 'outbound',
-        routeSelectionMode: config.carLeg.routeSelectionMode || 'auto',
-        selectedRouteId: config.carLeg.selectedRouteId,
-        savedRoutes: config.carLeg.savedRoutes,
-      }
+      drivingOptions
     );
+    // Se il traffico stimato introduce un ritardo significativo (>= 8 min), ricalcola una seconda volta
+    // all'orario di partenza reale anticipato (così cattura correttamente la fascia oraria o la finestra Live).
+    if (drivingEst && (drivingEst.trafficDelayMinutes ?? 0) >= 8) {
+      const refinedCarMins = Math.max(1, Math.round(drivingEst.durationMinutes));
+      const refinedCarDepTimeStr = minutesToTime(
+        trainDepMins - parkDuration - refinedCarMins
+      );
+      if (refinedCarDepTimeStr !== exactCarDepTimeStr) {
+        const refinedEst = await calculateDrivingEstimate(
+          config.originAddress,
+          config.departureStation.shortName || config.departureStation.name,
+          refinedCarDepTimeStr,
+          config.originCoords,
+          targetDate,
+          undefined,
+          drivingOptions
+        );
+        if (refinedEst) {
+          drivingEst = refinedEst;
+        }
+      }
+    }
     if (drivingEst) {
       if (drivingEst.distanceKm && drivingEst.distanceKm > 0) {
         carDistanceKm = drivingEst.distanceKm;
@@ -1031,7 +1036,10 @@ async function computeOutboundItinerary(
         Math.round(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
       );
       carTrafficDelay = Math.max(0, drivingEst.trafficDelayMinutes ?? 0);
-      carDuration = carTrafficBaseline + carTrafficDelay;
+      carDuration = Math.max(
+        1,
+        Math.round(drivingEst.durationMinutes || carTrafficBaseline + carTrafficDelay)
+      );
       carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
       carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
       carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';
@@ -3319,7 +3327,10 @@ async function computeReturnItinerary(
       Math.round(drivingEst.baseDurationMinutes || config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24)
     );
     carTrafficDelay = Math.max(0, drivingEst.trafficDelayMinutes ?? 0);
-    carDuration = carTrafficBaseline + carTrafficDelay;
+    carDuration = Math.max(
+      1,
+      Math.round(drivingEst.durationMinutes || carTrafficBaseline + carTrafficDelay)
+    );
     carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
     carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
     carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';

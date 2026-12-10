@@ -33,6 +33,7 @@ struct CarRouteWaypointRecord: Record {
 
 struct SavedCarRouteEvalInput: Record {
   @Field var id: String = ""
+  @Field var name: String?
   @Field var distanceMeters: Double = 0
   @Field var waypoints: [CarRouteWaypointRecord] = []
 }
@@ -853,16 +854,9 @@ public class StudICIAlarmsModule: Module {
           ["latitude": $0.latitude, "longitude": $0.longitude]
         }
 
-        // Calcola il tempo base alle 03:00 con calculateETA sulla stessa identica catena di waypoint
-        // usata poi per valutare giorno/ora target, così la sottrazione (expectedTravelTime - tempo_base) è 100% omogenea.
-        var outChain: [CLLocationCoordinate2D] = [originCoord]
-        outChain.append(contentsOf: waypoints)
-        outChain.append(destCoord)
-        var resolvedBaseTimeSec = route.expectedTravelTime
-        if let chainBase = await self.calculateWaypointLockedETA(chain: outChain, departureDate: nightDate),
-           abs(chainBase.totalDistance - route.distance) <= max(800.0, route.distance * 0.10) {
-          resolvedBaseTimeSec = chainBase.totalTime
-        }
+        // Usa direttamente expectedTravelTime del percorso intero restituito da MKDirections alle 03:00
+        // (identico ad Apple Maps, senza introdurre overhead artificiale da spezzettamento waypoint).
+        let resolvedBaseTimeSec = route.expectedTravelTime
 
         let slug = displayName
           .lowercased()
@@ -892,14 +886,7 @@ public class StudICIAlarmsModule: Module {
           let retWps = retCoords.map {
             ["latitude": $0.latitude, "longitude": $0.longitude]
           }
-          var retChain: [CLLocationCoordinate2D] = [destCoord]
-          retChain.append(contentsOf: retCoords)
-          retChain.append(originCoord)
-          var resolvedRetBaseSec = matchedReturn.expectedTravelTime
-          if let retChainBase = await self.calculateWaypointLockedETA(chain: retChain, departureDate: nightDate),
-             abs(retChainBase.totalDistance - matchedReturn.distance) <= max(800.0, matchedReturn.distance * 0.10) {
-            resolvedRetBaseSec = retChainBase.totalTime
-          }
+          let resolvedRetBaseSec = matchedReturn.expectedTravelTime
           item["returnDistanceMeters"] = matchedReturn.distance
           item["returnBaseTravelTimeSeconds"] = resolvedRetBaseSec
           item["returnWaypoints"] = retWps
@@ -927,7 +914,8 @@ public class StudICIAlarmsModule: Module {
       if let ms = departureDateMs {
         let nowSec = Date().timeIntervalSince1970
         let targetSec = ms / 1000.0
-        if targetSec > nowSec + 60.0 {
+        // Finestra Live allineata al lato TS (-5 min .. +30 min): usa traffico Live immediato (depDate = nil)
+        if targetSec > nowSec + 1800.0 {
           depDate = Date(timeIntervalSince1970: targetSec)
         } else if targetSec < nowSec - 300.0 {
           var shifted = targetSec
@@ -938,41 +926,79 @@ public class StudICIAlarmsModule: Module {
         }
       }
 
-      // Valuta ciascun percorso salvato tramite MKDirections.calculateETA (che applica fedelmente
-      // il profilo traffico di Apple Maps per il giorno e l'ora specificati in departureDate)
-      // vincolandolo esattamente sulla stessa strada tramite i waypoint intermedi salvati.
+      // 1. Prima chiamata diretta A -> B con MKDirections.calculate(alternates: true), identica ad Apple Maps.
+      //    I percorsi salvati che corrispondono direttamente a una rotta restituita da Apple Maps usano
+      //    il suo expectedTravelTime esatto (zero overhead da spezzettamento waypoint).
+      let freshRoutes = await self.calculateAutomobileRoutes(
+        source: originCoord,
+        dest: destCoord,
+        departureDate: depDate,
+        alternates: true
+      )
+
+      var usedFreshIndices = Set<Int>()
       var evaluated: [[String: Any]] = []
+
       for saved in routes where saved.distanceMeters > 0 {
+        if let matched = self.findMatchingFreshRoute(
+          for: saved,
+          in: freshRoutes,
+          usedIndices: usedFreshIndices
+        ) {
+          usedFreshIndices.insert(matched.index)
+          evaluated.append([
+            "id": saved.id,
+            "expectedTravelTimeSeconds": matched.route.expectedTravelTime,
+            "matchedDistanceMeters": matched.route.distance,
+            "usedWaypointsFallback": false
+          ])
+          continue
+        }
+
+        // 2. Fallback waypoint-locked solo per percorsi alternativi non restituiti nella top-N di freshRoutes
         var chain: [CLLocationCoordinate2D] = [originCoord]
         for wp in saved.waypoints {
           chain.append(CLLocationCoordinate2D(latitude: wp.latitude, longitude: wp.longitude))
         }
         chain.append(destCoord)
 
-        if let lockedEta = await self.calculateWaypointLockedETA(chain: chain, departureDate: depDate) {
-          let maxTolerance = max(800.0, saved.distanceMeters * 0.10)
-          if abs(lockedEta.totalDistance - saved.distanceMeters) <= maxTolerance {
-            evaluated.append([
-              "id": saved.id,
-              "expectedTravelTimeSeconds": lockedEta.totalTime,
-              "matchedDistanceMeters": lockedEta.totalDistance,
-              "usedWaypointsFallback": !saved.waypoints.isEmpty
-            ])
-            continue
-          }
+        let maxTolerance = max(450.0, saved.distanceMeters * 0.07)
+
+        if let lockedEta = await self.calculateWaypointLockedETA(chain: chain, departureDate: depDate),
+           abs(lockedEta.totalDistance - saved.distanceMeters) <= maxTolerance {
+          evaluated.append([
+            "id": saved.id,
+            "expectedTravelTimeSeconds": lockedEta.totalTime,
+            "matchedDistanceMeters": lockedEta.totalDistance,
+            "usedWaypointsFallback": !saved.waypoints.isEmpty
+          ])
+          continue
         }
 
-        // Fallback con MKDirections.calculate se un singolo tratto calculateETA non dovesse rispondere
-        if let forcedRoute = await self.calculateWaypointLockedRoute(chain: chain, departureDate: depDate) {
-          let maxTolerance = max(800.0, saved.distanceMeters * 0.10)
-          if abs(forcedRoute.totalDistance - saved.distanceMeters) <= maxTolerance {
-            evaluated.append([
-              "id": saved.id,
-              "expectedTravelTimeSeconds": forcedRoute.totalTime,
-              "matchedDistanceMeters": forcedRoute.totalDistance,
-              "usedWaypointsFallback": true
-            ])
-          }
+        if let forcedRoute = await self.calculateWaypointLockedRoute(chain: chain, departureDate: depDate),
+           abs(forcedRoute.totalDistance - saved.distanceMeters) <= maxTolerance {
+          evaluated.append([
+            "id": saved.id,
+            "expectedTravelTimeSeconds": forcedRoute.totalTime,
+            "matchedDistanceMeters": forcedRoute.totalDistance,
+            "usedWaypointsFallback": true
+          ])
+          continue
+        }
+
+        // 3. Ultimo fallback diretto singolo (se c'è un solo percorso salvato e calculate() ha fallito)
+        if routes.count == 1,
+           let directEta = await self.calculateSingleETA(
+             source: originCoord,
+             dest: destCoord,
+             departureDate: depDate
+           ) {
+          evaluated.append([
+            "id": saved.id,
+            "expectedTravelTimeSeconds": directEta.travelTime,
+            "matchedDistanceMeters": directEta.distance,
+            "usedWaypointsFallback": false
+          ])
         }
       }
 
@@ -1413,12 +1439,91 @@ public class StudICIAlarmsModule: Module {
     }
   }
 
+  private func findMatchingFreshRoute(
+    for saved: SavedCarRouteEvalInput,
+    in candidates: [MKRoute],
+    usedIndices: Set<Int>
+  ) -> (index: Int, route: MKRoute)? {
+    guard !candidates.isEmpty else { return nil }
+    let savedNameNorm = (saved.name ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let maxDistDiff = max(500.0, saved.distanceMeters * 0.08)
+
+    var bestIdx: Int? = nil
+    var bestRoute: MKRoute? = nil
+    var bestScore = Double.greatestFiniteMagnitude
+
+    for (idx, cand) in candidates.enumerated() {
+      guard !usedIndices.contains(idx), cand.distance > 0, cand.expectedTravelTime > 0 else {
+        continue
+      }
+      let distDiff = abs(cand.distance - saved.distanceMeters)
+      guard distDiff <= maxDistDiff else { continue }
+
+      var maxWpDist: Double = 0.0
+      if !saved.waypoints.isEmpty {
+        var wpMismatch = false
+        for wp in saved.waypoints {
+          let coord = CLLocationCoordinate2D(latitude: wp.latitude, longitude: wp.longitude)
+          let d = self.minDistanceMetersToPolyline(coord: coord, polyline: cand.polyline)
+          if d > 250.0 {
+            wpMismatch = true
+            break
+          }
+          if d > maxWpDist { maxWpDist = d }
+        }
+        if wpMismatch { continue }
+      }
+
+      let candNameNorm = self.cleanPrimaryRouteName(cand).lowercased()
+      let nameMatches = !savedNameNorm.isEmpty && (
+        candNameNorm == savedNameNorm
+          || savedNameNorm.contains(candNameNorm)
+          || candNameNorm.contains(savedNameNorm)
+      )
+      let nameBonus: Double = nameMatches ? -400.0 : 0.0
+      let score = maxWpDist * 2.0 + distDiff + nameBonus
+
+      if score < bestScore {
+        bestScore = score
+        bestIdx = idx
+        bestRoute = cand
+      }
+    }
+
+    if let idx = bestIdx, let route = bestRoute {
+      return (idx, route)
+    }
+    return nil
+  }
+
   private func calculateWaypointLockedETA(
     chain: [CLLocationCoordinate2D],
     departureDate: Date?
   ) async -> (totalTime: Double, totalDistance: Double)? {
     guard chain.count >= 2 else { return nil }
     let legCount = chain.count - 1
+
+    // Se è impostato un departureDate futuro, esegue gli spezzoni in sequenza avanzando
+    // l'orario di partenza di ciascuna tratta della durata cumulata delle tratte precedenti.
+    if let startDep = departureDate {
+      var sumTime: Double = 0
+      var sumDist: Double = 0
+      for idx in 0..<legCount {
+        let legDep = startDep.addingTimeInterval(sumTime)
+        guard let eta = await self.calculateSingleETA(
+          source: chain[idx],
+          dest: chain[idx + 1],
+          departureDate: legDep
+        ) else {
+          return nil
+        }
+        sumTime += eta.travelTime
+        sumDist += eta.distance
+      }
+      return (sumTime, sumDist)
+    }
 
     return await withTaskGroup(of: (Int, (travelTime: Double, distance: Double)?).self) { group in
       for idx in 0..<legCount {
@@ -1428,7 +1533,7 @@ public class StudICIAlarmsModule: Module {
           let eta = await self.calculateSingleETA(
             source: fromCoord,
             dest: toCoord,
-            departureDate: departureDate
+            departureDate: nil
           )
           return (idx, eta)
         }
@@ -1457,6 +1562,26 @@ public class StudICIAlarmsModule: Module {
     guard chain.count >= 2 else { return nil }
     let legCount = chain.count - 1
 
+    if let startDep = departureDate {
+      var sumTime: Double = 0
+      var sumDist: Double = 0
+      for idx in 0..<legCount {
+        let legDep = startDep.addingTimeInterval(sumTime)
+        let routes = await self.calculateAutomobileRoutes(
+          source: chain[idx],
+          dest: chain[idx + 1],
+          departureDate: legDep,
+          alternates: false
+        )
+        guard let r = routes.first, r.distance > 0, r.expectedTravelTime > 0 else {
+          return nil
+        }
+        sumTime += r.expectedTravelTime
+        sumDist += r.distance
+      }
+      return (sumTime, sumDist)
+    }
+
     return await withTaskGroup(of: (Int, MKRoute?).self) { group in
       for idx in 0..<legCount {
         let fromCoord = chain[idx]
@@ -1465,7 +1590,7 @@ public class StudICIAlarmsModule: Module {
           let routes = await self.calculateAutomobileRoutes(
             source: fromCoord,
             dest: toCoord,
-            departureDate: departureDate,
+            departureDate: nil,
             alternates: false
           )
           return (idx, routes.first)
