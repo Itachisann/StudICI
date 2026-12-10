@@ -45,9 +45,119 @@ interface TimetableCacheEntry {
   coveredEndMins: number;
 }
 const FULL_DAY_RAIL_STORAGE_KEY = 'studici_fullday_rail_cache_v1';
+const FULL_DAY_CACHE_SUFFIX = 'all_v5';
 const PLATFORM_STORAGE_KEY = 'studici_platform_cache_v1';
 const TRAIN_ORIGIN_STORAGE_KEY = 'studici_train_origin_cache_v1';
 const FULL_DAY_CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 ore per orario ferroviario programmato GTFS
+const FULL_DAY_FORCE_REFRESH_MIN_AGE_MS = 1000 * 60 * 2; // 2 min cooldown per ri-interrogare Transitous al pull-to-refresh
+
+function buildFullDayCacheKey(depCode: string, arrCode: string, dateIso: string): string {
+  return `${depCode}_${arrCode}_${dateIso}_${FULL_DAY_CACHE_SUFFIX}`;
+}
+
+/**
+ * Unisce monotonicamente i treni giornalieri di una tratta per la stessa data:
+ * un treno già osservato oggi (da Transitous o ViaggiaTreno) non viene mai perso
+ * se un refresh successivo lo esclude temporaneamente (es. Pareto-pruning GTFS-RT per ritardo
+ * o rimozione dal tabellone /partenze dopo la partenza).
+ */
+function mergeDailyRailTrains(
+  existing: LiveTrainInfo[],
+  incoming: LiveTrainInfo[]
+): LiveTrainInfo[] {
+  const byNum = new Map<string, LiveTrainInfo>();
+  for (const t of existing) {
+    const clean = (t.trainNumber || '').replace(/\D/g, '');
+    if (clean) byNum.set(clean, t);
+  }
+  for (const t of incoming) {
+    const clean = (t.trainNumber || '').replace(/\D/g, '');
+    if (!clean) continue;
+    const prev = byNum.get(clean);
+    if (!prev) {
+      byNum.set(clean, t);
+    } else {
+      byNum.set(clean, {
+        ...prev,
+        ...t,
+        departureTimePlanned: t.departureTimePlanned || prev.departureTimePlanned,
+        arrivalTimePlanned: t.arrivalTimePlanned || prev.arrivalTimePlanned,
+        platformPlanned: t.platformPlanned || prev.platformPlanned,
+        originStationName: t.originStationName || prev.originStationName,
+        originStationCode: t.originStationCode || prev.originStationCode,
+        originDepartureTimePlanned:
+          t.originDepartureTimePlanned || prev.originDepartureTimePlanned,
+        stops: t.stops && t.stops.length > 0 ? t.stops : prev.stops,
+        transitousTripId: t.transitousTripId || prev.transitousTripId,
+      });
+    }
+  }
+  return Array.from(byNum.values()).sort(
+    (a, b) =>
+      parseTimeToMinutes(a.departureTimePlanned) -
+      parseTimeToMinutes(b.departureTimePlanned)
+  );
+}
+
+function toScheduledFullDaySnapshot(t: LiveTrainInfo): LiveTrainInfo {
+  const depPlan = t.departureTimePlanned || t.departureTimeActual || '';
+  const arrPlan = t.arrivalTimePlanned || t.arrivalTimeActual || '';
+  return {
+    trainNumber: t.trainNumber,
+    category: t.category,
+    destination: t.destination,
+    originStationName: t.originStationName || '',
+    originStationCode: t.originStationCode,
+    originDepartureTimePlanned: t.originDepartureTimePlanned,
+    isOriginStation: t.isOriginStation,
+    departureTimePlanned: depPlan,
+    departureTimeActual: depPlan,
+    departureMillis: t.departureMillis,
+    arrivalTimePlanned: arrPlan,
+    arrivalTimeActual: arrPlan,
+    delayMinutes: 0,
+    platformPlanned: t.platformPlanned,
+    statusDescription: 'Programmato',
+    isDeparted: false,
+    isDepartedFromStation: false,
+    isLive: false,
+    durationMinutes: t.durationMinutes,
+    isFast: t.isFast,
+    stops: t.stops,
+    transitousTripId: t.transitousTripId,
+  };
+}
+
+function mergeIntoFullDayRailCache(
+  depCode: string,
+  arrCode: string,
+  dateIso: string,
+  extraTrains: LiveTrainInfo[]
+): void {
+  if (!depCode || !arrCode || !dateIso || extraTrains.length === 0) return;
+  const key = buildFullDayCacheKey(depCode, arrCode, dateIso);
+  const existing = fullDayRailCache.get(key)?.trains || [];
+  const existingNums = new Set(
+    existing.map((t) => (t.trainNumber || '').replace(/\D/g, '')).filter(Boolean)
+  );
+  const snapshots = extraTrains
+    .filter((t) => Boolean(t.departureTimePlanned && t.arrivalTimePlanned))
+    .map(toScheduledFullDaySnapshot);
+  if (snapshots.length === 0) return;
+
+  const hasNewTrain = snapshots.some((s) => {
+    const clean = (s.trainNumber || '').replace(/\D/g, '');
+    return clean && !existingNums.has(clean);
+  });
+  if (!hasNewTrain && existing.length > 0) return;
+
+  const merged = mergeDailyRailTrains(existing, snapshots);
+  fullDayRailCache.set(key, {
+    timestamp: fullDayRailCache.get(key)?.timestamp || Date.now(),
+    trains: merged,
+  });
+  void persistFullDayRailEntry(key, merged);
+}
 const PLATFORM_CACHE_TTL_MS = 1000 * 60 * 60 * 24; // 24 ore per binario programmato settimanale
 const TRAIN_ORIGIN_CACHE_TTL_MS = 1000 * 60 * 60 * 18; // 18 ore per codice origine treno giornaliero
 const STATION_DEPARTURES_CACHE_TTL_MS = 1000 * 60 * 30; // 30 min in memoria
@@ -2042,9 +2152,11 @@ export async function fetchLiveTrenitaliaTimetable(
     // di arrivo (arrMap) con ritardo reale e orario effettivo.
     // Recupero dinamico e verificato al 100% per qualsiasi tratta senza dipendenza da orari statici:
     if (isToday) {
-      // Se disponiamo già dei numeri treno noti per la tratta (dalla tabella GTFS giornaliera in cache),
-      // limitiamo i probe andamentoTreno rigorosamente ai treni reali della tratta (evita 4-8 HTTP su arrivi casuali!)
-      const knownFullDayEntry = fullDayRailCache.get(`${depCode}_${arrCode}_${depDateIso}_all_v3`);
+      // Usa la chiave corrente della cache GTFS giornaliera e raccogli le origini note del corridoio
+      // per dare priorità ai treni della tratta senza scartare convogli esclusi temporaneamente da Transitous.
+      const knownFullDayEntry = fullDayRailCache.get(
+        buildFullDayCacheKey(depCode, arrCode, depDateIso)
+      );
       const knownCorridorNums =
         knownFullDayEntry && knownFullDayEntry.trains.length > 0
           ? new Set(
@@ -2053,18 +2165,35 @@ export async function fetchLiveTrenitaliaTimetable(
                 .filter(Boolean)
             )
           : null;
+      const knownCorridorOrigins = new Set<string>([depCode]);
+      for (const depEntries of depMap.values()) {
+        for (const dep of depEntries) {
+          const orig = String(dep.codOrigine || dep.idOrigine || '').trim().toUpperCase();
+          if (orig) knownCorridorOrigins.add(orig);
+        }
+      }
+      if (knownFullDayEntry) {
+        for (const ft of knownFullDayEntry.trains) {
+          const orig = String(ft.originStationCode || '').trim().toUpperCase();
+          if (orig) knownCorridorOrigins.add(orig);
+        }
+      }
 
       // RECUPERO DINAMICO E VERIFICATO DA arrMap:
       // Solo convogli regionali/RV/IC non ancora abbinati che transitano REALMENTE per depCode e arrCode.
-      // Si verifica la fermata tramite origine corsa o andamentoTreno in tempo reale per la data odierna.
-      const unverifiedCandidates: { numStr: string; arr: any; origCode: string; datePart: number }[] = [];
+      // Si verifica la fermata tramite andamentoTreno (prima da cache, poi rete) per la data odierna.
+      const unverifiedCandidates: {
+        numStr: string;
+        arr: any;
+        origCode: string;
+        datePart: number;
+        priority: number;
+        distFromNow: number;
+      }[] = [];
 
       for (const [numStr, arrEntries] of arrMap) {
         for (const arr of arrEntries) {
         const cleanNumStr = String(numStr).replace(/\D/g, '');
-        if (knownCorridorNums && !knownCorridorNums.has(cleanNumStr)) {
-          continue;
-        }
         const candOrig = String(arr.codOrigine || arr.idOrigine || '').trim().toUpperCase();
         if (
           matchedNumbers.has(cleanNumStr) &&
@@ -2096,50 +2225,107 @@ export async function fetchLiveTrenitaliaTimetable(
           continue;
         }
 
+        const isKnownNum = Boolean(knownCorridorNums && knownCorridorNums.has(cleanNumStr));
+        const isDepOrigin = Boolean(candOrig && candOrig === depCode);
+        const hasCachedAndamento = andamentoMemoryCache.has(cleanNumStr);
+        const isKnownCorridorOrigin = Boolean(candOrig && knownCorridorOrigins.has(candOrig));
+        const isRunningNow = arr.nonPartito === false && arr.inStazione !== true;
+
+        // Se abbiamo la lista GTFS giornaliera, sonda comunque convogli originati a depCode,
+        // già in andamentoMemoryCache o appartenenti a origini note del corridoio ancora in corsa.
+        if (
+          knownCorridorNums &&
+          !isKnownNum &&
+          !isDepOrigin &&
+          !hasCachedAndamento &&
+          !(isKnownCorridorOrigin && isRunningNow)
+        ) {
+          continue;
+        }
+
+        const priority = isKnownNum || isDepOrigin
+          ? 0
+          : hasCachedAndamento
+            ? 1
+            : isKnownCorridorOrigin
+              ? 2
+              : isRunningNow
+                ? 3
+                : 4;
         const origCode = arr.codOrigine || arr.idOrigine || '';
         const datePart = arr.dataPartenzaTreno || targetDate.getTime();
-        unverifiedCandidates.push({ numStr: cleanNumStr, arr, origCode, datePart });
+        unverifiedCandidates.push({
+          numStr: cleanNumStr,
+          arr,
+          origCode,
+          datePart,
+          priority,
+          distFromNow: Math.abs(arrPlannedM - nowMins),
+        });
         }
       }
 
         // Se ci sono candidati, verifichiamo il loro percorso reale con andamentoTreno in parallelo
         if (unverifiedCandidates.length > 0) {
+          unverifiedCandidates.sort(
+            (a, b) => a.priority - b.priority || a.distFromNow - b.distFromNow
+          );
           const depStationObj = { code: depCode, name: getStationNameByCode(depCode) || '' };
           const arrStationObj = { code: arrCode, name: getStationNameByCode(arrCode) || '' };
 
-          // Limitiamo a max 4 candidati per non sovraccaricare la rete
-          const toVerify = unverifiedCandidates.slice(0, 4);
+          // Limitiamo a max 6 candidati prioritari per non sovraccaricare la rete
+          const toVerify = unverifiedCandidates.slice(0, 6);
 
           await Promise.all(
             toVerify.map(async ({ numStr, arr, origCode, datePart }) => {
               try {
-                const candidateOrigins: { originCode: string; departureMillis?: number }[] = [];
-                if (origCode) {
-                  candidateOrigins.push({ originCode: origCode.trim().toUpperCase(), departureMillis: datePart });
-                } else {
-                  const autoCands = await getTrainOriginCandidates(numStr);
-                  candidateOrigins.push(...autoCands);
-                }
-                if (candidateOrigins.length === 0) return;
-
                 let aData: any = null;
                 let routeMatch: { depStop: any; arrStop: any; depIdx: number; arrIdx: number } | null = null;
                 let resolvedOrigCode = '';
                 let resolvedDatePart = datePart;
 
-                for (const cand of candidateOrigins) {
-                  const candDate = cand.departureMillis || datePart;
-                  const url = `${VIAGGIATRENO_BASE_URL}/andamentoTreno/${cand.originCode}/${numStr}/${candDate}`;
-                  const fetched = await fetchViaggiaTrenoJson(url, 2500);
-                  if (!fetched || !Array.isArray(fetched.fermate) || fetched.fermate.length === 0) continue;
-                  upsertAndamentoCacheEntry(numStr, cand.originCode, fetched);
-                  const matched = findOrderedRouteStopsInAndamento(fetched, depStationObj, arrStationObj);
+                const cachedAndamento = findCachedAndamentoForRoute(
+                  numStr,
+                  depStationObj,
+                  arrStationObj
+                );
+                if (cachedAndamento) {
+                  const matched = findOrderedRouteStopsInAndamento(
+                    cachedAndamento.aData,
+                    depStationObj,
+                    arrStationObj
+                  );
                   if (matched) {
-                    aData = fetched;
+                    aData = cachedAndamento.aData;
                     routeMatch = matched;
-                    resolvedOrigCode = cand.originCode;
-                    resolvedDatePart = candDate;
-                    break;
+                    resolvedOrigCode = cachedAndamento.originCode;
+                  }
+                }
+
+                if (!aData || !routeMatch) {
+                  const candidateOrigins: { originCode: string; departureMillis?: number }[] = [];
+                  if (origCode) {
+                    candidateOrigins.push({ originCode: origCode.trim().toUpperCase(), departureMillis: datePart });
+                  } else {
+                    const autoCands = await getTrainOriginCandidates(numStr);
+                    candidateOrigins.push(...autoCands);
+                  }
+                  if (candidateOrigins.length === 0) return;
+
+                  for (const cand of candidateOrigins) {
+                    const candDate = cand.departureMillis || datePart;
+                    const url = `${VIAGGIATRENO_BASE_URL}/andamentoTreno/${cand.originCode}/${numStr}/${candDate}`;
+                    const fetched = await fetchViaggiaTrenoJson(url, 2500);
+                    if (!fetched || !Array.isArray(fetched.fermate) || fetched.fermate.length === 0) continue;
+                    upsertAndamentoCacheEntry(numStr, cand.originCode, fetched);
+                    const matched = findOrderedRouteStopsInAndamento(fetched, depStationObj, arrStationObj);
+                    if (matched) {
+                      aData = fetched;
+                      routeMatch = matched;
+                      resolvedOrigCode = cand.originCode;
+                      resolvedDatePart = candDate;
+                      break;
+                    }
                   }
                 }
 
@@ -2489,6 +2675,93 @@ export function enrichTrainFromCachedAndamento(
   const cached = findCachedAndamentoForRoute(cleanNum, departureStation, arrivalStation, train);
   if (!cached) return false;
   return applyAndamentoToTrain(train, cached.aData, departureStation, arrivalStation);
+}
+
+/**
+ * Ricostruisce un oggetto LiveTrainInfo completo a partire da una risposta andamentoTreno
+ * verificata sulla tratta `departureStation -> arrivalStation`.
+ */
+function buildLiveTrainFromAndamento(
+  aData: any,
+  departureStation: { code: string; name: string },
+  arrivalStation: { code: string; name: string },
+  fallbackMillis: number,
+  includeIntercity = false
+): LiveTrainInfo | null {
+  if (!aData || !Array.isArray(aData.fermate) || aData.fermate.length < 2) return null;
+  if (aData.provvedimento === 1 || aData.statoTreno === 'SOPPRESSO') return null;
+
+  const routeMatch = findOrderedRouteStopsInAndamento(aData, departureStation, arrivalStation);
+  if (!routeMatch) return null;
+
+  const cleanNum = String(aData.numeroTreno || '').replace(/\D/g, '');
+  if (!cleanNum) return null;
+
+  const catRaw = String(aData.categoriaDescrizione || aData.categoria || '').toUpperCase();
+  const isIntercity =
+    catRaw.includes('IC') || catRaw.includes('INTERCITY') || catRaw === 'ICN';
+  const isExplicitHighSpeed =
+    catRaw.includes('FR') ||
+    catRaw.includes('FA') ||
+    catRaw.includes('FB') ||
+    catRaw.includes('FRECCIA') ||
+    catRaw.includes('ITALO') ||
+    catRaw === 'AV';
+  if (isExplicitHighSpeed) return null;
+  if (isIntercity && !includeIntercity) return null;
+
+  const { depStop, arrStop, depIdx } = routeMatch;
+  const depPlan = extractStopPlannedTime(depStop, 'dep');
+  const arrPlan = extractStopPlannedTime(arrStop, 'arr');
+  if (!depPlan.timeStr || !arrPlan.timeStr) return null;
+
+  let dur = arrPlan.mins - depPlan.mins;
+  if (dur < 0) dur += 1440;
+  if (dur < 2 || dur > 900) return null;
+
+  const isFast = !isIntercity && (catRaw === 'RV' || catRaw.includes('VELOCE') || dur <= 45);
+  const category = isIntercity ? 'IC' : isFast ? 'RV' : 'REG';
+
+  const firstStop = aData.fermate[0];
+  const lastStop = aData.fermate[aData.fermate.length - 1];
+  const originName = formatStationName(aData.origine || firstStop?.stazione || '');
+  const originCode = String(aData.idOrigine || firstStop?.id || '').trim().toUpperCase() || undefined;
+  const destName = formatStationName(
+    aData.destinazione || lastStop?.stazione || arrivalStation.name
+  );
+  const depPlat = cleanPlatform(
+    depStop.binarioProgrammatoPartenzaDescrizione ||
+      depStop.binarioProgrammatoPartenzaCodice ||
+      undefined
+  );
+
+  const built: LiveTrainInfo = {
+    trainNumber: `${category} ${cleanNum}`,
+    category,
+    destination: destName,
+    originStationName: originName,
+    originStationCode: originCode,
+    isOriginStation: depIdx === 0,
+    departureTimePlanned: depPlan.timeStr,
+    departureTimeActual: depPlan.timeStr,
+    departureMillis:
+      (typeof aData.dataPartenzaTreno === 'number' && aData.dataPartenzaTreno > 0
+        ? aData.dataPartenzaTreno
+        : undefined) || fallbackMillis,
+    arrivalTimePlanned: arrPlan.timeStr,
+    arrivalTimeActual: arrPlan.timeStr,
+    delayMinutes: typeof aData.ritardo === 'number' ? aData.ritardo : 0,
+    platformPlanned: depPlat,
+    statusDescription: 'Programmato',
+    isDeparted: false,
+    isDepartedFromStation: false,
+    isLive: true,
+    durationMinutes: Math.max(1, dur),
+    isFast,
+  };
+
+  applyAndamentoToTrain(built, aData, departureStation, arrivalStation);
+  return built;
 }
 
 async function fetchSingleTrainAndamento(
@@ -3671,7 +3944,7 @@ export async function fetchDynamicFullDayRailTimetable(
   const dateIso = `${targetDate.getFullYear()}-${p(targetDate.getMonth() + 1)}-${p(targetDate.getDate())}`;
   const targetDayStr = dateIso;
   // Cache unificata (include anche IC) e filtra in memoria quando !includeIntercity
-  const cacheKey = `${depStation.code}_${arrStation.code}_${dateIso}_all_v4`;
+  const cacheKey = buildFullDayCacheKey(depStation.code, arrStation.code, dateIso);
   const filterByIc = (list: LiveTrainInfo[]) =>
     includeIntercity ? list : list.filter((t) => t.category !== 'IC');
 
@@ -3806,9 +4079,11 @@ export async function fetchDynamicFullDayRailTimetable(
             }
           }
 
-          const startTime: string = leg.startTime || leg.scheduledStartTime || '';
+          // Preferisci sempre gli orari programmati (scheduledStartTime/scheduledEndTime) rispetto a quelli live
+          // affinché eventuali ritardi GTFS-RT di oggi non sovrascrivano departureTimePlanned/arrivalTimePlanned in cache.
+          const scheduledStartIso: string = leg.scheduledStartTime || leg.startTime || '';
           // Controlla che il treno parta nella giornata richiesta in fuso orario locale italiano
-          const legDayStr = formatIsoToLocalDate(startTime);
+          const legDayStr = formatIsoToLocalDate(scheduledStartIso);
           if (legDayStr !== targetDayStr) continue;
 
           const rawCat = (leg.routeShortName || leg.mode || '').toUpperCase();
@@ -3832,16 +4107,23 @@ export async function fetchDynamicFullDayRailTimetable(
           seenTrainNumbers.add(cleanNum);
 
           // Conversione corretta dal timestamp ISO UTC al fuso orario locale italiano (CET / CEST)
-          const depTime = formatIsoToLocalHHMM(startTime);
-          const endTime: string = leg.endTime || leg.scheduledEndTime || '';
-          const arrTime = formatIsoToLocalHHMM(endTime);
+          const depTime = formatIsoToLocalHHMM(scheduledStartIso);
+          const scheduledEndIso: string = leg.scheduledEndTime || leg.endTime || '';
+          const arrTime = formatIsoToLocalHHMM(scheduledEndIso);
 
           if (!depTime || !arrTime) continue;
 
-          const durMinutes =
-            typeof leg.duration === 'number'
-              ? Math.round(leg.duration / 60)
-              : parseTimeToMinutes(arrTime) - parseTimeToMinutes(depTime);
+          const scheduledDurRaw =
+            parseTimeToMinutes(arrTime) - parseTimeToMinutes(depTime);
+          const scheduledDurMinutes =
+            scheduledDurRaw > 0
+              ? scheduledDurRaw
+              : scheduledDurRaw < 0
+                ? scheduledDurRaw + 1440
+                : typeof leg.duration === 'number'
+                  ? Math.round(leg.duration / 60)
+                  : 30;
+          const durMinutes = scheduledDurMinutes;
 
           // Allinea la classificazione RV/veloce alla stessa euristica di ViaggiaTreno (dur <= 45)
           const isFast = !isIC && (rawCat === 'RV' || rawCat.includes('VELOCE') || durMinutes <= 45);
@@ -3859,7 +4141,7 @@ export async function fetchDynamicFullDayRailTimetable(
                 .filter((st: any) => Boolean(st?.name))
                 .map((st: any) => {
                   const stIso =
-                    st.departure || st.scheduledDeparture || st.arrival || st.scheduledArrival || '';
+                    st.scheduledDeparture || st.departure || st.scheduledArrival || st.arrival || '';
                   const stTime = stIso ? formatIsoToLocalHHMM(stIso) : '';
                   return {
                     stationName: formatStationName(st.name),
@@ -3887,7 +4169,7 @@ export async function fetchDynamicFullDayRailTimetable(
             originStationName: '',
             departureTimePlanned: depTime,
             departureTimeActual: depTime,
-            departureMillis: new Date(startTime).getTime() || targetDate.getTime(),
+            departureMillis: new Date(scheduledStartIso).getTime() || targetDate.getTime(),
             arrivalTimePlanned: arrTime,
             arrivalTimeActual: arrTime,
             delayMinutes: 0,
@@ -3907,14 +4189,22 @@ export async function fetchDynamicFullDayRailTimetable(
       }
 
       if (trains.length > 0) {
-        trains.sort(
-          (a, b) =>
-            parseTimeToMinutes(a.departureTimePlanned) -
-            parseTimeToMinutes(b.departureTimePlanned)
-        );
-        fullDayRailCache.set(cacheKey, { timestamp: Date.now(), trains });
-        void persistFullDayRailEntry(cacheKey, trains);
-        return trains;
+        const existingTrains = fullDayRailCache.get(cacheKey)?.trains || [];
+        const mergedTrains =
+          existingTrains.length > 0
+            ? mergeDailyRailTrains(existingTrains, trains)
+            : trains.sort(
+                (a, b) =>
+                  parseTimeToMinutes(a.departureTimePlanned) -
+                  parseTimeToMinutes(b.departureTimePlanned)
+              );
+        fullDayRailCache.set(cacheKey, { timestamp: Date.now(), trains: mergedTrains });
+        void persistFullDayRailEntry(cacheKey, mergedTrains);
+        return mergedTrains;
+      }
+      const existingFallback = fullDayRailCache.get(cacheKey)?.trains || [];
+      if (existingFallback.length > 0) {
+        return existingFallback;
       }
     } catch (err) {
       console.warn('[TrenitaliaApi] Full-day dynamic schedule fetch failed:', err);
@@ -4391,6 +4681,14 @@ export async function findOptimalCommuterTrain(options: OptimalTrainOptions): Pr
       );
     }
   } else {
+    const existingFullDay = fullDayRailCache.get(
+      buildFullDayCacheKey(departureStation.code, arrivalStation.code, effectiveDateIso)
+    );
+    const shouldRefreshFullDay = Boolean(
+      forceRefresh &&
+        (!existingFullDay ||
+          Date.now() - existingFullDay.timestamp >= FULL_DAY_FORCE_REFRESH_MIN_AGE_MS)
+    );
     [liveTrains, fullDayTrains] = await Promise.all([
       fetchLiveTrenitaliaTimetable(
         departureStation.code,
@@ -4402,15 +4700,29 @@ export async function findOptimalCommuterTrain(options: OptimalTrainOptions): Pr
         ignoreCurrentTime,
         includeIntercity
       ),
-      // Preserva la cache GTFS giornaliera (6h) durante i pull-to-refresh live
+      // Al pull-to-refresh (cooldown 2m) aggiorna monotonicamente la cache GTFS per recuperare
+      // eventuali treni temporaneamente esclusi dal Pareto-routing GTFS-RT (es. ritardo rientrato)
+      // senza mai perdere i treni già presenti.
       fetchDynamicFullDayRailTimetable(
         departureStation,
         arrivalStation,
         effectiveQueryDate,
         includeIntercity,
-        false
+        shouldRefreshFullDay
       ),
     ]);
+  }
+
+  // Backfill monotonico: salva nella cache giornaliera qualsiasi treno osservato oggi su ViaggiaTreno
+  // ma assente da Transitous (es. treni in ritardo Pareto-esclusi o regionali lenti) così non
+  // scompariranno mai dallo slider nemmeno dopo la partenza dalla stazione.
+  if (isToday && liveTrains.length > 0) {
+    mergeIntoFullDayRailCache(
+      departureStation.code,
+      arrivalStation.code,
+      effectiveDateIso,
+      liveTrains
+    );
   }
 
   const liveMap = new Map<string, LiveTrainInfo>();
@@ -4494,6 +4806,109 @@ export async function findOptimalCommuterTrain(options: OptimalTrainOptions): Pr
   // Se è oggi, applica prima eventuali dati già presenti in andamentoMemoryCache a tutti i treni della lista
   // in modo che slider e selezione non mostrino mai stati non ancora allineati con andamentoTreno.
   if (isToday && !scheduledOnly) {
+    const presentNums = new Set(
+      allTrains.map((t) => (t.trainNumber || '').replace(/\D/g, '')).filter(Boolean)
+    );
+
+    // 1. Recupero istantaneo (0ms, zero rete) di eventuali treni già presenti in andamentoMemoryCache
+    // che servono questa tratta nell'ordine corretto ma mancavano temporaneamente da Transitous/partenze.
+    const rescuedFromCache: LiveTrainInfo[] = [];
+    for (const [cleanNum, entries] of andamentoMemoryCache.entries()) {
+      if (!cleanNum || presentNums.has(cleanNum)) continue;
+      for (const entry of entries) {
+        const built = buildLiveTrainFromAndamento(
+          entry.aData,
+          departureStation,
+          arrivalStation,
+          targetDate.getTime(),
+          includeIntercity
+        );
+        if (built) {
+          allTrains.push(built);
+          rescuedFromCache.push(built);
+          presentNums.add(cleanNum);
+          break;
+        }
+      }
+    }
+
+    // 2. Se il treno esplicitamente selezionato o uno dei preferiti di giornata manca ancora dalla lista,
+    // recuperalo direttamente via andamentoTreno verificando che serva davvero la tratta oggi.
+    const mustKeepNums = new Set<string>();
+    if (selectedTrainNumber) {
+      const cleanSel = selectedTrainNumber.replace(/\D/g, '');
+      if (cleanSel && !presentNums.has(cleanSel)) mustKeepNums.add(cleanSel);
+    }
+    if (preferredTrain?.trainNumber) {
+      const cleanPref = preferredTrain.trainNumber.replace(/\D/g, '');
+      if (cleanPref && !presentNums.has(cleanPref)) mustKeepNums.add(cleanPref);
+    }
+    if (preferredTrainsForDay && preferredTrainsForDay.length > 0) {
+      for (const pref of preferredTrainsForDay) {
+        const cleanPref = (pref.trainNumber || '').replace(/\D/g, '');
+        if (cleanPref && !presentNums.has(cleanPref)) mustKeepNums.add(cleanPref);
+      }
+    }
+
+    if (mustKeepNums.size > 0) {
+      const rescueList = Array.from(mustKeepNums).slice(0, 3);
+      const rescuedFromNet: LiveTrainInfo[] = [];
+      await Promise.all(
+        rescueList.map(async (cleanNum) => {
+          try {
+            const stub: LiveTrainInfo = {
+              trainNumber: `REG ${cleanNum}`,
+              category: 'REG',
+              destination: arrivalStation.name,
+              originStationName: '',
+              departureTimePlanned: '',
+              departureTimeActual: '',
+              departureMillis: targetDate.getTime(),
+              arrivalTimePlanned: '',
+              arrivalTimeActual: '',
+              delayMinutes: 0,
+              statusDescription: 'Programmato',
+              isLive: false,
+              durationMinutes: 45,
+              isFast: false,
+            };
+            const aData = await fetchSingleTrainAndamento(
+              stub,
+              departureStation,
+              arrivalStation,
+              targetDate.getTime(),
+              false
+            );
+            if (!aData) return;
+            const built = buildLiveTrainFromAndamento(
+              aData,
+              departureStation,
+              arrivalStation,
+              targetDate.getTime(),
+              true
+            );
+            if (built && !presentNums.has(cleanNum)) {
+              presentNums.add(cleanNum);
+              allTrains.push(built);
+              rescuedFromNet.push(built);
+            }
+          } catch {}
+        })
+      );
+      if (rescuedFromNet.length > 0) {
+        rescuedFromCache.push(...rescuedFromNet);
+      }
+    }
+
+    if (rescuedFromCache.length > 0) {
+      mergeIntoFullDayRailCache(
+        departureStation.code,
+        arrivalStation.code,
+        effectiveDateIso,
+        rescuedFromCache
+      );
+    }
+
     for (let i = 0; i < allTrains.length; i++) {
       const copy = { ...allTrains[i] };
       enrichTrainFromCachedAndamento(copy, departureStation, arrivalStation);

@@ -145,13 +145,17 @@ function ManualEventForm({
 
   useEffect(() => {
     let active = true;
-    fetchAcademicCalendar()
-      .then((cal) => {
-        if (active) setAcademicCalendar(cal);
-      })
-      .catch(() => {});
+    // Differisce il refresh di background di 320ms per non contendere il thread durante l'apertura del modale
+    const t = setTimeout(() => {
+      fetchAcademicCalendar()
+        .then((cal) => {
+          if (active) setAcademicCalendar(cal);
+        })
+        .catch(() => {});
+    }, 320);
     return () => {
       active = false;
+      clearTimeout(t);
     };
   }, []);
 
@@ -182,15 +186,19 @@ function ManualEventForm({
 
   useEffect(() => {
     let active = true;
-    fetchEngineeringClassroomsCatalog()
-      .then((rooms) => {
-        if (active && rooms.length > 0) {
-          setSapienzaCatalog(rooms);
-        }
-      })
-      .catch(() => {});
+    // I dati in memoria sono già pronti da getCachedEngineeringClassroomsSync(); differisce eventuale fetch/AsyncStorage
+    const t = setTimeout(() => {
+      fetchEngineeringClassroomsCatalog()
+        .then((rooms) => {
+          if (active && rooms.length > 0) {
+            setSapienzaCatalog(rooms);
+          }
+        })
+        .catch(() => {});
+    }, 350);
     return () => {
       active = false;
+      clearTimeout(t);
     };
   }, []);
 

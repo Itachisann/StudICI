@@ -3,7 +3,7 @@ import {
   AnimatedStrikethroughText,
   useExcludedProgress,
 } from "../components/ExcludedLessonVisuals";
-import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
+import { SwipeActionsRow } from "../components/SwipeActionsRow";
 import Reanimated, {
   interpolate,
   interpolateColor,
@@ -16,6 +16,7 @@ import Constants, { ExecutionEnvironment } from "expo-constants";
 import { useFocusEffect } from "expo-router";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   Animated,
@@ -227,7 +228,6 @@ interface ScheduleClassCardProps {
   isExcluded: boolean;
   lectureNotes: AppNote[];
   theme: ReturnType<typeof useTheme>["theme"];
-  onEditManual: () => void;
   onPressRoom: () => void;
   onAddNote: () => void;
   onOpenNotes: () => void;
@@ -242,7 +242,6 @@ function ScheduleClassCard({
   isExcluded,
   lectureNotes,
   theme,
-  onEditManual,
   onPressRoom,
   onAddNote,
   onOpenNotes,
@@ -330,20 +329,9 @@ function ScheduleClassCard({
                   animatedDimStyle,
                 ]}
               >
-                <TouchableOpacity
-                  onPress={onEditManual}
-                  hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
-                >
-                  <View style={styles.manualBadge}>
-                    <Ionicons
-                      name="pencil"
-                      size={10}
-                      color="#f59e0b"
-                      style={{ marginRight: 3 }}
-                    />
-                    <Text style={styles.manualBadgeText}>Manuale</Text>
-                  </View>
-                </TouchableOpacity>
+                <View style={styles.manualBadge}>
+                  <Text style={styles.manualBadgeText}>Manuale</Text>
+                </View>
 
                 {/* Se la lezione manuale non ha un'aula, sposta il tasto rapido nota affianco al badge Manuale */}
                 {!cls.room && lectureNotes.length === 0 && (
@@ -694,6 +682,11 @@ export default function ScheduleScreen() {
   );
   const [manualModalVisible, setManualModalVisible] = useState(false);
   const [editingManualEvent, setEditingManualEvent] = useState<ManualClassEvent | null>(null);
+  const [swipeResetSignal, setSwipeResetSignal] = useState(0);
+
+  const handleCardSwipeHorizontalActive = useCallback((active: boolean) => {
+    horizontalPagerRef.current?.setNativeProps({ scrollEnabled: !active });
+  }, []);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
@@ -987,6 +980,10 @@ export default function ScheduleScreen() {
   useFocusEffect(
     useCallback(() => {
       loadData(false);
+      return () => {
+        setSwipeResetSignal((n) => n + 1);
+        horizontalPagerRef.current?.setNativeProps({ scrollEnabled: true });
+      };
     }, [loadData]),
   );
 
@@ -1559,13 +1556,6 @@ export default function ScheduleScreen() {
         isExcluded={isExcluded}
         lectureNotes={lectureNotes}
         theme={theme}
-        onEditManual={() => {
-          const found = manualEvents.find((e) => e.id === cls.manualId);
-          if (found) {
-            setEditingManualEvent(found);
-            setManualModalVisible(true);
-          }
-        }}
         onPressRoom={() => handleRoomClick(cls)}
         onAddNote={() => {
           setEditingNote(null);
@@ -1599,10 +1589,10 @@ export default function ScheduleScreen() {
         isManual={isManualRow}
         isExcluded={isExcluded}
         isNativeAvailable={isNativeComponentAvailable}
+        cornerRadius={CARD_RADIUS.card}
         style={[
           styles.cardMenuWrapper,
-          { width: cardWidth },
-          isManualRow && { marginBottom: 0 },
+          { width: cardWidth, marginBottom: 0 },
         ]}
         onTogglePresence={() => handleClassLongPress(cls, dayIdx)}
         onToggleExclude={() => handleToggleExcludeLesson(cls, dayIdx)}
@@ -1641,22 +1631,74 @@ export default function ScheduleScreen() {
       </CardContextMenu>
     );
 
-    if (isManualRow && cls.manualId) {
-      const manualId = cls.manualId;
-      return (
-        <SwipeToDeleteRow
-          key={`swipe-${manualId}`}
-          marginBottom={12}
-          borderRadius={CARD_RADIUS.card}
-          style={{ width: cardWidth }}
-          onDelete={() => handleDeleteManualEvent(manualId)}
-        >
-          {cardElement}
-        </SwipeToDeleteRow>
-      );
-    }
+    const openMoreActions = () => {
+      const presenceLabel = isAttended ? "Rimuovi presenza" : "Segna presenza";
+      const excludeLabel = isExcluded ? "Ripristina lezione" : "Escludi lezione";
+      if (Platform.OS === "ios") {
+        ActionSheetIOS.showActionSheetWithOptions(
+          {
+            title: cls.subject,
+            options: [presenceLabel, excludeLabel, "Annulla"],
+            cancelButtonIndex: 2,
+            destructiveButtonIndex: isAttended ? 0 : undefined,
+          },
+          (buttonIndex) => {
+            if (buttonIndex === 0) {
+              handleClassLongPress(cls, dayIdx);
+            } else if (buttonIndex === 1) {
+              handleToggleExcludeLesson(cls, dayIdx);
+            }
+          },
+        );
+      } else {
+        Alert.alert(cls.subject, "Scegli un'azione", [
+          {
+            text: presenceLabel,
+            style: isAttended ? "destructive" : "default",
+            onPress: () => handleClassLongPress(cls, dayIdx),
+          },
+          {
+            text: excludeLabel,
+            onPress: () => handleToggleExcludeLesson(cls, dayIdx),
+          },
+          { text: "Annulla", style: "cancel" },
+        ]);
+      }
+    };
 
-    return cardElement;
+    const manualId = isManualRow ? cls.manualId : undefined;
+    const rowKey = manualId
+      ? `swipe-manual-${manualId}`
+      : `swipe-class-${dayIdx}-${cls.startTime}-${cls.endTime}-${cls.subject}-${i}`;
+
+    return (
+      <SwipeActionsRow
+        key={rowKey}
+        marginBottom={12}
+        borderRadius={CARD_RADIUS.card}
+        style={{ width: cardWidth }}
+        resetSignal={`${swipeResetSignal}_${selectedDay}`}
+        autoCloseDelayMs={4000}
+        onHorizontalGestureActiveChange={handleCardSwipeHorizontalActive}
+        onPressMore={openMoreActions}
+        onPressEdit={
+          manualId
+            ? () => {
+                const found = manualEvents.find((e) => e.id === manualId);
+                if (found) {
+                  setEditingManualEvent(found);
+                  setManualModalVisible(true);
+                }
+              }
+            : undefined
+        }
+        onPressDelete={
+          manualId ? () => handleDeleteManualEvent(manualId) : undefined
+        }
+      >
+        {cardElement}
+      </SwipeActionsRow>
+    );
   };
 
   return (

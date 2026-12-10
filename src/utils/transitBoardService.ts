@@ -29,6 +29,11 @@ import {
 } from './drivingRouter';
 import { getCachedTrafficSignals } from './trafficSignals';
 import { getCachedDisruptionsSync } from './disruptionsService';
+import {
+  applyRomaGtfsRtOverlayToItineraries,
+  fetchRomaGtfsRtFeed,
+  isInRomeMetropolitanArea,
+} from './romaGtfsRtService';
 
 export {
   pruneAnomalousLoopsAndSpikes,
@@ -2165,6 +2170,12 @@ export async function getStationTransitBoard(options: {
     const liveWeatherPromise = isQueryToday
       ? fetchLiveUrbanWeather(originLat, originLng).catch(() => null)
       : Promise.resolve(null);
+    const romaGtfsRtPromise =
+      isLiveContext &&
+      isQueryToday &&
+      isInRomeMetropolitanArea(originLat, originLng)
+        ? fetchRomaGtfsRtFeed(forceRefresh).catch(() => null)
+        : Promise.resolve(null);
 
     const [effectiveOrigin, effectiveDest] = await Promise.all([
       resolveEffectiveEndpointForRouting(
@@ -2239,7 +2250,7 @@ export async function getStationTransitBoard(options: {
         Accept: 'application/json',
       };
 
-      const [res, secRes, pastRes, liveWeather] = await Promise.all([
+      const [res, secRes, pastRes, liveWeather, romaGtfsRtFeed] = await Promise.all([
         fetch(planUrl, {
           signal: controller.signal,
           headers: reqHeaders,
@@ -2257,6 +2268,7 @@ export async function getStationTransitBoard(options: {
             }).catch(() => null)
           : Promise.resolve(null),
         liveWeatherPromise,
+        romaGtfsRtPromise,
       ]);
 
       clearTimeout(timeoutId);
@@ -2332,6 +2344,10 @@ export async function getStationTransitBoard(options: {
         }
       } catch {
         // Arricchimento opzionale: prosegue con gli itinerari /plan principali
+      }
+
+      if (romaGtfsRtFeed) {
+        applyRomaGtfsRtOverlayToItineraries(itineraries, romaGtfsRtFeed);
       }
 
       const originLeaveEpochMs = !useArriveBy ? new Date(queryIso).getTime() : undefined;

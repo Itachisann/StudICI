@@ -7,7 +7,12 @@ import {
   Section,
   Button,
 } from '@expo/ui/swift-ui';
-import { tint as tintModifier } from '@expo/ui/swift-ui/modifiers';
+import {
+  clipShape,
+  contentShape,
+  shapes,
+  tint as tintModifier,
+} from '@expo/ui/swift-ui/modifiers';
 
 interface CardContextMenuProps {
   title: string;
@@ -15,6 +20,7 @@ interface CardContextMenuProps {
   isExcluded?: boolean;
   isManual?: boolean;
   isNativeAvailable: boolean;
+  cornerRadius?: number;
   onTogglePresence?: () => void;
   onToggleExclude?: () => void;
   onEditManual?: () => void;
@@ -30,6 +36,7 @@ export function CardContextMenu({
   isExcluded = false,
   isManual,
   isNativeAvailable,
+  cornerRadius = 18,
   onTogglePresence,
   onToggleExclude,
   onEditManual,
@@ -42,7 +49,15 @@ export function CardContextMenu({
   if (isNativeAvailable) {
     return (
       <Host matchContents={{ vertical: true }} style={style} ignoreSafeArea="all">
-        <ContextMenu>
+        <ContextMenu
+          modifiers={[
+            clipShape('roundedRectangle', cornerRadius),
+            contentShape(
+              shapes.roundedRectangle({ cornerRadius }),
+              'contextMenuPreview'
+            ),
+          ]}
+        >
           <ContextMenu.Trigger>
             <RNHostView matchContents={{ vertical: true }}>
               <>{children}</>
