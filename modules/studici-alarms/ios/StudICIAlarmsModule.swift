@@ -1041,18 +1041,28 @@ public class StudICIAlarmsModule: Module {
             if let pc = popover.popoverPresentationController {
               pc.delegate = popover
               pc.sourceView = presenter.view
-              pc.permittedArrowDirections = [.up, .down]
+              let computedRect: CGRect
               if let ax = anchorX, let ay = anchorY, let aw = anchorWidth, let ah = anchorHeight, aw > 0, ah > 0 {
-                let winRect = CGRect(x: ax, y: ay, width: aw, height: ah)
-                pc.sourceRect = presenter.view.convert(winRect, from: nil)
+                // Dentro una pageSheet RN, measureInWindow è già nello spazio di presenter.view;
+                // se invece presenter è la root VC a schermo intero, convertiamo dalla window.
+                let rawRect = CGRect(x: ax, y: ay, width: aw, height: ah)
+                let baseRect = presenter.presentingViewController != nil
+                  ? rawRect
+                  : presenter.view.convert(rawRect, from: nil)
+                // Piccolo offset verticale (+6pt) così il popover si apre leggermente sotto la pillola data come su iOS
+                computedRect = baseRect.offsetBy(dx: 0, dy: 6)
               } else {
-                pc.sourceRect = CGRect(
+                computedRect = CGRect(
                   x: presenter.view.bounds.midX,
                   y: presenter.view.bounds.midY,
                   width: 1,
                   height: 1
                 )
               }
+              pc.sourceRect = computedRect
+              let spaceBelow = presenter.view.bounds.maxY - computedRect.maxY
+              // Preferisci sempre l'apertura SOTTO la pillola (.up) quando c'è spazio, altrimenti sopra (.down)
+              pc.permittedArrowDirections = spaceBelow >= 320 ? .up : .down
             }
             presenter.present(popover, animated: true)
           }
