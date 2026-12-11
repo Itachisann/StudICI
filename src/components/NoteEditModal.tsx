@@ -299,6 +299,8 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
     room?: string;
   } | null>(null);
   const [datePickerKey, setDatePickerKey] = useState(0);
+  const [isCalendarPopoverOpen, setIsCalendarPopoverOpen] = useState(false);
+  const datePillAnchorRef = useRef<View>(null);
 
   const visibleSliderDays = useMemo(
     () => (targetType === 'lesson' ? WEEKDAYS_SLIDER.slice(0, 5) : WEEKDAYS_SLIDER),
@@ -620,17 +622,37 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
 
   const handleOpenNativeRestrictedCalendar = async () => {
     if (!StudICIAlarms?.presentCalendarDatePicker) return;
+    setIsCalendarPopoverOpen(true);
     try {
+      const rect = await new Promise<{ x: number; y: number; width: number; height: number } | null>(
+        (resolve) => {
+          if (datePillAnchorRef.current) {
+            datePillAnchorRef.current.measureInWindow((x, y, width, height) => {
+              resolve(width > 0 && height > 0 ? { x, y, width, height } : null);
+            });
+          } else {
+            resolve(null);
+          }
+        }
+      );
       const selectedIso = await StudICIAlarms.presentCalendarDatePicker(
         selectedNoteDate.getTime(),
         allowedSubjectWeekdays,
         activeTheme.primary,
-        lessonSubject ? lessonSubject : 'Seleziona data lezione'
+        lessonSubject ? lessonSubject : 'Seleziona data lezione',
+        rect?.x ?? null,
+        rect?.y ?? null,
+        rect?.width ?? null,
+        rect?.height ?? null
       );
       if (selectedIso) {
         applyValidNoteDate(parseIsoToLocalDate(selectedIso));
       }
-    } catch {}
+    } catch {
+      // Fallback silenzioso
+    } finally {
+      setIsCalendarPopoverOpen(false);
+    }
   };
 
   const handleNoteDateChange = (event: DateTimePickerChangeEvent, picked?: Date) => {
@@ -1233,17 +1255,24 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                     </Text>
                   </View>
                   {canUseNativeRestrictedCalendar ? (
-                    <TouchableOpacity
-                      style={styles.nativeCalendarDatePill}
-                      onPress={handleOpenNativeRestrictedCalendar}
-                      activeOpacity={0.75}
-                      accessibilityRole="button"
-                      accessibilityLabel="Seleziona data della lezione"
-                    >
-                      <Text style={styles.nativeCalendarDatePillText}>
-                        {formatCompactDatePill(selectedNoteDate)}
-                      </Text>
-                    </TouchableOpacity>
+                    <View ref={datePillAnchorRef} collapsable={false}>
+                      <TouchableOpacity
+                        style={styles.nativeCalendarDatePill}
+                        onPress={handleOpenNativeRestrictedCalendar}
+                        activeOpacity={0.75}
+                        accessibilityRole="button"
+                        accessibilityLabel="Seleziona data della lezione"
+                      >
+                        <Text
+                          style={[
+                            styles.nativeCalendarDatePillText,
+                            isCalendarPopoverOpen && { color: activeTheme.primary },
+                          ]}
+                        >
+                          {formatCompactDatePill(selectedNoteDate)}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
                   ) : (
                     <View style={styles.contextDatePickerWrap}>
                       <DateTimePicker

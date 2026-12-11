@@ -134,7 +134,11 @@ export interface StudICIAlarmsNativeModule {
     selectedDateMs: number,
     allowedWeekdays: number[],
     accentColorHex: string,
-    title?: string | null
+    title?: string | null,
+    anchorX?: number | null,
+    anchorY?: number | null,
+    anchorWidth?: number | null,
+    anchorHeight?: number | null
   ): Promise<string | null>;
 }
 

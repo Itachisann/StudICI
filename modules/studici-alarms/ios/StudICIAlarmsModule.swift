@@ -1012,7 +1012,11 @@ public class StudICIAlarmsModule: Module {
       selectedDateMs: Double,
       allowedWeekdays: [Int],
       accentColorHex: String,
-      title: String?
+      title: String?,
+      anchorX: Double?,
+      anchorY: Double?,
+      anchorWidth: Double?,
+      anchorHeight: Double?
     ) async -> String? in
       #if canImport(UIKit)
       if #available(iOS 16.0, *) {
@@ -1031,9 +1035,26 @@ public class StudICIAlarmsModule: Module {
             ) { selectedIso in
               continuation.resume(returning: selectedIso)
             }
-            popover.modalPresentationStyle = .overFullScreen
-            popover.modalTransitionStyle = .crossDissolve
-            presenter.present(popover, animated: false)
+            popover.modalPresentationStyle = .popover
+            popover.preferredContentSize = CGSize(width: 324, height: 344)
+
+            if let pc = popover.popoverPresentationController {
+              pc.delegate = popover
+              pc.sourceView = presenter.view
+              pc.permittedArrowDirections = [.up, .down]
+              if let ax = anchorX, let ay = anchorY, let aw = anchorWidth, let ah = anchorHeight, aw > 0, ah > 0 {
+                let winRect = CGRect(x: ax, y: ay, width: aw, height: ah)
+                pc.sourceRect = presenter.view.convert(winRect, from: nil)
+              } else {
+                pc.sourceRect = CGRect(
+                  x: presenter.view.bounds.midX,
+                  y: presenter.view.bounds.midY,
+                  width: 1,
+                  height: 1
+                )
+              }
+            }
+            presenter.present(popover, animated: true)
           }
         }
       }
@@ -2019,15 +2040,13 @@ public class StudICIAlarmsModule: Module {
 private final class RestrictedCalendarSheetController:
   UIViewController,
   UICalendarSelectionSingleDateDelegate,
-  UIGestureRecognizerDelegate
+  UIPopoverPresentationControllerDelegate
 {
   private let initialDate: Date
   private let allowedWeekdays: Set<Int>
   private let accentColor: UIColor
   private var onComplete: ((String?) -> Void)?
   private var didComplete = false
-  private let dimView = UIView()
-  private let cardContainer = UIView()
   private let gregorianCalendar: Calendar = {
     var cal = Calendar(identifier: .gregorian)
     cal.locale = Locale(identifier: "it_IT")
@@ -2063,44 +2082,8 @@ private final class RestrictedCalendarSheetController:
   override func viewDidLoad() {
     super.viewDidLoad()
     overrideUserInterfaceStyle = .dark
+    // Sfondo trasparente: lascia il materiale Liquid Glass nativo di UIPopoverPresentationController (iOS 26+)
     view.backgroundColor = .clear
-
-    // Sfondo leggero che chiude il popover al tap fuori (identico al UIDatePicker nativo)
-    dimView.translatesAutoresizingMaskIntoConstraints = false
-    dimView.backgroundColor = UIColor.black.withAlphaComponent(0.28)
-    dimView.alpha = 0
-    view.addSubview(dimView)
-
-    let tapOutside = UITapGestureRecognizer(target: self, action: #selector(handleOutsideTap))
-    tapOutside.delegate = self
-    dimView.addGestureRecognizer(tapOutside)
-
-    // Contenitore floating con ombra morbida e forma arrotondata continua stile popover iOS
-    cardContainer.translatesAutoresizingMaskIntoConstraints = false
-    cardContainer.backgroundColor = .clear
-    cardContainer.layer.shadowColor = UIColor.black.cgColor
-    cardContainer.layer.shadowOpacity = 0.45
-    cardContainer.layer.shadowRadius = 24
-    cardContainer.layer.shadowOffset = CGSize(width: 0, height: 10)
-    cardContainer.alpha = 0
-    cardContainer.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-    view.addSubview(cardContainer)
-
-    let blurEffect = UIBlurEffect(style: .systemChromeMaterialDark)
-    let blurView = UIVisualEffectView(effect: blurEffect)
-    blurView.translatesAutoresizingMaskIntoConstraints = false
-    blurView.layer.cornerRadius = 26
-    blurView.layer.cornerCurve = .continuous
-    blurView.layer.masksToBounds = true
-    blurView.layer.borderWidth = 0.8
-    blurView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
-    cardContainer.addSubview(blurView)
-
-    let tintOverlay = UIView()
-    tintOverlay.translatesAutoresizingMaskIntoConstraints = false
-    tintOverlay.backgroundColor = UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 0.42)
-    tintOverlay.isUserInteractionEnabled = false
-    blurView.contentView.addSubview(tintOverlay)
 
     let calendarView = UICalendarView()
     calendarView.translatesAutoresizingMaskIntoConstraints = false
@@ -2109,6 +2092,7 @@ private final class RestrictedCalendarSheetController:
     calendarView.fontDesign = .rounded
     calendarView.tintColor = accentColor
     calendarView.backgroundColor = .clear
+    calendarView.wantsDateDecorations = false
 
     let initialComps = gregorianCalendar.dateComponents([.year, .month, .day], from: initialDate)
     calendarView.visibleDateComponents = initialComps
@@ -2118,75 +2102,26 @@ private final class RestrictedCalendarSheetController:
       selection.selectedDate = initialComps
     }
     calendarView.selectionBehavior = selection
-    blurView.contentView.addSubview(calendarView)
-
-    let maxCardWidth = min(334.0, UIScreen.main.bounds.width - 36.0)
+    view.addSubview(calendarView)
 
     NSLayoutConstraint.activate([
-      dimView.topAnchor.constraint(equalTo: view.topAnchor),
-      dimView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      dimView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      dimView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-      cardContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      cardContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -16),
-      cardContainer.widthAnchor.constraint(equalToConstant: maxCardWidth),
-
-      blurView.topAnchor.constraint(equalTo: cardContainer.topAnchor),
-      blurView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
-      blurView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-      blurView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
-
-      tintOverlay.topAnchor.constraint(equalTo: blurView.contentView.topAnchor),
-      tintOverlay.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor),
-      tintOverlay.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor),
-      tintOverlay.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor),
-
-      calendarView.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 8),
-      calendarView.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 10),
-      calendarView.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -10),
-      calendarView.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -8),
+      calendarView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+      calendarView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+      calendarView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+      calendarView.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
     ])
   }
 
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    UIView.animate(
-      withDuration: 0.24,
-      delay: 0,
-      usingSpringWithDamping: 0.86,
-      initialSpringVelocity: 0.4,
-      options: [.curveEaseOut]
-    ) {
-      self.dimView.alpha = 1
-      self.cardContainer.alpha = 1
-      self.cardContainer.transform = .identity
-    }
+  // Obbligatorio su iPhone affinché UIKit presenti il vero popover Liquid Glass invece di un bottom sheet
+  func adaptivePresentationStyle(
+    for controller: UIPresentationController,
+    traitCollection: UITraitCollection
+  ) -> UIModalPresentationStyle {
+    return .none
   }
 
-  private func dismissAnimated(with value: String?) {
-    UIView.animate(
-      withDuration: 0.16,
-      delay: 0,
-      options: [.curveEaseIn]
-    ) {
-      self.dimView.alpha = 0
-      self.cardContainer.alpha = 0
-      self.cardContainer.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-    } completion: { [weak self] _ in
-      self?.dismiss(animated: false) {
-        self?.finish(value)
-      }
-    }
-  }
-
-  @objc private func handleOutsideTap() {
-    dismissAnimated(with: nil)
-  }
-
-  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    let pt = touch.location(in: cardContainer)
-    return !cardContainer.bounds.contains(pt)
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    finish(nil)
   }
 
   private func canSelectDateComponents(_ comps: DateComponents?) -> Bool {
@@ -2218,7 +2153,9 @@ private final class RestrictedCalendarSheetController:
       return
     }
     let iso = String(format: "%04d-%02d-%02d", year, month, day)
-    dismissAnimated(with: iso)
+    dismiss(animated: true) { [weak self] in
+      self?.finish(iso)
+    }
   }
 }
 #endif
