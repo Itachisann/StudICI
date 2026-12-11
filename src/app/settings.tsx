@@ -62,6 +62,7 @@ import { NativeSheetModal } from "../components/NativeSheetModal";
 import { NotesRegistryModal } from "../components/NotesRegistryModal";
 import { PastAttendanceModal } from "../components/PastAttendanceModal";
 import { StudentInfoModal } from "../components/StudentInfoModal";
+import { SwipeActionsRow } from "../components/SwipeActionsRow";
 import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
 import { TuitionFeesModal } from "../components/TuitionFeesModal";
 import { parseTabHierarchy } from "../components/YearChannelSelector";
@@ -4562,13 +4563,15 @@ export default function ProfiloScreen() {
                       </View>
                     </View>
 
-                    {/* Lista Lezioni con SwipeToDeleteRow fluido su UI thread */}
+                    {/* Lista Lezioni con SwipeActionsRow stile Apple Mail (cerchio cestino + full-swipe con aptico) */}
                     {group.records.map((item) => (
-                      <SwipeToDeleteRow
+                      <SwipeActionsRow
                         key={item.id}
                         marginBottom={10}
                         borderRadius={CARD_RADIUS.card}
-                        onDelete={() => handleDeleteAttendanceDirect(item)}
+                        resetSignal={attendanceModalVisible ? 1 : 0}
+                        autoCloseDelayMs={4000}
+                        onPressDelete={() => handleDeleteAttendanceDirect(item)}
                       >
                         <TouchableOpacity
                           style={[
@@ -4580,7 +4583,7 @@ export default function ProfiloScreen() {
                         >
                           {renderAttendanceCardContent(item)}
                         </TouchableOpacity>
-                      </SwipeToDeleteRow>
+                      </SwipeActionsRow>
                     ))}
                   </Reanimated.View>
                 ))}

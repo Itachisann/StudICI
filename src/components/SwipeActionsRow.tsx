@@ -24,13 +24,16 @@ import { Ionicons } from '@expo/vector-icons';
 interface SwipeActionsRowProps {
   children: React.ReactNode;
   onPressMore?: () => void;
+  onPressComplete?: () => void;
+  isCompleted?: boolean;
   onPressEdit?: () => void;
   onPressDelete?: () => void;
+  onPressCard?: () => void;
   enabled?: boolean;
   marginBottom?: number;
   borderRadius?: number;
   actionWidth?: number;
-  /** Quando cambia (es. cambio tab o cambio giorno), richiude immediatamente la card. */
+  /** Quando cambia (es. cambio tab, filtro o chiusura modale), richiude immediatamente la card. */
   resetSignal?: number | string;
   /** Dopo quanti ms di inattività una card aperta si ritira automaticamente (default 4000ms). */
   autoCloseDelayMs?: number;
@@ -82,8 +85,11 @@ function triggerHapticFeedback(kind: 'arm' | 'disarm'): void {
 export function SwipeActionsRow({
   children,
   onPressMore,
+  onPressComplete,
+  isCompleted = false,
   onPressEdit,
   onPressDelete,
+  onPressCard,
   enabled = true,
   marginBottom = 12,
   borderRadius = 16,
@@ -98,10 +104,15 @@ export function SwipeActionsRow({
   const lastResetSignalRef = useRef(resetSignal);
 
   const hasMore = Boolean(onPressMore);
+  const hasComplete = Boolean(onPressComplete);
   const hasEdit = Boolean(onPressEdit);
   const hasDelete = Boolean(onPressDelete);
 
-  const actionCount = (hasMore ? 1 : 0) + (hasEdit ? 1 : 0) + (hasDelete ? 1 : 0);
+  const actionCount =
+    (hasMore ? 1 : 0) +
+    (hasComplete ? 1 : 0) +
+    (hasEdit ? 1 : 0) +
+    (hasDelete ? 1 : 0);
   const totalActionsWidth =
     actionCount > 0
       ? actionCount * actionWidth +
@@ -110,18 +121,22 @@ export function SwipeActionsRow({
       : actionWidth;
 
   // L'azione primaria (che si allunga al full-swipe) è sempre l'ultima a destra:
-  // Cestino per le lezioni manuali, altrimenti Matita, altrimenti ⋯
-  const primaryActionKind: 'delete' | 'edit' | 'more' | null = hasDelete
+  // Cestino (se presente), altrimenti Matita, altrimenti Spunta, altrimenti ⋯
+  const primaryActionKind: 'delete' | 'edit' | 'complete' | 'more' | null = hasDelete
     ? 'delete'
     : hasEdit
       ? 'edit'
-      : hasMore
-        ? 'more'
-        : null;
+      : hasComplete
+        ? 'complete'
+        : hasMore
+          ? 'more'
+          : null;
 
   // Indici inversi dal bordo destro (0 = più vicino al bordo destro, compare per primo)
   const editRevIdx = hasDelete ? 1 : 0;
-  const moreRevIdx = (hasDelete ? 1 : 0) + (hasEdit ? 1 : 0);
+  const completeRevIdx = (hasDelete ? 1 : 0) + (hasEdit ? 1 : 0);
+  const moreRevIdx =
+    (hasDelete ? 1 : 0) + (hasEdit ? 1 : 0) + (hasComplete ? 1 : 0);
 
   const translateX = useSharedValue(0);
   const startX = useSharedValue(0);
@@ -271,12 +286,18 @@ export function SwipeActionsRow({
       }, 220);
       return;
     }
+    if (primaryActionKind === 'complete' && onPressComplete) {
+      closeRow();
+      onPressComplete();
+      return;
+    }
     if (primaryActionKind === 'more' && onPressMore) {
       closeRow();
       onPressMore();
     }
   }, [
     closeRow,
+    onPressComplete,
     onPressDelete,
     onPressEdit,
     onPressMore,
@@ -387,6 +408,7 @@ export function SwipeActionsRow({
   const actionsBackdropStyle = useAnimatedStyle(() => {
     const dragAmount = Math.max(0, -translateX.get());
     return {
+      width: dragAmount,
       opacity: dragAmount > 0.5 ? 1 : 0,
     };
   });
@@ -429,6 +451,44 @@ export function SwipeActionsRow({
       transform: [{ scale: revealScale * collapseScale }],
     };
   }, [actionWidth, moreRevIdx]);
+
+  const completeSecondaryStyle = useAnimatedStyle(() => {
+    const dragAmount = Math.max(0, -translateX.get());
+    const startReveal = completeRevIdx * (actionWidth + CIRCLE_BUTTON_GAP) * 0.78 + 8;
+    const endReveal = startReveal + actionWidth + 10;
+
+    const revealScale = interpolate(
+      dragAmount,
+      [startReveal, endReveal],
+      [0.25, 1],
+      Extrapolation.CLAMP
+    );
+    const revealOpacity = interpolate(
+      dragAmount,
+      [startReveal, startReveal + (endReveal - startReveal) * 0.65],
+      [0, 1],
+      Extrapolation.CLAMP
+    );
+
+    const fp = fullSwipeProgress.get();
+    const width = interpolate(fp, [0, 1], [actionWidth, 0], Extrapolation.CLAMP);
+    const marginRight = interpolate(
+      fp,
+      [0, 1],
+      [CIRCLE_BUTTON_GAP, 0],
+      Extrapolation.CLAMP
+    );
+    const collapseScale = interpolate(fp, [0, 1], [1, 0.35], Extrapolation.CLAMP);
+    const collapseOpacity = interpolate(fp, [0, 0.6], [1, 0], Extrapolation.CLAMP);
+
+    return {
+      width,
+      height: actionWidth,
+      marginRight,
+      opacity: revealOpacity * collapseOpacity,
+      transform: [{ scale: revealScale * collapseScale }],
+    };
+  }, [actionWidth, completeRevIdx]);
 
   const editSecondaryStyle = useAnimatedStyle(() => {
     const dragAmount = Math.max(0, -translateX.get());
@@ -511,11 +571,10 @@ export function SwipeActionsRow({
 
   return (
     <Animated.View style={[styles.outerContainer, style, outerAnimatedStyle]}>
-      {/* Area azioni circolari progressive stile Apple Mail */}
+      {/* Area azioni circolari progressive stile Apple Mail: ritagliata esattamente allo spazio liberato a destra della card */}
       <Animated.View
         style={[
           styles.actionsBackdrop,
-          { borderRadius },
           actionsBackdropStyle,
         ]}
         pointerEvents={isOpen ? 'auto' : 'none'}
@@ -549,6 +608,41 @@ export function SwipeActionsRow({
                   style={primaryActionKind === 'more' ? primaryIconStyle : undefined}
                 >
                   <Ionicons name="ellipsis-horizontal" size={20} color="#ffffff" />
+                </Animated.View>
+              </Pressable>
+            </Animated.View>
+          ) : null}
+
+          {hasComplete ? (
+            <Animated.View
+              style={
+                primaryActionKind === 'complete'
+                  ? primaryAnimatedStyle
+                  : completeSecondaryStyle
+              }
+            >
+              <Pressable
+                style={({ pressed }) => [
+                  styles.actionButton,
+                  {
+                    borderRadius: actionWidth / 2,
+                    backgroundColor: isCompleted ? '#10b981' : '#22c55e',
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+                onPress={() => {
+                  closeRow();
+                  onPressComplete?.();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isCompleted ? 'Segna come da fare' : 'Segna come completato'
+                }
+              >
+                <Animated.View
+                  style={primaryActionKind === 'complete' ? primaryIconStyle : undefined}
+                >
+                  <Ionicons name="checkmark" size={21} color="#ffffff" />
                 </Animated.View>
               </Pressable>
             </Animated.View>
@@ -623,14 +717,30 @@ export function SwipeActionsRow({
           style={foregroundAnimatedStyle}
           onLayout={handleCardLayout}
         >
-          <View pointerEvents={isOpen ? 'none' : 'auto'}>{children}</View>
-          {isOpen && (
+          {onPressCard ? (
             <Pressable
-              style={StyleSheet.absoluteFill}
-              onPress={closeRow}
-              accessibilityRole="button"
-              accessibilityLabel="Chiudi azioni lezione"
-            />
+              onPress={() => {
+                if (isOpen) {
+                  closeRow();
+                } else {
+                  onPressCard();
+                }
+              }}
+            >
+              <View pointerEvents={isOpen ? 'none' : 'auto'}>{children}</View>
+            </Pressable>
+          ) : (
+            <>
+              <View pointerEvents={isOpen ? 'none' : 'auto'}>{children}</View>
+              {isOpen && (
+                <Pressable
+                  style={StyleSheet.absoluteFill}
+                  onPress={closeRow}
+                  accessibilityRole="button"
+                  accessibilityLabel="Chiudi azioni"
+                />
+              )}
+            </>
           )}
         </Animated.View>
       </GestureDetector>
@@ -647,7 +757,6 @@ const styles = StyleSheet.create({
     top: 0,
     right: 0,
     bottom: 0,
-    left: 0,
     backgroundColor: 'transparent',
     flexDirection: 'row',
     justifyContent: 'flex-end',

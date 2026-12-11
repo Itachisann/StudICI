@@ -332,13 +332,23 @@ function ManualEventForm({
   );
   const singleDateObj = useMemo(() => parseDateFromISO(singleDate), [singleDate]);
 
-  // Animazione fluida a scorrimento dello slider dei giorni della settimana (Identico a Orari)
+  // Animazione fluida a scorrimento dello slider dei giorni della settimana (Identica a Orari)
   const segmentLayouts = useRef<{ [key: number]: { x: number; width: number } }>({});
   const [sliderPillAnim] = useState(() => new Animated.Value(0));
   const [sliderWidthAnim] = useState(() => new Animated.Value(44));
-  const [weekendPillAnim] = useState(() => new Animated.Value(dayIndex >= 5 ? 1 : 0));
+  const [activeIndexAnim] = useState(() => new Animated.Value(dayIndex));
   const [sliderReady, setSliderReady] = useState(false);
   const initialSliderPositioned = useRef(false);
+
+  const weekendPillAnim = useMemo(
+    () =>
+      activeIndexAnim.interpolate({
+        inputRange: [4.2, 4.8],
+        outputRange: [0, 1],
+        extrapolate: 'clamp',
+      }),
+    [activeIndexAnim]
+  );
 
   const handleSegmentLayout = useCallback(
     (idx: number, e: LayoutChangeEvent) => {
@@ -349,13 +359,13 @@ function ManualEventForm({
         sliderPillAnim.setValue(x);
         sliderWidthAnim.setValue(width);
         if (!initialSliderPositioned.current) {
-          weekendPillAnim.setValue(idx >= 5 ? 1 : 0);
+          activeIndexAnim.setValue(idx);
           initialSliderPositioned.current = true;
           setSliderReady(true);
         }
       }
     },
-    [dayIndex, sliderPillAnim, sliderWidthAnim, weekendPillAnim],
+    [dayIndex, sliderPillAnim, sliderWidthAnim, activeIndexAnim],
   );
 
   const handleDaySelect = useCallback(
@@ -373,6 +383,12 @@ function ManualEventForm({
     const target = segmentLayouts.current[dayIndex];
     if (target && sliderReady) {
       Animated.parallel([
+        Animated.spring(activeIndexAnim, {
+          toValue: dayIndex,
+          useNativeDriver: false,
+          tension: 68,
+          friction: 10,
+        }),
         Animated.spring(sliderPillAnim, {
           toValue: target.x,
           useNativeDriver: false,
@@ -385,14 +401,9 @@ function ManualEventForm({
           tension: 68,
           friction: 10,
         }),
-        Animated.timing(weekendPillAnim, {
-          toValue: dayIndex >= 5 ? 1 : 0,
-          duration: 220,
-          useNativeDriver: false,
-        }),
       ]).start();
     }
-  }, [dayIndex, sliderReady, sliderPillAnim, sliderWidthAnim, weekendPillAnim]);
+  }, [dayIndex, sliderReady, activeIndexAnim, sliderPillAnim, sliderWidthAnim]);
 
   const conflictingEvents = useMemo(() => {
     if (repetitionType !== 'single' || !existingEvents) return [];
@@ -774,8 +785,18 @@ function ManualEventForm({
               )}
 
               {WEEKDAYS.map((w, idx) => {
-                const isSelected = dayIndex === w.dayIdx;
                 const isItemWeekend = Boolean(w.isWeekend);
+                const inactiveColor = isItemWeekend ? '#d4d4d8' : '#a1a1aa';
+                const textScale = activeIndexAnim.interpolate({
+                  inputRange: [idx - 1, idx, idx + 1],
+                  outputRange: [1, 1.15, 1],
+                  extrapolate: 'clamp',
+                });
+                const textColor = activeIndexAnim.interpolate({
+                  inputRange: [idx - 1, idx, idx + 1],
+                  outputRange: [inactiveColor, '#ffffff', inactiveColor],
+                  extrapolate: 'clamp',
+                });
 
                 return (
                   <Fragment key={w.dayIdx}>
@@ -786,15 +807,17 @@ function ManualEventForm({
                       activeOpacity={0.7}
                       style={styles.daySegmentItem}
                     >
-                      <Text
+                      <Animated.Text
                         style={[
                           styles.daySegmentLabel,
-                          isItemWeekend && styles.daySegmentLabelWeekend,
-                          isSelected && styles.daySegmentLabelActive,
+                          {
+                            transform: [{ scale: textScale }],
+                            color: textColor,
+                          },
                         ]}
                       >
                         {w.label}
-                      </Text>
+                      </Animated.Text>
                     </TouchableOpacity>
                   </Fragment>
                 );
@@ -1320,11 +1343,11 @@ const styles = StyleSheet.create({
   /* Selezione giorni - Liquid Glass Week Bar (Uniforme a Orari) */
   daySegmentedBar: {
     width: '100%',
-    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
     borderRadius: CARD_RADIUS.card,
     padding: 3,
     borderWidth: 1,
-    borderColor: UNIFORM_MODAL_CARD_BORDER,
+    borderColor: 'rgba(255, 255, 255, 0.09)',
   },
   daySegmentInnerContainer: {
     flexDirection: 'row',

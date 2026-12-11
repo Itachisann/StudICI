@@ -6,6 +6,9 @@ import CoreLocation
 import CoreGraphics
 import MapKit
 import Contacts
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct StructuredLocationEntry: Record {
   @Field var eventId: String = ""
@@ -1004,6 +1007,45 @@ public class StudICIAlarmsModule: Module {
 
       return evaluated
     }
+
+    AsyncFunction("presentCalendarDatePicker") { (
+      selectedDateMs: Double,
+      allowedWeekdays: [Int],
+      accentColorHex: String,
+      title: String?
+    ) async -> String? in
+      #if canImport(UIKit)
+      if #available(iOS 16.0, *) {
+        return await withCheckedContinuation { continuation in
+          DispatchQueue.main.async {
+            guard let presenter = Self.findTopMostViewController() else {
+              continuation.resume(returning: nil)
+              return
+            }
+
+            let initialDate = Date(timeIntervalSince1970: selectedDateMs / 1000.0)
+            let sheet = RestrictedCalendarSheetController(
+              initialDate: initialDate,
+              allowedWeekdays: Set(allowedWeekdays),
+              accentColor: Self.uiColorFromHex(accentColorHex),
+              headerTitle: title ?? "Seleziona data"
+            ) { selectedIso in
+              continuation.resume(returning: selectedIso)
+            }
+            sheet.modalPresentationStyle = .pageSheet
+            if let pc = sheet.sheetPresentationController {
+              pc.detents = [.medium(), .large()]
+              pc.prefersGrabberVisible = true
+              pc.preferredCornerRadius = 24
+            }
+            sheet.presentationController?.delegate = sheet
+            presenter.present(sheet, animated: true)
+          }
+        }
+      }
+      #endif
+      return nil
+    }
   }
 
   private func isRemindersAuthorized(requireFull: Bool) -> Bool {
@@ -1920,6 +1962,35 @@ public class StudICIAlarmsModule: Module {
     return best
   }
 
+  #if canImport(UIKit)
+  private static func findTopMostViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+    let keyWindow = scenes
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow } ?? scenes.flatMap { $0.windows }.first
+    guard var top = keyWindow?.rootViewController else { return nil }
+    while let presented = top.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+
+  private static func uiColorFromHex(_ hex: String) -> UIColor {
+    var hexSanitized = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+    hexSanitized = hexSanitized.replacingOccurrences(of: "#", with: "")
+    var rgb: UInt64 = 0
+    guard Scanner(string: hexSanitized).scanHexInt64(&rgb) else {
+      return UIColor.systemBlue
+    }
+    let red = CGFloat((rgb & 0xFF0000) >> 16) / 255.0
+    let green = CGFloat((rgb & 0x00FF00) >> 8) / 255.0
+    let blue = CGFloat(rgb & 0x0000FF) / 255.0
+    return UIColor(red: red, green: green, blue: blue, alpha: 1.0)
+  }
+  #endif
+
   #if canImport(AlarmKit)
   @available(iOS 26.0, *)
   private func weekdayFromInt(_ day: Int) -> [Locale.Weekday] {
@@ -1948,3 +2019,150 @@ public class StudICIAlarmsModule: Module {
   }
   #endif
 }
+
+#if canImport(UIKit)
+@available(iOS 16.0, *)
+private final class RestrictedCalendarSheetController:
+  UIViewController,
+  UICalendarSelectionSingleDateDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
+  private let initialDate: Date
+  private let allowedWeekdays: Set<Int>
+  private let accentColor: UIColor
+  private let headerTitle: String
+  private var onComplete: ((String?) -> Void)?
+  private var didComplete = false
+  private let gregorianCalendar: Calendar = {
+    var cal = Calendar(identifier: .gregorian)
+    cal.locale = Locale(identifier: "it_IT")
+    cal.firstWeekday = 2 // Lunedì
+    return cal
+  }()
+
+  init(
+    initialDate: Date,
+    allowedWeekdays: Set<Int>,
+    accentColor: UIColor,
+    headerTitle: String,
+    onComplete: @escaping (String?) -> Void
+  ) {
+    self.initialDate = initialDate
+    self.allowedWeekdays = allowedWeekdays
+    self.accentColor = accentColor
+    self.headerTitle = headerTitle
+    self.onComplete = onComplete
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  private func finish(_ value: String?) {
+    guard !didComplete else { return }
+    didComplete = true
+    let cb = onComplete
+    onComplete = nil
+    cb?(value)
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    overrideUserInterfaceStyle = .dark
+    view.backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
+
+    let titleLabel = UILabel()
+    titleLabel.text = headerTitle
+    titleLabel.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+    titleLabel.textColor = .white
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+    let closeBtn = UIButton(type: .system)
+    closeBtn.setTitle("Chiudi", for: .normal)
+    closeBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+    closeBtn.tintColor = accentColor
+    closeBtn.translatesAutoresizingMaskIntoConstraints = false
+    closeBtn.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
+
+    let calendarView = UICalendarView()
+    calendarView.translatesAutoresizingMaskIntoConstraints = false
+    calendarView.calendar = gregorianCalendar
+    calendarView.locale = Locale(identifier: "it_IT")
+    calendarView.fontDesign = .rounded
+    calendarView.tintColor = accentColor
+    calendarView.backgroundColor = .clear
+
+    let initialComps = gregorianCalendar.dateComponents([.year, .month, .day], from: initialDate)
+    calendarView.visibleDateComponents = initialComps
+
+    let selection = UICalendarSelectionSingleDate(delegate: self)
+    if canSelectDateComponents(initialComps) {
+      selection.selectedDate = initialComps
+    }
+    calendarView.selectionBehavior = selection
+
+    view.addSubview(titleLabel)
+    view.addSubview(closeBtn)
+    view.addSubview(calendarView)
+
+    NSLayoutConstraint.activate([
+      titleLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
+      titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+      titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeBtn.leadingAnchor, constant: -12),
+
+      closeBtn.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+      closeBtn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+
+      calendarView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
+      calendarView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+      calendarView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+      calendarView.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+    ])
+  }
+
+  @objc private func handleCloseTap() {
+    dismiss(animated: true) { [weak self] in
+      self?.finish(nil)
+    }
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    finish(nil)
+  }
+
+  private func canSelectDateComponents(_ comps: DateComponents?) -> Bool {
+    if allowedWeekdays.isEmpty { return true }
+    guard let comps = comps, let date = gregorianCalendar.date(from: comps) else {
+      return false
+    }
+    // Foundation weekday: 1 = Domenica, 2 = Lunedì, ..., 7 = Sabato -> mappa in 0 = Lun .. 6 = Dom
+    let wd = gregorianCalendar.component(.weekday, from: date)
+    let normalized = (wd + 5) % 7
+    return allowedWeekdays.contains(normalized)
+  }
+
+  func dateSelection(
+    _ selection: UICalendarSelectionSingleDate,
+    canSelectDate dateComponents: DateComponents?
+  ) -> Bool {
+    return canSelectDateComponents(dateComponents)
+  }
+
+  func dateSelection(
+    _ selection: UICalendarSelectionSingleDate,
+    didSelectDate dateComponents: DateComponents?
+  ) {
+    guard let comps = dateComponents,
+          let year = comps.year,
+          let month = comps.month,
+          let day = comps.day else {
+      return
+    }
+    let iso = String(format: "%04d-%02d-%02d", year, month, day)
+    dismiss(animated: true) { [weak self] in
+      self?.finish(iso)
+    }
+  }
+}
+#endif

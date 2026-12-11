@@ -8,7 +8,12 @@ import {
   Section,
   Button,
 } from '@expo/ui/swift-ui';
-import { tint as tintModifier } from '@expo/ui/swift-ui/modifiers';
+import {
+  clipShape,
+  contentShape,
+  shapes,
+  tint as tintModifier,
+} from '@expo/ui/swift-ui/modifiers';
 
 const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 const isNativeAvailable = Platform.OS === 'ios' && !isExpoGo;
@@ -19,6 +24,7 @@ interface NoteItemContextMenuProps {
   onDelete: () => void;
   onToggleComplete?: () => void;
   isCompleted?: boolean;
+  cornerRadius?: number;
   children: React.ReactNode;
   style?: any;
 }
@@ -29,13 +35,22 @@ export function NoteItemContextMenu({
   onDelete,
   onToggleComplete,
   isCompleted = false,
+  cornerRadius = 20,
   children,
   style,
 }: NoteItemContextMenuProps) {
   if (isNativeAvailable) {
     return (
       <Host matchContents={{ vertical: true }} style={[{ width: '100%' }, style]} ignoreSafeArea="all">
-        <ContextMenu>
+        <ContextMenu
+          modifiers={[
+            clipShape('roundedRectangle', cornerRadius),
+            contentShape(
+              shapes.roundedRectangle({ cornerRadius }),
+              'contextMenuPreview'
+            ),
+          ]}
+        >
           <ContextMenu.Trigger>
             <RNHostView matchContents={{ vertical: true }}>
               <>{children}</>

@@ -125,6 +125,17 @@ export interface StudICIAlarmsNativeModule {
     routes: NativeSavedRouteEvalInput[],
     departureDateMs?: number | null
   ): Promise<NativeEvaluatedRouteTraffic[]>;
+  /**
+   * Presenta il calendario mensile nativo iOS 16+ (UICalendarView) consentendo di selezionare
+   * esclusivamente i giorni della settimana in `allowedWeekdays` (0 = Lun .. 6 = Dom);
+   * iOS opacizza e disabilita automaticamente tutti gli altri giorni.
+   */
+  presentCalendarDatePicker?(
+    selectedDateMs: number,
+    allowedWeekdays: number[],
+    accentColorHex: string,
+    title?: string | null
+  ): Promise<string | null>;
 }
 
 export const StudICIAlarms =

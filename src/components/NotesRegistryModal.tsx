@@ -3,16 +3,18 @@ import {
   Alert,
   FlatList,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeSheetModal } from './NativeSheetModal';
 import { NoteEditModal } from './NoteEditModal';
-import { SwipeToDeleteRow } from './SwipeToDeleteRow';
+import { SwipeActionsRow } from './SwipeActionsRow';
 import { NoteItemContextMenu } from './NoteItemContextMenu';
 import { NativeActionButton } from './NativeActionButton';
 import { useTheme } from '../context/ThemeContext';
@@ -40,7 +42,7 @@ export interface NotesRegistryModalProps {
   };
 }
 
-type FilterTab = 'all' | 'lessons' | 'days' | 'reminders';
+type FilterTab = 'all' | 'lessons' | 'days';
 
 const DAYS_NAMES = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
 
@@ -118,6 +120,9 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
 }) => {
   const { theme: ctxTheme } = useTheme();
   const activeTheme = theme || ctxTheme;
+  const { width: screenWidth } = useWindowDimensions();
+  const cardWidth = Math.max(260, screenWidth - 32);
+  const groupedCardWidth = Math.max(240, screenWidth - 52);
 
   const [notes, setNotes] = useState<AppNote[]>([]);
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
@@ -186,7 +191,6 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
     return notes.filter((n) => {
       if (activeTab === 'lessons' && n.targetType !== 'lesson') return false;
       if (activeTab === 'days' && n.targetType !== 'day') return false;
-      if (activeTab === 'reminders' && !n.reminderEnabled) return false;
 
       if (q) {
         const matchTitle = (n.title || '').toLowerCase().includes(q);
@@ -291,12 +295,17 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
     const reminderInfo = formatReminder(item);
 
     return (
-      <SwipeToDeleteRow
+      <SwipeActionsRow
         key={item.id}
         marginBottom={10}
-        borderRadius={20}
-        onPress={() => handleOpenEditNote(item)}
-        onDelete={() => handleDeleteDirectly(item.id)}
+        borderRadius={CARD_RADIUS.cardLarge}
+        style={{ width: cardWidth }}
+        resetSignal={`${visible ? 1 : 0}_${activeTab}`}
+        autoCloseDelayMs={4000}
+        onPressComplete={() => handleToggleComplete(item.id)}
+        isCompleted={item.isCompleted}
+        onPressEdit={() => handleOpenEditNote(item)}
+        onPressDelete={() => handleDeleteDirectly(item.id)}
       >
         <NoteItemContextMenu
           title={item.title || (isLesson ? item.lessonSubject || 'Lezione' : 'Giorno')}
@@ -304,11 +313,13 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
           onDelete={() => handleDelete(item)}
           onToggleComplete={() => handleToggleComplete(item.id)}
           isCompleted={item.isCompleted}
-          style={{ width: '100%' }}
+          cornerRadius={CARD_RADIUS.cardLarge}
+          style={{ width: cardWidth }}
         >
           <View
             style={[
               styles.noteCard,
+              { width: cardWidth },
               item.isCompleted && styles.noteCardCompleted,
             ]}
           >
@@ -377,25 +388,19 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
             {/* Footer: Promemoria e Checkbox di completamento */}
             <View style={styles.cardFooterRow}>
               {reminderInfo ? (
-                <View
-                  style={[
-                    styles.reminderPill,
-                    reminderInfo.isPast
-                      ? { backgroundColor: 'rgba(100, 116, 139, 0.15)', borderColor: '#334155' }
-                      : { backgroundColor: activeTheme.subtle, borderColor: activeTheme.border },
-                  ]}
-                >
+                <View style={styles.reminderInlineRow}>
                   <Ionicons
-                    name={reminderInfo.isPast ? 'alarm' : 'notifications'}
-                    size={12}
+                    name={reminderInfo.isPast ? 'alarm-outline' : 'notifications'}
+                    size={13}
                     color={reminderInfo.isPast ? '#94a3b8' : activeTheme.accent}
-                    style={{ marginRight: 4 }}
+                    style={{ marginRight: 5 }}
                   />
                   <Text
                     style={[
-                      styles.reminderPillText,
+                      styles.reminderInlineText,
                       reminderInfo.isPast ? { color: '#94a3b8' } : { color: activeTheme.accent },
                     ]}
+                    numberOfLines={1}
                   >
                     {reminderInfo.text}
                   </Text>
@@ -430,7 +435,7 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
             </View>
           </View>
         </NoteItemContextMenu>
-      </SwipeToDeleteRow>
+      </SwipeActionsRow>
     );
   };
 
@@ -438,12 +443,17 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
     const reminderInfo = formatReminder(item);
 
     return (
-      <SwipeToDeleteRow
+      <SwipeActionsRow
         key={item.id}
         marginBottom={8}
-        borderRadius={18}
-        onPress={() => handleOpenEditNote(item)}
-        onDelete={() => handleDeleteDirectly(item.id)}
+        borderRadius={CARD_RADIUS.card}
+        style={{ width: groupedCardWidth }}
+        resetSignal={`${visible ? 1 : 0}_${activeTab}`}
+        autoCloseDelayMs={4000}
+        onPressComplete={() => handleToggleComplete(item.id)}
+        isCompleted={item.isCompleted}
+        onPressEdit={() => handleOpenEditNote(item)}
+        onPressDelete={() => handleDeleteDirectly(item.id)}
       >
         <NoteItemContextMenu
           title={item.title || lessonSubject || 'Nota'}
@@ -451,11 +461,13 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
           onDelete={() => handleDelete(item)}
           onToggleComplete={() => handleToggleComplete(item.id)}
           isCompleted={item.isCompleted}
-          style={{ width: '100%' }}
+          cornerRadius={CARD_RADIUS.card}
+          style={{ width: groupedCardWidth }}
         >
           <View
             style={[
               styles.groupedNoteCard,
+              { width: groupedCardWidth },
               item.isCompleted && styles.noteCardCompleted,
             ]}
           >
@@ -493,25 +505,19 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
 
             <View style={styles.cardFooterRow}>
               {reminderInfo ? (
-                <View
-                  style={[
-                    styles.reminderPill,
-                    reminderInfo.isPast
-                      ? { backgroundColor: 'rgba(100, 116, 139, 0.15)', borderColor: '#334155' }
-                      : { backgroundColor: activeTheme.subtle, borderColor: activeTheme.border },
-                  ]}
-                >
+                <View style={styles.reminderInlineRow}>
                   <Ionicons
-                    name={reminderInfo.isPast ? 'alarm' : 'notifications'}
-                    size={12}
+                    name={reminderInfo.isPast ? 'alarm-outline' : 'notifications'}
+                    size={13}
                     color={reminderInfo.isPast ? '#94a3b8' : activeTheme.accent}
-                    style={{ marginRight: 4 }}
+                    style={{ marginRight: 5 }}
                   />
                   <Text
                     style={[
-                      styles.reminderPillText,
+                      styles.reminderInlineText,
                       reminderInfo.isPast ? { color: '#94a3b8' } : { color: activeTheme.accent },
                     ]}
+                    numberOfLines={1}
                   >
                     {reminderInfo.text}
                   </Text>
@@ -546,7 +552,7 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
             </View>
           </View>
         </NoteItemContextMenu>
-      </SwipeToDeleteRow>
+      </SwipeActionsRow>
     );
   };
 
@@ -635,89 +641,87 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
       ]}
     >
       <View style={styles.modalRoot}>
-        {/* Banner Statistiche Rapide */}
-        <View style={styles.statsBanner}>
-          <View style={styles.statBox}>
-            <Text style={styles.statNumber}>{totalNotes}</Text>
-            <Text style={styles.statLabel}>Note totali</Text>
+        <View style={styles.topHeaderArea}>
+          {/* Banner Statistiche Rapide */}
+          <View style={styles.statsBanner}>
+            <View style={styles.statBox}>
+              <Text style={styles.statNumber}>{totalNotes}</Text>
+              <Text style={styles.statLabel}>Note totali</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statBox}>
+              <Text style={[styles.statNumber, { color: '#10b981' }]}>{activeReminders}</Text>
+              <Text style={styles.statLabel}>Promemoria attivi</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statBox}>
+              <Text style={[styles.statNumber, { color: activeTheme.accent }]}>{completedNotes}</Text>
+              <Text style={styles.statLabel}>Completate</Text>
+            </View>
           </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statBox}>
-            <Text style={[styles.statNumber, { color: '#10b981' }]}>{activeReminders}</Text>
-            <Text style={styles.statLabel}>Promemoria attivi</Text>
-          </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statBox}>
-            <Text style={[styles.statNumber, { color: activeTheme.accent }]}>{completedNotes}</Text>
-            <Text style={styles.statLabel}>Completate</Text>
-          </View>
-        </View>
 
-        {/* Barra di ricerca */}
-        <View style={styles.searchBarBox}>
-          <Ionicons name="search-outline" size={15} color="#64748b" style={{ marginRight: 8 }} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Cerca tra appunti, lezioni o compiti..."
-            placeholderTextColor={INPUT_PLACEHOLDER_COLOR}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            clearButtonMode="while-editing"
-          />
-          {searchQuery ? (
-            <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Ionicons name="close-circle" size={15} color="#94a3b8" />
-            </TouchableOpacity>
-          ) : null}
-        </View>
-
-        {/* Tab di Filtraggio */}
-        <View style={styles.tabsRow}>
-          {(
-            [
-              { id: 'all' as FilterTab, label: `Tutte (${notes.length})`, icon: undefined },
-              { id: 'lessons' as FilterTab, label: 'Lezioni', icon: undefined },
-              { id: 'days' as FilterTab, label: 'Giorni', icon: undefined },
-              {
-                id: 'reminders' as FilterTab,
-                label: `Promemoria (${activeReminders})`,
-                icon: 'notifications' as keyof typeof Ionicons.glyphMap,
-              },
-            ]
-          ).map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                style={[
-                  styles.tabBtn,
-                  {
-                    backgroundColor: isActive ? activeTheme.primary : '#1c1c1e',
-                    borderColor: isActive ? activeTheme.primary : 'rgba(255, 255, 255, 0.08)',
-                  },
-                ]}
-                onPress={() => setActiveTab(tab.id)}
-                activeOpacity={0.75}
-              >
-                {tab.icon && (
-                  <Ionicons
-                    name={tab.icon}
-                    size={11}
-                    color={isActive ? '#ffffff' : activeTheme.accent}
-                    style={{ marginRight: 3 }}
-                  />
-                )}
-                <Text
-                  style={[
-                    styles.tabBtnText,
-                    isActive && styles.tabBtnTextActive,
-                  ]}
-                >
-                  {tab.label}
-                </Text>
+          {/* Barra di ricerca */}
+          <View style={styles.searchBarBox}>
+            <Ionicons name="search-outline" size={15} color="#64748b" style={{ marginRight: 8 }} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Cerca tra appunti, lezioni o compiti..."
+              placeholderTextColor={INPUT_PLACEHOLDER_COLOR}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              clearButtonMode="while-editing"
+            />
+            {searchQuery ? (
+              <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Ionicons name="close-circle" size={15} color="#94a3b8" />
               </TouchableOpacity>
-            );
-          })}
+            ) : null}
+          </View>
+
+          {/* Tab di Filtraggio: pill arrotondate con stesso effetto glowing dei preset orari */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.tabsScroll}
+            contentContainerStyle={styles.tabsRow}
+          >
+            {(
+              [
+                { id: 'all' as FilterTab, label: `Tutte (${notes.length})` },
+                { id: 'lessons' as FilterTab, label: 'Lezioni' },
+                { id: 'days' as FilterTab, label: 'Giorni' },
+              ]
+            ).map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <TouchableOpacity
+                  key={tab.id}
+                  style={[
+                    styles.tabBtn,
+                    isActive && [
+                      styles.tabBtnGlowing,
+                      {
+                        backgroundColor: `${activeTheme.primary}25`,
+                        borderColor: activeTheme.primary,
+                        shadowColor: activeTheme.primary,
+                      },
+                    ],
+                  ]}
+                  onPress={() => setActiveTab(tab.id)}
+                  activeOpacity={0.75}
+                >
+                  <Text
+                    style={[
+                      styles.tabBtnText,
+                      isActive && styles.tabBtnTextActive,
+                    ]}
+                  >
+                    {tab.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
         </View>
 
         {/* Elenco Note */}
@@ -729,8 +733,6 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
             <Text style={styles.emptyTitle}>
               {searchQuery
                 ? 'Nessuna nota corrisponde alla ricerca'
-                : activeTab === 'reminders'
-                ? 'Nessun promemoria programmato'
                 : 'Nessuna nota salvata'}
             </Text>
             <Text style={styles.emptySubtitle}>
@@ -780,8 +782,10 @@ const styles = StyleSheet.create({
   modalRoot: {
     flex: 1,
     backgroundColor: UNIFORM_MODAL_BG,
-    paddingHorizontal: 16,
     paddingTop: 8,
+  },
+  topHeaderArea: {
+    paddingHorizontal: 16,
   },
   statsBanner: {
     flexDirection: 'row',
@@ -832,29 +836,38 @@ const styles = StyleSheet.create({
     ...INPUT_TEXT_STYLE,
     padding: 0,
   },
+  tabsScroll: {
+    flexGrow: 0,
+    marginBottom: 10,
+    overflow: 'visible',
+  },
   tabsRow: {
     flexDirection: 'row',
-    gap: 6,
-    marginBottom: 12,
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 2,
   },
   tabBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: UNIFORM_MODAL_CARD_BG,
-    borderRadius: CARD_RADIUS.cardInner,
-    borderCurve: 'continuous',
-    paddingHorizontal: 12,
-    paddingVertical: 6.5,
+    justifyContent: 'center',
+    backgroundColor: '#1c1c1e',
+    height: 34,
+    borderRadius: 17,
+    paddingHorizontal: 13,
     borderWidth: 1,
-    borderColor: UNIFORM_MODAL_CARD_BORDER,
+    borderColor: '#2c2c2e',
   },
-  tabBtnActive: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
+  tabBtnGlowing: {
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.8,
+    shadowRadius: 8,
+    elevation: 4,
   },
   tabBtnText: {
     color: '#94a3b8',
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: '600',
   },
   tabBtnTextActive: {
@@ -862,22 +875,23 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   listContent: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
     paddingBottom: 30,
     gap: 10,
   },
   noteCard: {
-    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    backgroundColor: '#1c1c1e',
     borderRadius: CARD_RADIUS.cardLarge,
     borderCurve: 'continuous',
     padding: 14,
     borderWidth: 1,
-    borderColor: UNIFORM_MODAL_CARD_BORDER,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
     gap: 8,
-    width: '100%',
   },
   noteCardCompleted: {
     opacity: 0.65,
-    backgroundColor: 'rgba(255, 255, 255, 0.015)',
+    backgroundColor: '#16171a',
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -945,16 +959,14 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: 'rgba(255, 255, 255, 0.08)',
   },
-  reminderPill: {
+  reminderInlineRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 3.5,
-    borderRadius: 8,
-    borderWidth: 1,
+    flexShrink: 1,
+    marginRight: 8,
   },
-  reminderPillText: {
-    fontSize: 11,
+  reminderInlineText: {
+    fontSize: 11.5,
     fontWeight: '600',
   },
   checkboxRow: {
@@ -1098,14 +1110,13 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   groupedNoteCard: {
-    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    backgroundColor: '#1c1c1e',
     borderRadius: CARD_RADIUS.card,
     borderCurve: 'continuous',
     padding: 13,
     borderWidth: 1,
-    borderColor: UNIFORM_MODAL_CARD_BORDER,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
     gap: 6,
-    width: '100%',
   },
   groupedCardHeader: {
     flexDirection: 'row',
