@@ -1011,11 +1011,11 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                   </View>
                 </View>
 
-                {/* Riquadro arrotondato unico con le lezioni del giorno stile presenze (senza box giorno) */}
+                {/* Elenco lezioni stile selezione percorsi auto (CommuterConfigModal) + stile presenze */}
                 {targetType === 'lesson' && (
                   (lessonsByDay[pickedDayIdx] || []).length > 0 ? (
-                    <View style={styles.pickerLessonsCard}>
-                      {(lessonsByDay[pickedDayIdx] || []).map((cls, idx, arr) => {
+                    <View style={styles.pickerLessonsList}>
+                      {(lessonsByDay[pickedDayIdx] || []).map((cls, idx) => {
                         const clsTime =
                           cls.startTime && cls.endTime
                             ? `${cls.startTime} - ${cls.endTime}`
@@ -1023,93 +1023,92 @@ const NoteEditForm: React.FC<NoteEditModalProps> = ({
                         const isSel =
                           pickedLesson?.subject === cls.subject &&
                           pickedLesson?.time === clsTime;
-                        const isLast = idx === arr.length - 1;
                         const subjectColor = cls.isManual
                           ? getManualSubjectColor(cls.subject)
                           : getSubjectColor(cls.subject);
                         return (
-                          <Fragment key={`${pickedDayIdx}_${cls.subject}_${clsTime}_${idx}`}>
-                            <Pressable
-                              style={({ pressed }) => [
-                                styles.pickerLessonRow,
-                                {
-                                  backgroundColor: pressed ? '#252528' : '#1c1c1e',
-                                },
+                          <Pressable
+                            key={`${pickedDayIdx}_${cls.subject}_${clsTime}_${idx}`}
+                            style={({ pressed }) => [
+                              styles.pickerLessonCard,
+                              isSel && {
+                                borderColor: `${activeTheme.primary}88`,
+                                backgroundColor: `${activeTheme.primary}18`,
+                              },
+                              pressed && { opacity: 0.82 },
+                            ]}
+                            onPress={() => handleSelectPickerLesson(cls)}
+                          >
+                            {/* Barra di accento verticale colore materia (identica alle presenze) */}
+                            <View
+                              style={[
+                                styles.pickerLessonAccentBar,
+                                { backgroundColor: subjectColor },
                               ]}
-                              onPress={() => handleSelectPickerLesson(cls)}
-                            >
-                              {isSel && (
-                                <View
-                                  pointerEvents="none"
-                                  style={[
-                                    StyleSheet.absoluteFill,
-                                    { backgroundColor: `${activeTheme.primary}22` },
-                                  ]}
-                                />
-                              )}
-                              {/* Barra di accento verticale colore materia (identica alle presenze) */}
-                              <View
-                                style={[
-                                  styles.pickerLessonAccentBar,
-                                  { backgroundColor: subjectColor },
-                                ]}
-                              />
-                              <View style={{ flex: 1, marginHorizontal: 12 }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                  <Text
-                                    style={styles.pickerLessonSubject}
-                                    numberOfLines={1}
-                                  >
-                                    {(cls.subject || '').toUpperCase()}
-                                  </Text>
-                                  {cls.isManual && (
-                                    <View style={styles.pickerManualBadge}>
-                                      <Text style={styles.pickerManualBadgeText}>MANUALE</Text>
-                                    </View>
-                                  )}
-                                </View>
-                                {Boolean(clsTime) && (
-                                  <View style={styles.pickerLessonTimeRow}>
-                                    <Ionicons
-                                      name="time-outline"
-                                      size={13}
-                                      color="#94a3b8"
-                                      style={{ marginRight: 4 }}
-                                    />
-                                    <Text style={styles.pickerLessonTimeText} numberOfLines={1}>
-                                      {clsTime}
-                                      {cls.duration ? ` (${cls.duration}h)` : ''}
-                                    </Text>
+                            />
+                            <View style={{ flex: 1, marginHorizontal: 10 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                <Text
+                                  style={styles.pickerLessonSubject}
+                                  numberOfLines={1}
+                                >
+                                  {(cls.subject || '').toUpperCase()}
+                                </Text>
+                                {cls.isManual && (
+                                  <View style={styles.pickerManualBadge}>
+                                    <Text style={styles.pickerManualBadgeText}>MANUALE</Text>
                                   </View>
                                 )}
-                                {cls.room ? (
-                                  <View style={styles.pickerLessonRoomRow}>
-                                    <Ionicons
-                                      name="location-outline"
-                                      size={12}
-                                      color={activeTheme.accent}
-                                      style={{ marginRight: 3 }}
-                                    />
-                                    <Text
-                                      style={[
-                                        styles.pickerLessonRoomText,
-                                        { color: activeTheme.accent },
-                                      ]}
-                                      numberOfLines={1}
-                                    >
-                                      {cls.room}
-                                    </Text>
-                                  </View>
-                                ) : null}
                               </View>
-                              <Ionicons
-                                name={isSel ? 'checkmark-circle' : 'ellipse-outline'}
-                                size={19}
-                                color={isSel ? activeTheme.accent : '#52525b'}
-                              />
-                            </Pressable>
-                            {!isLast && <View style={styles.pickerLessonDivider} />}
-                          </Fragment>
+                              {Boolean(clsTime) && (
+                                <View style={styles.pickerLessonTimeRow}>
+                                  <Ionicons
+                                    name="time-outline"
+                                    size={13}
+                                    color="#94a3b8"
+                                    style={{ marginRight: 4 }}
+                                  />
+                                  <Text style={styles.pickerLessonTimeText} numberOfLines={1}>
+                                    {clsTime}
+                                    {cls.duration ? ` (${cls.duration}h)` : ''}
+                                  </Text>
+                                </View>
+                              )}
+                              {cls.room ? (
+                                <View style={styles.pickerLessonRoomRow}>
+                                  <Ionicons
+                                    name="location-outline"
+                                    size={12}
+                                    color={activeTheme.accent}
+                                    style={{ marginRight: 3 }}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.pickerLessonRoomText,
+                                      { color: activeTheme.accent },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {cls.room}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            {/* Radio/Check circle identico alla selezione percorsi auto */}
+                            <View
+                              style={[
+                                styles.pickerLessonCheckCircle,
+                                isSel && {
+                                  borderColor: activeTheme.primary,
+                                  backgroundColor: activeTheme.primary,
+                                },
+                              ]}
+                            >
+                              {isSel && (
+                                <Ionicons name="checkmark" size={14} color="#ffffff" />
+                              )}
+                            </View>
+                          </Pressable>
                         );
                       })}
                     </View>
@@ -1608,29 +1607,34 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     includeFontPadding: false,
   },
-  pickerLessonsCard: {
+  pickerLessonsList: {
     marginTop: 10,
-    backgroundColor: '#1c1c1e',
-    borderRadius: CARD_RADIUS.card,
-    borderWidth: 1,
-    borderColor: UNIFORM_MODAL_CARD_BORDER,
-    overflow: 'hidden',
+    gap: 8,
   },
-  pickerLessonRow: {
+  pickerLessonCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 12,
     backgroundColor: '#1c1c1e',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: UNIFORM_MODAL_CARD_BORDER,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  pickerLessonCheckCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pickerLessonAccentBar: {
     width: 3.5,
     alignSelf: 'stretch',
     borderRadius: 2,
-  },
-  pickerLessonDivider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
   },
   pickerLessonSubject: {
     color: '#ffffff',
@@ -1730,9 +1734,9 @@ const styles = StyleSheet.create({
   },
   nativeCalendarDatePill: {
     backgroundColor: 'rgba(118, 118, 128, 0.24)',
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 7,
-    borderRadius: 9,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
