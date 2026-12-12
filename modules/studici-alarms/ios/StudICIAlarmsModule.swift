@@ -1041,38 +1041,28 @@ public class StudICIAlarmsModule: Module {
             if let pc = popover.popoverPresentationController {
               pc.delegate = popover
               pc.sourceView = presenter.view
-              // Rimuove il triangolino/freccia del popover (identico al UIDatePicker compatto di iOS)
-              pc.permittedArrowDirections = []
-              let popoverHeight: CGFloat = 344
-              let halfH = popoverHeight / 2.0
+              let computedRect: CGRect
               if let ax = anchorX, let ay = anchorY, let aw = anchorWidth, let ah = anchorHeight, aw > 0, ah > 0 {
+                // Dentro una pageSheet RN, measureInWindow è già nello spazio di presenter.view;
+                // se invece presenter è la root VC a schermo intero, convertiamo dalla window.
                 let rawRect = CGRect(x: ax, y: ay, width: aw, height: ah)
                 let baseRect = presenter.presentingViewController != nil
                   ? rawRect
                   : presenter.view.convert(rawRect, from: nil)
-                let spaceBelow = presenter.view.bounds.maxY - baseRect.maxY
-                let targetCenterY: CGFloat
-                if spaceBelow >= popoverHeight + 16 {
-                  // Apre esattamente 8pt sotto la pillola data
-                  targetCenterY = baseRect.maxY + 8 + halfH
-                } else {
-                  // Se vicino al bordo inferiore, apre 8pt sopra la pillola
-                  targetCenterY = max(halfH + 16, baseRect.minY - 8 - halfH)
-                }
-                pc.sourceRect = CGRect(
-                  x: presenter.view.bounds.midX,
-                  y: targetCenterY,
-                  width: 1,
-                  height: 1
-                )
+                // Piccolo offset verticale (+6pt) così il popover si apre leggermente sotto la pillola data come su iOS
+                computedRect = baseRect.offsetBy(dx: 0, dy: 6)
               } else {
-                pc.sourceRect = CGRect(
+                computedRect = CGRect(
                   x: presenter.view.bounds.midX,
                   y: presenter.view.bounds.midY,
                   width: 1,
                   height: 1
                 )
               }
+              pc.sourceRect = computedRect
+              let spaceBelow = presenter.view.bounds.maxY - computedRect.maxY
+              // Mantiene la freccia direzionale (.up / .down) per preservare l'animazione nativa morph/popover di iOS 26
+              pc.permittedArrowDirections = spaceBelow >= 320 ? .up : .down
             }
             presenter.present(popover, animated: true)
           }
