@@ -63,41 +63,24 @@ function renderSvgToPng(svgMarkup, outputPath, width, height, transparent = fals
   }
 }
 
-// Visual definitions:
-// - Red background (#822433 to #4c0519)
-// - Bold, crisp pure white vertical column ("I") so it never blends in or disappears
-// - Multi-tone spiral: luminous silver-white with subtle warm gold/champagne transitions
-// - Cuspide of Sant'Ivo: bright glowing gold (#fde047 to #fbbf24)
-// - Bottom accent: bright gold
+// Visual definitions (Opzione B):
+// - Flat uniform Sapienza Red background (#822433)
+// - Crisp white vertical column ("I") with stroke-width 6.5 (same proportions as StartupCheckScreen)
+// - Spiral gradient: pure white (#ffffff) to cool silver-grey (#a1a1aa)
+// - Cuspide of Sant'Ivo: warm amber gradient (#fbbf24 to #f59e0b)
+// - Bottom accent: silver-grey (#a1a1aa)
 const visualDefs = `
   <defs>
-    <!-- Rich Sapienza Red Background Gradient -->
-    <linearGradient id="redBgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#822433" />
-      <stop offset="50%" stop-color="#691522" />
-      <stop offset="100%" stop-color="#4c0519" />
-    </linearGradient>
-
-    <!-- Subtle radial depth glow in the red background -->
-    <radialGradient id="depthGlow" cx="50%" cy="40%" r="60%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.12" />
-      <stop offset="60%" stop-color="#000000" stop-opacity="0" />
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.25" />
-    </radialGradient>
-
-    <!-- Multi-tone Spiral Gradient (White to Platinum/Champagne) -->
+    <!-- Spiral Gradient (White to Silver-Grey, matching startup emblem) -->
     <linearGradient id="spiralGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="30%" stop-color="#fdf4ff" />
-      <stop offset="70%" stop-color="#fef3c7" />
-      <stop offset="100%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#a1a1aa" />
     </linearGradient>
 
-    <!-- Bright Gold Cuspide of Sant'Ivo -->
+    <!-- Amber Cuspide of Sant'Ivo -->
     <linearGradient id="goldCuspideGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#fef08a" />
-      <stop offset="35%" stop-color="#fbbf24" />
-      <stop offset="100%" stop-color="#d97706" />
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f59e0b" />
     </linearGradient>
   </defs>
 `;
@@ -118,44 +101,43 @@ function generateEmblemMarkup(cx, cy, scale) {
         stroke-linejoin="round"
       />
 
-      <!-- Colonna verticale (la 'I' centrale): BIANCA nitida, ben visibile, in primo piano -->
+      <!-- Colonna verticale (la 'I' centrale) -->
       <path
         d="M 60,40 L 60,82"
         fill="none"
         stroke="#ffffff"
-        stroke-width="7.5"
+        stroke-width="6.5"
         stroke-linecap="round"
       />
 
-      <!-- Cuspide di Sant'Ivo in oro brillante -->
+      <!-- Cuspide di Sant'Ivo in ambra -->
       <circle
         cx="60"
         cy="24"
-        r="4.2"
+        r="4"
         fill="url(#goldCuspideGrad)"
       />
 
-      <!-- Accento alla base in oro caldo -->
+      <!-- Accento alla base in argento -->
       <circle
         cx="86"
         cy="84"
-        r="3.6"
-        fill="#fde047"
+        r="3.5"
+        fill="#a1a1aa"
       />
     </g>
   `;
 }
 
 // 1. Full 1024x1024 App Icon (iOS & Expo main icon)
-// Red background (#822433 -> #4c0519), white 'I' column clearly visible, gold accents, centered
+// Uniform flat Sapienza Red (#822433) background
 const icon1024Svg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   ${visualDefs}
-  <!-- Full-bleed Red Gradient Background -->
-  <rect width="1024" height="1024" fill="url(#redBgGrad)" />
-  <rect width="1024" height="1024" fill="url(#depthGlow)" />
+  <!-- Full-bleed Flat Sapienza Red Background -->
+  <rect width="1024" height="1024" fill="#822433" />
 
-  <!-- Multi-colored emblem with prominent white vertical column, perfectly centered -->
+  <!-- Emblem perfectly centered -->
   ${generateEmblemMarkup(512, 512, 6.4)}
 </svg>
 `;
@@ -163,9 +145,7 @@ const icon1024Svg = `
 // 2. Android Adaptive Icon Background (512x512)
 const androidBgSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-  ${visualDefs}
-  <rect width="512" height="512" fill="url(#redBgGrad)" />
-  <rect width="512" height="512" fill="url(#depthGlow)" />
+  <rect width="512" height="512" fill="#822433" />
 </svg>
 `;
 
@@ -206,7 +186,7 @@ const androidMonoSvg = `
 const faviconSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
   ${visualDefs}
-  <rect width="48" height="48" rx="10" ry="10" fill="url(#redBgGrad)" />
+  <rect width="48" height="48" rx="10" ry="10" fill="#822433" />
   ${generateEmblemMarkup(24, 24, 0.36)}
 </svg>
 `;
@@ -215,7 +195,7 @@ const faviconSvg = `
 const splashIconSvg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   ${visualDefs}
-  <rect width="256" height="256" rx="56" ry="56" fill="url(#redBgGrad)" />
+  <rect width="256" height="256" rx="56" ry="56" fill="#822433" />
   ${generateEmblemMarkup(128, 128, 1.8)}
 </svg>
 `;

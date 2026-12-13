@@ -1,3 +1,3 @@
-# Changelog Interno (Note di Commit & Release - Ciclo successivo a v3.0.5)
+# Changelog Interno (Note di Commit & Release - Ciclo successivo a v3.0.6)
 
-Questo file raccoglie in modo strutturato tutti i cambiamenti tecnici effettuati sul codice sorgente di StudICI a partire dal rilascio `v3.0.5`.
+Questo file raccoglie in modo strutturato tutti i cambiamenti tecnici effettuati sul codice sorgente di StudICI a partire dal rilascio `v3.0.6`.

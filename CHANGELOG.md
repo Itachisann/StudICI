@@ -5,6 +5,13 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.6
+
+[Aggiornamento obbligatorio]
+
+### Icona App
+- **Nuova icona app (`scripts/generate-icons.js`, `assets/images/icon.png`, `assets/images/splash-icon.png`)**: rigenerate l'icona principale (`1024×1024`), la splash icon, la favicon e le icone adattive Android su sfondo piatto uniforme Rosso Sapienza (`#822433`) con spirale sfumata `#ffffff → #a1a1aa`, colonna centrale bianca e accenti ambra/argento allineati al logo della schermata di avvio.
+
 ## 3.0.5
 
 [Aggiornamento obbligatorio]
