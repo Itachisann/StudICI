@@ -51,6 +51,8 @@ export interface NativeSheetModalProps {
   sheetAllowedDetents?: number[] | 'fitToContents';
   sheetInitialDetentIndex?: number | 'last';
   searchBarOptions?: NativeStackNavigationOptions['headerSearchBarOptions'];
+  /** Ref opzionale per chiudere programmaticamente il foglio con animazione nativa nav.goBack() */
+  dismissRef?: React.MutableRefObject<(() => void) | null>;
   children: React.ReactNode;
 }
 
@@ -61,6 +63,7 @@ interface SheetContextValue {
   backgroundColor: string;
   onDismiss: () => void;
   isDismissingRef: React.MutableRefObject<boolean>;
+  onNavReady: (nav: any) => void;
 }
 
 const SheetContext = React.createContext<SheetContextValue>({
@@ -68,12 +71,18 @@ const SheetContext = React.createContext<SheetContextValue>({
   backgroundColor: UNIFORM_MODAL_BG,
   onDismiss: () => {},
   isDismissingRef: { current: false },
+  onNavReady: () => {},
 });
 
 /** Schermata statica stabile: non si smonta mai durante i re-render dei dati figli */
 function SheetBodyScreen() {
-  const { children, backgroundColor, onDismiss, isDismissingRef } = React.useContext(SheetContext);
+  const { children, backgroundColor, onDismiss, isDismissingRef, onNavReady } = React.useContext(SheetContext);
   const navigation = useNavigation<NativeStackNavigationProp<any>>();
+
+  useEffect(() => {
+    onNavReady(navigation);
+    return () => onNavReady(null);
+  }, [navigation, onNavReady]);
 
   useEffect(() => {
     // Gestione swipe down o rimozione fisica nativa
@@ -109,6 +118,7 @@ export function NativeSheetModal({
   sheetAllowedDetents,
   sheetInitialDetentIndex,
   searchBarOptions,
+  dismissRef,
   children,
 }: NativeSheetModalProps) {
   // Titoli dei modali SEMPRE in bianco universale (#ffffff)
@@ -117,6 +127,10 @@ export function NativeSheetModal({
   const universalIconColor = '#ffffff';
 
   const isDismissingRef = React.useRef(false);
+  const navRef = React.useRef<any>(null);
+  const onNavReady = React.useCallback((nav: any) => {
+    navRef.current = nav;
+  }, []);
 
   useEffect(() => {
     if (visible) {
@@ -189,7 +203,11 @@ export function NativeSheetModal({
         tintColor: action.tintColor || universalIconColor,
         disabled: action.disabled,
         onPress: () => {
-          if (action.dismissOnPress || action.onPress === onClose) {
+          if (
+            action.dismissOnPress ||
+            action.sfSymbol === 'xmark' ||
+            action.onPress === onClose
+          ) {
             dismissModal(nav, action.onPress);
           } else {
             action.onPress();
@@ -248,14 +266,23 @@ export function NativeSheetModal({
       accessibilityLabel: a.accessibilityLabel || a.label || 'Conferma',
     }));
 
+  useEffect(() => {
+    if (!dismissRef) return;
+    dismissRef.current = () => dismissModal(navRef.current);
+    return () => {
+      dismissRef.current = null;
+    };
+  }, [dismissRef, dismissModal]);
+
   const contextValue = useMemo(
     () => ({
       children,
       backgroundColor,
       onDismiss: onClose,
       isDismissingRef,
+      onNavReady,
     }),
-    [children, backgroundColor, onClose]
+    [children, backgroundColor, onClose, onNavReady]
   );
 
   if (!visible) {

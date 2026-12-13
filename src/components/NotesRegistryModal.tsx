@@ -3,7 +3,6 @@ import {
   Alert,
   FlatList,
   Platform,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -679,12 +678,7 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
           </View>
 
           {/* Tab di Filtraggio: pill arrotondate con stesso effetto glowing dei preset orari */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={styles.tabsScroll}
-            contentContainerStyle={styles.tabsRow}
-          >
+          <View style={styles.tabsRow}>
             {(
               [
                 { id: 'all' as FilterTab, label: `Tutte (${notes.length})` },
@@ -701,7 +695,7 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
                     isActive && [
                       styles.tabBtnGlowing,
                       {
-                        backgroundColor: `${activeTheme.primary}25`,
+                        backgroundColor: `${activeTheme.primary}30`,
                         borderColor: activeTheme.primary,
                         shadowColor: activeTheme.primary,
                       },
@@ -710,10 +704,18 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
                   onPress={() => setActiveTab(tab.id)}
                   activeOpacity={0.75}
                 >
+                  {isActive && (
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={12}
+                      color={activeTheme.accent}
+                      style={{ marginRight: 5 }}
+                    />
+                  )}
                   <Text
                     style={[
                       styles.tabBtnText,
-                      isActive && styles.tabBtnTextActive,
+                      isActive && { color: activeTheme.accent, fontWeight: '700' },
                     ]}
                   >
                     {tab.label}
@@ -721,7 +723,7 @@ const NotesRegistryModalContent: React.FC<NotesRegistryModalProps> = ({
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+          </View>
         </View>
 
         {/* Elenco Note */}
@@ -836,43 +838,35 @@ const styles = StyleSheet.create({
     ...INPUT_TEXT_STYLE,
     padding: 0,
   },
-  tabsScroll: {
-    flexGrow: 0,
-    marginBottom: 10,
-    overflow: 'visible',
-  },
   tabsRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 8,
     paddingVertical: 6,
-    paddingHorizontal: 2,
+    marginBottom: 8,
   },
   tabBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#1c1c1e',
+    backgroundColor: '#222226',
     height: 34,
     borderRadius: 17,
     paddingHorizontal: 13,
     borderWidth: 1,
-    borderColor: '#2c2c2e',
+    borderColor: '#323236',
   },
   tabBtnGlowing: {
     shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.8,
+    shadowOpacity: 0.85,
     shadowRadius: 8,
     elevation: 4,
   },
   tabBtnText: {
-    color: '#94a3b8',
+    color: '#a1a1aa',
     fontSize: 12,
     fontWeight: '600',
-  },
-  tabBtnTextActive: {
-    color: '#ffffff',
-    fontWeight: '700',
   },
   listContent: {
     paddingHorizontal: 16,

@@ -3,6 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import SegmentedControl from "@react-native-segmented-control/segmented-control";
 import { BlurView } from "expo-blur";
 import Constants, { ExecutionEnvironment } from "expo-constants";
+import * as Haptics from "expo-haptics";
 import { useFocusEffect } from "expo-router";
 import {
   Fragment,
@@ -19,6 +20,7 @@ import {
   Alert,
   Animated,
   AppState,
+  LayoutAnimation,
   Linking,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -1258,6 +1260,38 @@ export default function ViaggioScreen() {
   const centerTrainTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lecturesScrollRef = useRef<ScrollView>(null);
 
+  const dayPreferredTrains = useMemo(
+    () => getPreferredTrainsForDayDirection(config, direction, selectedDayIdx),
+    [config, direction, selectedDayIdx],
+  );
+
+  const [preferredOnlySlider, setPreferredOnlySlider] = useState(false);
+
+  const preferredAvailableTrains = useMemo(() => {
+    const avail = itinerary?.availableTrains || [];
+    if (dayPreferredTrains.length === 0 || avail.length === 0) return [];
+    return avail.filter((at) =>
+      dayPreferredTrains.some((pref) =>
+        doesPreferredTrainMatchLiveTrain(pref, at),
+      ),
+    );
+  }, [itinerary?.availableTrains, dayPreferredTrains]);
+
+  const isPreferredFilterActive =
+    preferredOnlySlider && preferredAvailableTrains.length > 0;
+
+  const displayedSliderTrains = useMemo(
+    () =>
+      isPreferredFilterActive
+        ? preferredAvailableTrains
+        : itinerary?.availableTrains || [],
+    [
+      isPreferredFilterActive,
+      preferredAvailableTrains,
+      itinerary?.availableTrains,
+    ],
+  );
+
   const currentTrainNumber = itinerary?.liveTrain?.trainNumber;
   const activeSliderTrainNumber = pendingTrainNumber || currentTrainNumber || "";
   const availableTrainsKey = useMemo(
@@ -1268,8 +1302,8 @@ export default function ViaggioScreen() {
     [itinerary?.availableTrains],
   );
 
-  // Chiave di contesto per isolare i layout delle chip tra Andata/Ritorno, giorno e lista treni
-  const sliderLayoutContextKey = `${direction}_${selectedDayIdx}_${availableTrainsKey}`;
+  // Chiave di contesto per isolare i layout delle chip tra Andata/Ritorno, giorno, filtro preferiti e lista treni
+  const sliderLayoutContextKey = `${direction}_${selectedDayIdx}_${isPreferredFilterActive ? "pref" : "all"}_${availableTrainsKey}`;
 
   const centerSelectedTrain = useCallback(
     (trainNum: string, ctxKey: string, animated = false): boolean => {
@@ -2861,16 +2895,20 @@ export default function ViaggioScreen() {
   };
 
   const handleTrainPrev = () => {
-    if (itinerary?.availableTrains && itinerary.liveTrain) {
+    const navList = isPreferredFilterActive
+      ? preferredAvailableTrains
+      : itinerary?.availableTrains;
+    if (navList && itinerary?.liveTrain) {
       const currentClean = itinerary.liveTrain.trainNumber.replace(/\D/g, "");
-      const idx = itinerary.availableTrains.findIndex(
+      const idx = navList.findIndex(
         (t) => t.trainNumber.replace(/\D/g, "") === currentClean,
       );
       if (idx > 0) {
-        const prevTrain = itinerary.availableTrains[idx - 1];
+        const prevTrain = navList[idx - 1];
         handleSelectTrainChip(prevTrain.trainNumber, -1);
         return;
       }
+      if (isPreferredFilterActive) return;
     }
     triggerTrainSlideTransition(-1);
     const nextOffset = selectedTrainOffset - 1;
@@ -2885,16 +2923,20 @@ export default function ViaggioScreen() {
   };
 
   const handleTrainNext = () => {
-    if (itinerary?.availableTrains && itinerary.liveTrain) {
+    const navList = isPreferredFilterActive
+      ? preferredAvailableTrains
+      : itinerary?.availableTrains;
+    if (navList && itinerary?.liveTrain) {
       const currentClean = itinerary.liveTrain.trainNumber.replace(/\D/g, "");
-      const idx = itinerary.availableTrains.findIndex(
+      const idx = navList.findIndex(
         (t) => t.trainNumber.replace(/\D/g, "") === currentClean,
       );
-      if (idx !== -1 && idx < itinerary.availableTrains.length - 1) {
-        const nextTrain = itinerary.availableTrains[idx + 1];
+      if (idx !== -1 && idx < navList.length - 1) {
+        const nextTrain = navList[idx + 1];
         handleSelectTrainChip(nextTrain.trainNumber, 1);
         return;
       }
+      if (isPreferredFilterActive) return;
     }
     triggerTrainSlideTransition(1);
     const nextOffset = selectedTrainOffset + 1;
@@ -2906,6 +2948,37 @@ export default function ViaggioScreen() {
       selectedTrainOffset: nextOffset,
       selectedTrainNumber: null,
     });
+  };
+
+  const handleTogglePreferredOnlySlider = (nextPreferredOnly: boolean) => {
+    if (nextPreferredOnly && preferredAvailableTrains.length === 0) return;
+    if (nextPreferredOnly === isPreferredFilterActive) return;
+    if (Platform.OS === "ios") {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setPreferredOnlySlider(nextPreferredOnly);
+
+    if (nextPreferredOnly) {
+      const currentClean = (
+        pendingTrainNumber ||
+        itinerary?.liveTrain?.trainNumber ||
+        ""
+      ).replace(/\D/g, "");
+      const alreadyInPreferred = preferredAvailableTrains.some(
+        (t) => t.trainNumber.replace(/\D/g, "") === currentClean,
+      );
+      if (!alreadyInPreferred && preferredAvailableTrains.length > 0) {
+        const isToday = selectedDayIdx === new Date().getDay();
+        const target =
+          (isToday
+            ? preferredAvailableTrains.find((t) => !t.isDepartedFromStation)
+            : undefined) || preferredAvailableTrains[0];
+        if (target) {
+          handleSelectTrainChip(target.trainNumber);
+        }
+      }
+    }
   };
 
   const handleSelectTrainChip = (trainNum: string, explicitDir?: -1 | 1) => {
@@ -3387,11 +3460,6 @@ export default function ViaggioScreen() {
       clearSlotPrecomputed: calSlotKeys,
     });
   };
-
-  const dayPreferredTrains = useMemo(
-    () => getPreferredTrainsForDayDirection(config, direction, selectedDayIdx),
-    [config, direction, selectedDayIdx],
-  );
 
   const isCurrentTrainPreferred = Boolean(
     findMatchingPreferredTrain(
@@ -8738,144 +8806,232 @@ export default function ViaggioScreen() {
 
                                 {/* Selettore Alternative Treni (Treno prima / dopo & chips) */}
                                 <View style={styles.trainAlternativesDivider} />
-                                <View style={styles.trainNavButtonsRow}>
-                                  <TouchableOpacity
-                                    style={[
-                                      styles.trainNavBtn,
-                                      itinerary.liveTrain.hasEarlierTrain ===
-                                        false && styles.trainNavBtnDisabled,
-                                    ]}
-                                    activeOpacity={0.78}
-                                    hitSlop={{
-                                      top: 6,
-                                      bottom: 6,
-                                      left: 4,
-                                      right: 4,
-                                    }}
-                                    disabled={
-                                      itinerary.liveTrain.hasEarlierTrain ===
-                                      false
-                                    }
-                                    onPress={handleTrainPrev}
-                                  >
-                                    <Ionicons
-                                      name="chevron-back"
-                                      size={14}
-                                      color={theme.accent}
-                                      style={{ marginRight: 3 }}
-                                    />
-                                    <Text
-                                      style={styles.trainNavBtnText}
-                                      numberOfLines={1}
-                                      adjustsFontSizeToFit
-                                      minimumFontScale={0.85}
-                                    >
-                                      Treno prima
-                                    </Text>
-                                  </TouchableOpacity>
+                                {(() => {
+                                  const currentCleanNum = (
+                                    pendingTrainNumber ||
+                                    itinerary.liveTrain.trainNumber ||
+                                    ""
+                                  ).replace(/\D/g, "");
+                                  const prefIdx = isPreferredFilterActive
+                                    ? preferredAvailableTrains.findIndex(
+                                        (t) =>
+                                          t.trainNumber.replace(/\D/g, "") ===
+                                          currentCleanNum,
+                                      )
+                                    : -1;
+                                  const canGoEarlier = isPreferredFilterActive
+                                    ? prefIdx > 0
+                                    : itinerary.liveTrain.hasEarlierTrain !==
+                                      false;
+                                  const canGoLater = isPreferredFilterActive
+                                    ? prefIdx >= 0 &&
+                                      prefIdx <
+                                        preferredAvailableTrains.length - 1
+                                    : itinerary.liveTrain.hasLaterTrain !==
+                                      false;
 
-                                  <TouchableOpacity
-                                    style={[
-                                      styles.trainPreferredBtn,
-                                      isCurrentTrainPreferred && {
-                                        backgroundColor:
-                                          "rgba(245, 158, 11, 0.16)",
-                                        borderColor:
-                                          "rgba(251, 191, 36, 0.45)",
-                                        shadowColor: "#fbbf24",
-                                        shadowOffset: { width: 0, height: 0 },
-                                        shadowOpacity: 0.35,
-                                        shadowRadius: 6,
-                                      },
-                                    ]}
-                                    activeOpacity={0.78}
-                                    hitSlop={{
-                                      top: 6,
-                                      bottom: 6,
-                                      left: 4,
-                                      right: 4,
-                                    }}
-                                    onPress={handleTogglePreferredTrain}
-                                  >
-                                    <Ionicons
-                                      name={
-                                        isCurrentTrainPreferred
-                                          ? "star"
-                                          : "star-outline"
-                                      }
-                                      size={13}
-                                      color={
-                                        isCurrentTrainPreferred
-                                          ? "#fbbf24"
-                                          : "#94a3b8"
-                                      }
-                                      style={{ marginRight: 5 }}
-                                    />
-                                    <Text
-                                      style={[
-                                        styles.trainNavCenterLabel,
-                                        isCurrentTrainPreferred && {
-                                          color: "#fde68a",
-                                        },
-                                      ]}
-                                      numberOfLines={1}
-                                      adjustsFontSizeToFit
-                                      minimumFontScale={0.85}
-                                    >
-                                      Preferenza
-                                    </Text>
-                                  </TouchableOpacity>
+                                  return (
+                                    <View style={styles.trainNavButtonsRow}>
+                                      <TouchableOpacity
+                                        style={[
+                                          styles.trainNavBtn,
+                                          !canGoEarlier &&
+                                            styles.trainNavBtnDisabled,
+                                        ]}
+                                        activeOpacity={0.78}
+                                        hitSlop={{
+                                          top: 6,
+                                          bottom: 6,
+                                          left: 4,
+                                          right: 4,
+                                        }}
+                                        disabled={!canGoEarlier}
+                                        onPress={handleTrainPrev}
+                                      >
+                                        <Ionicons
+                                          name="chevron-back"
+                                          size={14}
+                                          color={theme.accent}
+                                          style={{ marginRight: 3 }}
+                                        />
+                                        <Text
+                                          style={styles.trainNavBtnText}
+                                          numberOfLines={1}
+                                          adjustsFontSizeToFit
+                                          minimumFontScale={0.85}
+                                        >
+                                          Treno prima
+                                        </Text>
+                                      </TouchableOpacity>
 
-                                  <TouchableOpacity
-                                    style={[
-                                      styles.trainNavBtn,
-                                      itinerary.liveTrain.hasLaterTrain ===
-                                        false && styles.trainNavBtnDisabled,
-                                    ]}
-                                    activeOpacity={0.78}
-                                    hitSlop={{
-                                      top: 6,
-                                      bottom: 6,
-                                      left: 4,
-                                      right: 4,
-                                    }}
-                                    disabled={
-                                      itinerary.liveTrain.hasLaterTrain ===
-                                      false
-                                    }
-                                    onPress={handleTrainNext}
-                                  >
-                                    <Text
-                                      style={styles.trainNavBtnText}
-                                      numberOfLines={1}
-                                      adjustsFontSizeToFit
-                                      minimumFontScale={0.85}
-                                    >
-                                      Treno dopo
-                                    </Text>
-                                    <Ionicons
-                                      name="chevron-forward"
-                                      size={14}
-                                      color={theme.accent}
-                                      style={{ marginLeft: 3 }}
-                                    />
-                                  </TouchableOpacity>
-                                </View>
+                                      <TouchableOpacity
+                                        style={[
+                                          styles.trainPreferredBtn,
+                                          isCurrentTrainPreferred && {
+                                            backgroundColor:
+                                              "rgba(245, 158, 11, 0.16)",
+                                            borderColor:
+                                              "rgba(251, 191, 36, 0.45)",
+                                            shadowColor: "#fbbf24",
+                                            shadowOffset: {
+                                              width: 0,
+                                              height: 0,
+                                            },
+                                            shadowOpacity: 0.35,
+                                            shadowRadius: 6,
+                                          },
+                                        ]}
+                                        activeOpacity={0.78}
+                                        hitSlop={{
+                                          top: 6,
+                                          bottom: 6,
+                                          left: 4,
+                                          right: 4,
+                                        }}
+                                        onPress={handleTogglePreferredTrain}
+                                      >
+                                        <Ionicons
+                                          name={
+                                            isCurrentTrainPreferred
+                                              ? "star"
+                                              : "star-outline"
+                                          }
+                                          size={13}
+                                          color={
+                                            isCurrentTrainPreferred
+                                              ? "#fbbf24"
+                                              : "#94a3b8"
+                                          }
+                                          style={{ marginRight: 5 }}
+                                        />
+                                        <Text
+                                          style={[
+                                            styles.trainNavCenterLabel,
+                                            isCurrentTrainPreferred && {
+                                              color: "#fde68a",
+                                            },
+                                          ]}
+                                          numberOfLines={1}
+                                          adjustsFontSizeToFit
+                                          minimumFontScale={0.85}
+                                        >
+                                          Preferenza
+                                        </Text>
+                                      </TouchableOpacity>
 
-                                {/* Chips Treni Alternativi - Binario Liquid Glass con animazione a tendina */}
+                                      <TouchableOpacity
+                                        style={[
+                                          styles.trainNavBtn,
+                                          !canGoLater &&
+                                            styles.trainNavBtnDisabled,
+                                        ]}
+                                        activeOpacity={0.78}
+                                        hitSlop={{
+                                          top: 6,
+                                          bottom: 6,
+                                          left: 4,
+                                          right: 4,
+                                        }}
+                                        disabled={!canGoLater}
+                                        onPress={handleTrainNext}
+                                      >
+                                        <Text
+                                          style={styles.trainNavBtnText}
+                                          numberOfLines={1}
+                                          adjustsFontSizeToFit
+                                          minimumFontScale={0.85}
+                                        >
+                                          Treno dopo
+                                        </Text>
+                                        <Ionicons
+                                          name="chevron-forward"
+                                          size={14}
+                                          color={theme.accent}
+                                          style={{ marginLeft: 3 }}
+                                        />
+                                      </TouchableOpacity>
+                                    </View>
+                                  );
+                                })()}
+
+                                {/* Chips Treni Alternativi - Binario Liquid Glass con filtro compatto preferiti integrato */}
                                 <AnimatedTrainChipsDropdown
                                   visible={Boolean(
-                                    itinerary.availableTrains &&
-                                      itinerary.availableTrains.length > 1,
+                                    displayedSliderTrains.length > 1 ||
+                                      isPreferredFilterActive,
                                   )}
                                 >
-                                  {itinerary.availableTrains &&
-                                    itinerary.availableTrains.length > 1 && (
+                                  {(displayedSliderTrains.length > 1 ||
+                                    isPreferredFilterActive) && (
                                       <View style={styles.trainChipsTrack}>
+                                      <View style={styles.trainChipsTrackInner}>
+                                        {preferredAvailableTrains.length > 0 && (
+                                          <>
+                                            <TouchableOpacity
+                                              style={[
+                                                styles.trainSliderStarToggle,
+                                                isPreferredFilterActive &&
+                                                  styles.trainSliderStarToggleActive,
+                                              ]}
+                                              activeOpacity={0.78}
+                                              hitSlop={{
+                                                top: 6,
+                                                bottom: 6,
+                                                left: 4,
+                                                right: 4,
+                                              }}
+                                              accessibilityLabel={
+                                                isPreferredFilterActive
+                                                  ? "Mostra tutti i treni"
+                                                  : "Mostra solo i treni preferiti"
+                                              }
+                                              onPress={() =>
+                                                handleTogglePreferredOnlySlider(
+                                                  !isPreferredFilterActive,
+                                                )
+                                              }
+                                            >
+                                              <Ionicons
+                                                name={
+                                                  isPreferredFilterActive
+                                                    ? "star"
+                                                    : "star-outline"
+                                                }
+                                                size={13}
+                                                color={
+                                                  isPreferredFilterActive
+                                                    ? "#fbbf24"
+                                                    : "#94a3b8"
+                                                }
+                                              />
+                                              {preferredAvailableTrains.length >
+                                                1 && (
+                                                <Text
+                                                  style={[
+                                                    styles.trainSliderStarCount,
+                                                    isPreferredFilterActive && {
+                                                      color: "#fde68a",
+                                                    },
+                                                  ]}
+                                                >
+                                                  {
+                                                    preferredAvailableTrains.length
+                                                  }
+                                                </Text>
+                                              )}
+                                            </TouchableOpacity>
+                                            <View
+                                              style={
+                                                styles.trainSliderStarDivider
+                                              }
+                                            />
+                                          </>
+                                        )}
                                       <ScrollView
                                         ref={trainChipsScrollRef}
                                         horizontal
                                         showsHorizontalScrollIndicator={false}
+                                        style={{ flex: 1 }}
                                         contentContainerStyle={
                                           styles.trainChipsScroll
                                         }
@@ -8913,7 +9069,7 @@ export default function ViaggioScreen() {
                                           }
                                         }}
                                       >
-                                        {itinerary.availableTrains.map((at) => {
+                                        {displayedSliderTrains.map((at) => {
                                           const isCurrent =
                                             at.trainNumber.replace(/\D/g, "") ===
                                             (pendingTrainNumber ||
@@ -9245,6 +9401,7 @@ export default function ViaggioScreen() {
                                           );
                                         })}
                                         </ScrollView>
+                                      </View>
                                       </View>
                                     )}
                                 </AnimatedTrainChipsDropdown>
@@ -11522,6 +11679,44 @@ const styles = StyleSheet.create({
     padding: 4,
     borderWidth: 1,
     borderColor: "rgba(255, 255, 255, 0.09)",
+  },
+  trainChipsTrackInner: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  trainSliderStarToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    height: 32,
+    minWidth: 32,
+    paddingHorizontal: 8,
+    borderRadius: CARD_RADIUS.cardInner,
+    backgroundColor: "rgba(255, 255, 255, 0.05)",
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.1)",
+    marginLeft: 2,
+  },
+  trainSliderStarToggleActive: {
+    backgroundColor: "rgba(245, 158, 11, 0.22)",
+    borderColor: "rgba(251, 191, 36, 0.65)",
+    shadowColor: "#fbbf24",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.55,
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  trainSliderStarCount: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#94a3b8",
+    marginLeft: 3,
+  },
+  trainSliderStarDivider: {
+    width: 1,
+    height: 20,
+    backgroundColor: "rgba(255, 255, 255, 0.12)",
+    marginHorizontal: 6,
   },
   trainChipsScroll: {
     gap: 6,

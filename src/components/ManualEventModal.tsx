@@ -39,6 +39,7 @@ import {
   getCachedAcademicCalendarSync,
 } from '@/utils/academicCalendar';
 import { getDateForDayIndex, calculateLessonDuration } from '@/utils/attendance';
+import { getManualSubjectColor } from '@/utils/subjectColors';
 import {
   areSameClassroom,
   getCanonicalRoomKey,
@@ -825,114 +826,119 @@ function ManualEventForm({
             </View>
           </View>
 
-          {/* Selezione Orari Grafica (Inizio -> Fine a due colonne con DateTimePicker nativo) */}
+          {/* Card Orario Lezione unificata: Inizio -> Fine sopra + Preset orari scorrevoli integrati sotto */}
           <Text style={styles.sectionTitle}>ORARIO LEZIONE</Text>
-          <View style={styles.timeSelectorCard}>
-            {/* Colonna Orario Inizio */}
-            <View style={styles.timeColumn}>
-              <Text style={styles.timeColumnLabel}>Inizio</Text>
-              <View style={styles.timePickerWrapper}>
-                <DateTimePicker
-                  value={startTimeDate}
-                  mode="time"
-                  display={Platform.OS === 'ios' ? 'compact' : 'default'}
-                  locale="it_IT"
-                  themeVariant="dark"
-                  accentColor={theme.primary}
-                  onValueChange={handleStartTimeChange}
-                  style={styles.timePickerControl}
-                />
-              </View>
-            </View>
-
-            {/* Freccia Direzionale tra Inizio e Fine */}
-            <View style={styles.timeArrowBox}>
-              <Ionicons name="arrow-forward" size={18} color="#64748b" />
-            </View>
-
-            {/* Colonna Orario Fine */}
-            <View style={styles.timeColumn}>
-              <Text style={styles.timeColumnLabel}>Fine</Text>
-              <View style={styles.timePickerWrapper}>
-                <DateTimePicker
-                  value={endTimeDate}
-                  mode="time"
-                  display={Platform.OS === 'ios' ? 'compact' : 'default'}
-                  locale="it_IT"
-                  themeVariant="dark"
-                  accentColor={theme.primary}
-                  onValueChange={handleEndTimeChange}
-                  style={styles.timePickerControl}
-                />
-              </View>
-            </View>
-          </View>
-
-          {/* Preset rapidi per l'orario (Pill arrotondate in stile "Anticipo in aula") */}
-          <Text style={styles.sectionSubTitle}>PRESET ORARI</Text>
-          <View style={styles.timeQuickRow}>
-            {TIME_PRESETS.map((preset) => {
-              const isSelected = startTime === preset.start && endTime === preset.end;
-              return (
-                <TouchableOpacity
-                  key={preset.label}
-                  style={[
-                    styles.timeQuickChip,
-                    isSelected && [
-                      styles.chipActive,
-                      {
-                        backgroundColor: `${theme.primary}25`,
-                        borderColor: theme.primary,
-                        shadowColor: theme.primary,
-                      },
-                    ],
-                  ]}
-                  activeOpacity={0.7}
-                  onPress={() => {
-                    setStartTime(preset.start);
-                    setEndTime(preset.end);
-                  }}
-                >
-                  <Ionicons
-                    name={isSelected ? 'checkmark-circle' : 'time-outline'}
-                    size={12}
-                    color={isSelected ? theme.accent : '#8e8e93'}
-                    style={{ marginRight: 4 }}
+          <View style={styles.timeUnifiedCard}>
+            <View style={styles.timePickersRow}>
+              {/* Colonna Orario Inizio */}
+              <View style={styles.timeColumn}>
+                <Text style={styles.timeColumnLabel}>Inizio</Text>
+                <View style={styles.timePickerWrapper}>
+                  <DateTimePicker
+                    value={startTimeDate}
+                    mode="time"
+                    display={Platform.OS === 'ios' ? 'compact' : 'default'}
+                    locale="it_IT"
+                    themeVariant="dark"
+                    accentColor={theme.primary}
+                    onValueChange={handleStartTimeChange}
+                    style={styles.timePickerControl}
                   />
-                  <Text
-                    style={[
-                      styles.timeQuickChipText,
-                      isSelected && { color: theme.accent, fontWeight: '700' },
-                    ]}
-                  >
-                    {preset.label}
+                </View>
+              </View>
+
+              {/* Freccia + Durata compatta al centro */}
+              <View style={styles.timeArrowBox}>
+                <View style={styles.timeDurationPill}>
+                  <Text style={styles.timeDurationPillText}>
+                    {calculateLessonDuration(startTime, endTime)}h
                   </Text>
-                </TouchableOpacity>
-              );
-            })}
+                </View>
+                <Ionicons name="arrow-forward" size={16} color="#64748b" />
+              </View>
+
+              {/* Colonna Orario Fine */}
+              <View style={styles.timeColumn}>
+                <Text style={styles.timeColumnLabel}>Fine</Text>
+                <View style={styles.timePickerWrapper}>
+                  <DateTimePicker
+                    value={endTimeDate}
+                    mode="time"
+                    display={Platform.OS === 'ios' ? 'compact' : 'default'}
+                    locale="it_IT"
+                    themeVariant="dark"
+                    accentColor={theme.primary}
+                    onValueChange={handleEndTimeChange}
+                    style={styles.timePickerControl}
+                  />
+                </View>
+              </View>
+            </View>
+
+            {/* Preset rapidi integrati sotto gli orari in un'unica riga scorrevole */}
+            <View style={styles.timePresetsEmbeddedSection}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.timeQuickScrollContent}
+              >
+                {TIME_PRESETS.map((preset) => {
+                  const isSelected = startTime === preset.start && endTime === preset.end;
+                  return (
+                    <TouchableOpacity
+                      key={preset.label}
+                      style={[
+                        styles.timeQuickChip,
+                        isSelected && [
+                          styles.chipActive,
+                          {
+                            backgroundColor: `${theme.primary}30`,
+                            borderColor: theme.primary,
+                            shadowColor: theme.primary,
+                          },
+                        ],
+                      ]}
+                      activeOpacity={0.7}
+                      onPress={() => {
+                        setStartTime(preset.start);
+                        setEndTime(preset.end);
+                      }}
+                    >
+                      <Ionicons
+                        name={isSelected ? 'checkmark-circle' : 'time-outline'}
+                        size={12}
+                        color={isSelected ? theme.accent : '#8e8e93'}
+                        style={{ marginRight: 4 }}
+                      />
+                      <Text
+                        style={[
+                          styles.timeQuickChipText,
+                          isSelected && { color: theme.accent, fontWeight: '700' },
+                        ]}
+                      >
+                        {preset.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
           </View>
 
-          {/* Opzioni di Ripetizione */}
+          {/* Opzioni di Ripetizione (stile moderno iOS con check circle a destra) */}
           <Text style={styles.sectionTitle}>RIPETIZIONE</Text>
           <View style={styles.sectionCard}>
             {/* Opzione 1: Tutto il semestre (dinamico da calendario didattico Sapienza) */}
             <TouchableOpacity
-              style={styles.optionRow}
+              style={[
+                styles.optionRow,
+                repetitionType === 'semester' && { backgroundColor: `${theme.primary}12` },
+              ]}
               onPress={() => setRepetitionType('semester')}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
             >
               <View style={styles.optionLeft}>
-                <View
-                  style={[
-                    styles.radioCircle,
-                    repetitionType === 'semester' && { borderColor: theme.primary },
-                  ]}
-                >
-                  {repetitionType === 'semester' && (
-                    <View style={[styles.radioDot, { backgroundColor: theme.primary }]} />
-                  )}
-                </View>
-                <View style={{ flex: 1, marginLeft: 12 }}>
+                <View style={{ flex: 1, marginRight: 12 }}>
                   <Text style={styles.optionTitle}>Tutto il semestre</Text>
                   <Text style={styles.optionSubtitle}>
                     Si ripete ogni settimana fino alla fine del semestre (fino al{' '}
@@ -942,6 +948,19 @@ function ManualEventForm({
                     )
                   </Text>
                 </View>
+                <View
+                  style={[
+                    styles.modernCheckCircle,
+                    repetitionType === 'semester' && {
+                      borderColor: theme.primary,
+                      backgroundColor: theme.primary,
+                    },
+                  ]}
+                >
+                  {repetitionType === 'semester' && (
+                    <Ionicons name="checkmark" size={14} color="#ffffff" />
+                  )}
+                </View>
               </View>
             </TouchableOpacity>
 
@@ -949,26 +968,32 @@ function ManualEventForm({
 
             {/* Opzione 2: Fino a data personalizzata con DatePicker nativo */}
             <TouchableOpacity
-              style={styles.optionRow}
+              style={[
+                styles.optionRow,
+                repetitionType === 'custom_date' && { backgroundColor: `${theme.primary}12` },
+              ]}
               onPress={() => setRepetitionType('custom_date')}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
             >
               <View style={styles.optionLeft}>
-                <View
-                  style={[
-                    styles.radioCircle,
-                    repetitionType === 'custom_date' && { borderColor: theme.primary },
-                  ]}
-                >
-                  {repetitionType === 'custom_date' && (
-                    <View style={[styles.radioDot, { backgroundColor: theme.primary }]} />
-                  )}
-                </View>
-                <View style={{ flex: 1, marginLeft: 12 }}>
+                <View style={{ flex: 1, marginRight: 12 }}>
                   <Text style={styles.optionTitle}>Fino a data specifica</Text>
                   <Text style={styles.optionSubtitle}>
                     Si ripete ogni settimana fino alla data scelta
                   </Text>
+                </View>
+                <View
+                  style={[
+                    styles.modernCheckCircle,
+                    repetitionType === 'custom_date' && {
+                      borderColor: theme.primary,
+                      backgroundColor: theme.primary,
+                    },
+                  ]}
+                >
+                  {repetitionType === 'custom_date' && (
+                    <Ionicons name="checkmark" size={14} color="#ffffff" />
+                  )}
                 </View>
               </View>
             </TouchableOpacity>
@@ -1051,28 +1076,34 @@ function ManualEventForm({
 
             {/* Opzione 3: Solo questa data */}
             <TouchableOpacity
-              style={styles.optionRow}
+              style={[
+                styles.optionRow,
+                repetitionType === 'single' && { backgroundColor: `${theme.primary}12` },
+              ]}
               onPress={() => setRepetitionType('single')}
-              activeOpacity={0.7}
+              activeOpacity={0.75}
             >
               <View style={styles.optionLeft}>
-                <View
-                  style={[
-                    styles.radioCircle,
-                    repetitionType === 'single' && { borderColor: theme.primary },
-                  ]}
-                >
-                  {repetitionType === 'single' && (
-                    <View style={[styles.radioDot, { backgroundColor: theme.primary }]} />
-                  )}
-                </View>
-                <View style={{ flex: 1, marginLeft: 12 }}>
+                <View style={{ flex: 1, marginRight: 12 }}>
                   <Text style={styles.optionTitle}>Solo questa data</Text>
                   <Text style={styles.optionSubtitle}>
                     {repetitionType === 'single'
                       ? `Valida per ${DAYS_FULL[dayIndex]} ${formatDisplayDate(singleDate)}`
                       : 'Lezione una tantum in una data specifica'}
                   </Text>
+                </View>
+                <View
+                  style={[
+                    styles.modernCheckCircle,
+                    repetitionType === 'single' && {
+                      borderColor: theme.primary,
+                      backgroundColor: theme.primary,
+                    },
+                  ]}
+                >
+                  {repetitionType === 'single' && (
+                    <Ionicons name="checkmark" size={14} color="#ffffff" />
+                  )}
                 </View>
               </View>
             </TouchableOpacity>
@@ -1122,25 +1153,29 @@ function ManualEventForm({
                 )}
               </View>
             )}
-          
-          {/* Sezione: Elenco tutte le lezioni programmate */}
+          </View>
+
+          {/* Sezione dedicata: Lezioni programmate (fuori dalla card Ripetizione, senza overflow bordi) */}
           {allProgrammedEvents.length > 0 && (
             <View style={styles.futureSectionContainer}>
-              <View style={styles.futureSectionHeader}>
-                <Ionicons name="calendar-outline" size={14} color={theme.accent} style={{ marginRight: 6 }} />
-                <Text style={styles.futureSectionTitle}>
-                  LEZIONI PROGRAMMATE ({allProgrammedEvents.length})
-                </Text>
-              </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.futureEventsScroll}>
+              <Text style={styles.sectionTitle}>
+                LEZIONI PROGRAMMATE ({allProgrammedEvents.length})
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.futureEventsScroll}
+              >
                 {allProgrammedEvents.map((ev) => {
                   const isCurrentEditing = activeEditing?.id === ev.id;
+                  const evColor = getManualSubjectColor(ev.subject);
                   return (
                     <CardContextMenu
                       key={ev.id}
                       title={`${ev.subject} • ${DAYS_SHORT[ev.dayIndex]}`}
                       isManual={true}
                       isNativeAvailable={isNativeComponentAvailable}
+                      cornerRadius={18}
                       onEditManual={() => {
                         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                         setActiveEditing(ev);
@@ -1172,32 +1207,55 @@ function ManualEventForm({
                         onDelete?.(ev.id);
                       }}
                     >
-                      <View
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                          setActiveEditing(ev);
+                          setSubject(ev.subject);
+                          setTeacher(ev.teacher || '');
+                          setRoom(ev.room || '');
+                          setSelectedBuilding(ev.building);
+                          setSelectedAddress(ev.address);
+                          setRoomFocused(false);
+                          setDayIndex(ev.dayIndex);
+                          setStartTime(ev.startTime);
+                          setEndTime(ev.endTime);
+                          setRepetitionType(ev.repetitionType || 'semester');
+                          setSingleDate(ev.startDate || getDateForDayIndex(ev.dayIndex).dateStr);
+                          setCustomRepeatUntilDate(ev.repeatUntilDate || null);
+                          scrollRef.current?.scrollTo({ y: 0, animated: true });
+                        }}
                         style={[
                           styles.futureEventChip,
-                          isCurrentEditing && { borderColor: theme.accent, backgroundColor: `${theme.primary}25` },
+                          isCurrentEditing && {
+                            borderColor: `${theme.primary}88`,
+                            backgroundColor: `${theme.primary}18`,
+                          },
                         ]}
                       >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 }}>
-                          <Text style={[styles.futureEventDate, { color: theme.accent }]}>
+                        <View style={[styles.futureEventAccentBar, { backgroundColor: evColor }]} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.futureEventDate, { color: theme.accent }]} numberOfLines={1}>
                             {DAYS_SHORT[ev.dayIndex]} · {getRepetitionText(ev)}
                           </Text>
+                          <Text style={styles.futureEventSubject} numberOfLines={1}>
+                            {ev.subject.toUpperCase()}
+                          </Text>
+                          <View style={styles.futureEventMetaRow}>
+                            <Ionicons name="time-outline" size={11.5} color="#94a3b8" style={{ marginRight: 3 }} />
+                            <Text style={styles.futureEventTime} numberOfLines={1}>
+                              {ev.startTime} - {ev.endTime}{ev.room ? ` · ${ev.room}` : ''}
+                            </Text>
+                          </View>
                         </View>
-                        <Text style={styles.futureEventSubject} numberOfLines={1}>
-                          {ev.subject}
-                        </Text>
-                        <Text style={styles.futureEventTime}>
-                          {ev.startTime} - {ev.endTime}{ev.room ? ` · ${ev.room}` : ''}
-                        </Text>
-                      </View>
+                      </TouchableOpacity>
                     </CardContextMenu>
                   );
                 })}
               </ScrollView>
             </View>
           )}
-
-</View>
 
           {/* Pulsante Elimina in basso solo in modalità modifica, nel colore del tema con Callstack Liquid Glass */}
           {activeEditing && onDelete && (
@@ -1403,24 +1461,27 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 
-  /* Selezione Orari Grafica Inizio -> Fine a due colonne */
-  timeSelectorCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingVertical: 18,
-    paddingHorizontal: 16,
+  /* Selezione Orari Grafica Unificata: Inizio -> Fine sopra + Preset scorrevoli integrati sotto */
+  timeUnifiedCard: {
     backgroundColor: UNIFORM_MODAL_CARD_BG,
     borderRadius: CARD_RADIUS.card,
     borderWidth: 1,
     borderColor: UNIFORM_MODAL_CARD_BORDER,
+    overflow: 'hidden',
+  },
+  timePickersRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingVertical: 16,
+    paddingHorizontal: 12,
   },
   timeColumn: {
     alignItems: 'center',
     flex: 1,
   },
   timeColumnLabel: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
     color: '#8e8e93',
     marginBottom: 8,
@@ -1428,7 +1489,7 @@ const styles = StyleSheet.create({
   },
   timePickerWrapper: {
     width: 110,
-    height: 48,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1436,60 +1497,59 @@ const styles = StyleSheet.create({
     width: 100,
     height: 38,
   },
-  timeBox: {
-    width: 110,
-    height: 48,
-    borderRadius: CARD_RADIUS.cardInner,
-    backgroundColor: '#242426',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  timeBoxValue: {
-    fontSize: 22,
-    fontWeight: '700',
-    color: '#ffffff',
-    letterSpacing: 0.5,
-  },
   timeArrowBox: {
-    paddingHorizontal: 12,
-    marginTop: 22,
+    paddingHorizontal: 8,
+    marginTop: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
   },
-
-  /* Pill preset orari in stile "Anticipo in aula" */
-  timeQuickRow: {
+  timeDurationPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.07)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  timeDurationPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#cbd5e1',
+  },
+  timePresetsEmbeddedSection: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255, 255, 255, 0.08)',
+    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+    paddingVertical: 4,
+  },
+  timeQuickScrollContent: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
   timeQuickChip: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#1c1c1e',
-    paddingHorizontal: 10,
+    backgroundColor: '#222226',
+    paddingHorizontal: 11,
     height: 34,
     borderRadius: 17,
     borderWidth: 1,
-    borderColor: '#2c2c2e',
+    borderColor: '#323236',
   },
   chipActive: {
     shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.8,
+    shadowOpacity: 0.85,
     shadowRadius: 8,
     elevation: 4,
   },
   timeQuickChipText: {
     fontSize: 11.5,
-    color: '#94a3b8',
+    color: '#a1a1aa',
     fontWeight: '600',
   },
 
@@ -1502,19 +1562,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  radioCircle: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    borderColor: '#64748b',
+  modernCheckCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  radioDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
   },
   optionTitle: {
     fontSize: 15,
@@ -1606,49 +1662,51 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   futureSectionContainer: {
-    marginTop: 18,
+    marginTop: 4,
     marginBottom: 4,
   },
-  futureSectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 8,
+  futureEventsScroll: {
+    gap: 10,
+    paddingVertical: 4,
     paddingHorizontal: 2,
   },
-  futureSectionTitle: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#8e8e93',
-    letterSpacing: 0.6,
-  },
-  futureEventsScroll: {
-    gap: 8,
-    paddingVertical: 2,
-  },
   futureEventChip: {
-    backgroundColor: UNIFORM_MODAL_CARD_BG,
-    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1c1c1e',
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: UNIFORM_MODAL_CARD_BORDER,
-    paddingVertical: 8,
+    paddingVertical: 11,
     paddingHorizontal: 12,
-    minWidth: 150,
-    maxWidth: 220,
+    minWidth: 185,
+    maxWidth: 235,
+  },
+  futureEventAccentBar: {
+    width: 3.5,
+    alignSelf: 'stretch',
+    borderRadius: 2,
+    marginRight: 10,
   },
   futureEventDate: {
     fontSize: 11,
     fontWeight: '700',
   },
   futureEventSubject: {
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 13.5,
+    fontWeight: '700',
     color: '#ffffff',
     marginTop: 2,
   },
+  futureEventMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 3,
+  },
   futureEventTime: {
-    fontSize: 11,
-    color: '#8e8e93',
-    marginTop: 2,
+    fontSize: 11.5,
+    color: '#94a3b8',
+    flexShrink: 1,
   },
   bottomActionContainer: {
     marginTop: 24,

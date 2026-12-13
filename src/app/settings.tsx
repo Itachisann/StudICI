@@ -63,7 +63,6 @@ import { NotesRegistryModal } from "../components/NotesRegistryModal";
 import { PastAttendanceModal } from "../components/PastAttendanceModal";
 import { StudentInfoModal } from "../components/StudentInfoModal";
 import { SwipeActionsRow } from "../components/SwipeActionsRow";
-import { SwipeToDeleteRow } from "../components/SwipeToDeleteRow";
 import { TuitionFeesModal } from "../components/TuitionFeesModal";
 import { parseTabHierarchy } from "../components/YearChannelSelector";
 import { CommuterConfig } from "../types/commuter";
@@ -1533,6 +1532,13 @@ export default function ProfiloScreen() {
     setEditModalVisible(true);
   }, []);
 
+  const handleCloseEditModal = useCallback(() => {
+    setEditModalVisible(false);
+    setEditingDoc(null);
+  }, []);
+
+  const editModalDismissRef = useRef<(() => void) | null>(null);
+
   const handlePickFileForEditDraft = useCallback(async () => {
     try {
       const DocumentPicker = getSafeDocumentPicker();
@@ -1594,13 +1600,16 @@ export default function ProfiloScreen() {
             await deleteSavedDocument(editingDoc.id);
             const fresh = await getSavedDocuments();
             setSavedDocs(fresh);
-            setEditModalVisible(false);
-            setEditingDoc(null);
+            if (editModalDismissRef.current) {
+              editModalDismissRef.current();
+            } else {
+              handleCloseEditModal();
+            }
           },
         },
       ],
     );
-  }, [editingDoc]);
+  }, [editingDoc, handleCloseEditModal]);
 
   const handleSaveEditDoc = useCallback(async () => {
     if (!editingDoc) return;
@@ -3363,23 +3372,6 @@ export default function ProfiloScreen() {
                 color="#8e8e93"
               />
             </TouchableOpacity>
-
-            {/* Tasto Modifica */}
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => {
-                setTempMatricola(studentInfo.matricola || "");
-                setTempEmail(studentInfo.email || "");
-                setStudentModalVisible(true);
-              }}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Text
-                style={[styles.sectionHeaderAction, { color: theme.accent }]}
-              >
-                Modifica
-              </Text>
-            </TouchableOpacity>
           </View>
         </View>
 
@@ -3388,6 +3380,11 @@ export default function ProfiloScreen() {
           <TouchableOpacity
             style={styles.tableRow}
             activeOpacity={0.7}
+            onLongPress={() => {
+              setTempMatricola(studentInfo.matricola || "");
+              setTempEmail(studentInfo.email || "");
+              setStudentModalVisible(true);
+            }}
             onPress={() => {
               if (studentInfo.matricola) {
                 Clipboard.setStringAsync(studentInfo.matricola);
@@ -3437,6 +3434,11 @@ export default function ProfiloScreen() {
           <TouchableOpacity
             style={styles.tableRow}
             activeOpacity={0.7}
+            onLongPress={() => {
+              setTempMatricola(studentInfo.matricola || "");
+              setTempEmail(studentInfo.email || "");
+              setStudentModalVisible(true);
+            }}
             onPress={() => {
               if (studentInfo.email) {
                 Clipboard.setStringAsync(studentInfo.email);
@@ -6387,16 +6389,22 @@ export default function ProfiloScreen() {
                 }
 
                 return (
-                  <SwipeToDeleteRow
+                  <SwipeActionsRow
                     key={doc.id}
                     marginBottom={10}
                     borderRadius={CARD_RADIUS.card}
                     style={{ width: docCardWidth }}
-                    onDelete={() => handleDeleteDocDirectly(doc.id, doc.title)}
+                    resetSignal={docsListModalVisible ? 1 : 0}
+                    autoCloseDelayMs={4000}
+                    onPressEdit={() => handleOpenEditModal(doc)}
+                    onPressDelete={() =>
+                      handleDeleteDocDirectly(doc.id, doc.title)
+                    }
                   >
                     <DocumentContextMenu
                       doc={doc}
                       isNativeAvailable={isNativeComponentAvailable}
+                      cornerRadius={CARD_RADIUS.card}
                       onOpen={() => handleOpenItem(doc)}
                       onCopyLink={
                         doc.type === "link" || Boolean(doc.url)
@@ -6407,10 +6415,7 @@ export default function ProfiloScreen() {
                       onDelete={() =>
                         handleDeleteDocDirectly(doc.id, doc.title)
                       }
-                      style={{
-                        width: docCardWidth,
-                        borderRadius: CARD_RADIUS.card,
-                      }}
+                      style={{ width: docCardWidth }}
                     >
                       <TouchableOpacity
                         style={[styles.docItemCard, { width: docCardWidth }]}
@@ -6451,7 +6456,7 @@ export default function ProfiloScreen() {
                         />
                       </TouchableOpacity>
                     </DocumentContextMenu>
-                  </SwipeToDeleteRow>
+                  </SwipeActionsRow>
                 );
               })}
             </>
@@ -6511,6 +6516,7 @@ export default function ProfiloScreen() {
               <View style={styles.modalSegmentedContainer}>
                 {isNativeComponentAvailable ? (
                   <SegmentedControl
+                    key={`seg-batch-doc-${draft.tempId}-${theme.primary}`}
                     values={["Link", "File", "Nota"]}
                     selectedIndex={
                       draft.type === "link" ? 0 : draft.type === "file" ? 1 : 2
@@ -6524,6 +6530,18 @@ export default function ProfiloScreen() {
                             ? "file"
                             : "note";
                       handleUpdateDraft(draft.tempId, "type", nextType);
+                    }}
+                    appearance="dark"
+                    tintColor={theme.primary}
+                    fontStyle={{
+                      fontSize: 13.5,
+                      fontWeight: "600",
+                      color: "#a1a1aa",
+                    }}
+                    activeFontStyle={{
+                      fontSize: 13.5,
+                      fontWeight: "700",
+                      color: "#ffffff",
                     }}
                     style={styles.modalSegmentedControl}
                   />
@@ -6790,20 +6808,16 @@ export default function ProfiloScreen() {
       {editModalVisible && (
       <NativeSheetModal
         visible={editModalVisible}
-        onClose={() => {
-          setEditModalVisible(false);
-          setEditingDoc(null);
-        }}
+        onClose={handleCloseEditModal}
+        dismissRef={editModalDismissRef}
         title="Dettagli"
         backgroundColor={UNIFORM_MODAL_BG}
         leftActions={[
           {
             label: "Annulla",
             sfSymbol: "xmark",
-            onPress: () => {
-              setEditModalVisible(false);
-              setEditingDoc(null);
-            },
+            dismissOnPress: true,
+            onPress: handleCloseEditModal,
             accessibilityLabel: "Annulla modifiche",
           },
         ]}
@@ -6824,10 +6838,11 @@ export default function ProfiloScreen() {
           keyboardShouldPersistTaps="handled"
         >
           <View style={styles.batchCardContainer}>
-            {/* Selettore Segmented UI: Link | File | Nota */}
+            {/* Selettore Segmented UI: Link | File | Nota (nel colore del tema) */}
             <View style={styles.modalSegmentedContainer}>
               {isNativeComponentAvailable ? (
                 <SegmentedControl
+                  key={`seg-edit-doc-${theme.primary}`}
                   values={["Link", "File", "Nota"]}
                   selectedIndex={
                     editDraft.type === "link"
@@ -6845,6 +6860,18 @@ export default function ProfiloScreen() {
                           ? "file"
                           : "note";
                     setEditDraft((prev) => ({ ...prev, type: nextType }));
+                  }}
+                  appearance="dark"
+                  tintColor={theme.primary}
+                  fontStyle={{
+                    fontSize: 13.5,
+                    fontWeight: "600",
+                    color: "#a1a1aa",
+                  }}
+                  activeFontStyle={{
+                    fontSize: 13.5,
+                    fontWeight: "700",
+                    color: "#ffffff",
                   }}
                   style={styles.modalSegmentedControl}
                 />
@@ -7015,32 +7042,25 @@ export default function ProfiloScreen() {
               )}
             </View>
 
-            {/* Azione di eliminazione a fondo scheda in stile iOS */}
-            <View style={[styles.modalCardGroup, { marginTop: 14 }]}>
-              <TouchableOpacity
-                style={[
-                  styles.modalInputRow,
-                  { justifyContent: "center", minHeight: 46 },
-                ]}
+            {/* Azione di eliminazione a fondo scheda in Callstack Liquid Glass rosso arrotondato */}
+            <View style={{ marginTop: 18, width: "100%" }}>
+              <NativeActionButton
+                label="Elimina elemento"
+                accentColor="#ef4444"
+                glow={true}
                 onPress={handleDeleteEditingDoc}
-                activeOpacity={0.7}
-              >
-                <Ionicons
-                  name="trash-outline"
-                  size={18}
-                  color="#ef4444"
-                  style={{ marginRight: 8 }}
-                />
-                <Text
-                  style={{
-                    color: "#ef4444",
-                    fontSize: 16,
-                    fontWeight: "600",
-                  }}
-                >
-                  Elimina elemento
-                </Text>
-              </TouchableOpacity>
+                icon={
+                  <Ionicons
+                    name="trash-outline"
+                    size={18}
+                    color="#ffffff"
+                    style={{ marginRight: 6 }}
+                  />
+                }
+                style={{ width: "100%", height: 50, borderRadius: 25 }}
+                pillStyle={{ height: 50, borderRadius: 25 }}
+                textStyle={{ fontSize: 15, fontWeight: "700", color: "#ffffff" }}
+              />
             </View>
           </View>
         </ScrollView>
@@ -7406,8 +7426,9 @@ const styles = StyleSheet.create({
     width: "100%",
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: UNIFORM_MODAL_CARD_BG,
+    backgroundColor: "#1c1c1e",
     borderRadius: CARD_RADIUS.card,
+    borderCurve: "continuous",
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderWidth: 1,

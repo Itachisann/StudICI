@@ -7,7 +7,12 @@ import {
   Section,
   Button,
 } from '@expo/ui/swift-ui';
-import { tint as tintModifier } from '@expo/ui/swift-ui/modifiers';
+import {
+  clipShape,
+  contentShape,
+  shapes,
+  tint as tintModifier,
+} from '@expo/ui/swift-ui/modifiers';
 import { SavedDocument } from '../utils/savedDocuments';
 
 interface DocumentContextMenuProps {
@@ -17,6 +22,7 @@ interface DocumentContextMenuProps {
   onCopyLink?: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  cornerRadius?: number;
   children: React.ReactNode;
   style?: any;
 }
@@ -28,6 +34,7 @@ export function DocumentContextMenu({
   onCopyLink,
   onEdit,
   onDelete,
+  cornerRadius = 18,
   children,
   style,
 }: DocumentContextMenuProps) {
@@ -50,10 +57,18 @@ export function DocumentContextMenu({
     return (
       <Host
         matchContents={{ vertical: true }}
-        style={style}
+        style={[{ width: '100%' }, style]}
         ignoreSafeArea="all"
       >
-        <ContextMenu>
+        <ContextMenu
+          modifiers={[
+            clipShape('roundedRectangle', cornerRadius),
+            contentShape(
+              shapes.roundedRectangle({ cornerRadius }),
+              'contextMenuPreview'
+            ),
+          ]}
+        >
           <ContextMenu.Trigger>
             <RNHostView matchContents={{ vertical: true }}>
               <>{children}</>
@@ -84,7 +99,11 @@ export function DocumentContextMenu({
                 label="Modifica"
                 systemImage="pencil"
                 modifiers={[tintModifier('#ffffff')]}
-                onPress={onEdit}
+                onPress={() => {
+                  setTimeout(() => {
+                    onEdit();
+                  }, 180);
+                }}
               />
 
               {/* Elimina elemento: distruttivo rosso vivido */}
@@ -93,7 +112,11 @@ export function DocumentContextMenu({
                 systemImage="trash.fill"
                 role="destructive"
                 modifiers={[tintModifier('#ff453a')]}
-                onPress={onDelete}
+                onPress={() => {
+                  setTimeout(() => {
+                    onDelete();
+                  }, 180);
+                }}
               />
             </Section>
           </ContextMenu.Items>

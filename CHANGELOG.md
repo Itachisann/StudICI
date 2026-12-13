@@ -5,6 +5,25 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.5
+
+[Aggiornamento obbligatorio]
+
+### Treni e Mezzi Urbani
+- **Fix scomparsa treni in corsa dallo slider (`trenitaliaApi.ts`)**: unificata la chiave della cache giornaliera (`all_v5` tramite `buildFullDayCacheKey`) con merge monotonico (`mergeDailyRailTrains`, `mergeIntoFullDayRailCache`) che impedisce a refresh successivi di rimuovere treni già osservati oggi (es. corse in ritardo temporaneamente escluse da Transitous o già partite da ViaggiaTreno `/partenze`). Privilegiati `scheduledStartTime`/`scheduledEndTime` per gli orari programmati GTFS, aggiunto backfill giornaliero da ViaggiaTreno, migliorata la priorità dei candidati in `arrMap` e introdotto `buildLiveTrainFromAndamento` per recuperare corse selezionate o preferenziali ancora in viaggio.
+- **Feed GTFS-RT diretto Roma Mobilità / ATAC (`romaGtfsRtService.ts`, `transitBoardService.ts`)**: aggiunto il decoder Protobuf pure TypeScript per `rome_rtgtfs_trip_updates_feed.pb` (cache 45s, stale 3m, `If-Modified-Since`) e applicato in parallelo in `transitBoardService.ts` sull'area di Roma in modalità live odierna (`applyRomaGtfsRtOverlayToItineraries`), allineando gli orari reali ATAC anche ai capolinea (`seq=1`).
+- **Filtro rapido `Solo preferiti` nello slider treni (`viaggio.tsx`)**: integrato sul bordo sinistro del binario slider (`trainChipsTrackInner`) un pulsante compatto `★` (con conteggio se > 1) visibile quando il giorno e la direzione attivi hanno treni preferenziali. Attivandolo, slider e pulsanti `Treno prima` / `Treno dopo` scorrono esclusivamente tra i treni preferenziali di quel frangente, passando automaticamente al primo preferenziale utile se il treno attuale non lo è.
+
+### Swipe Azioni, Promemoria, Documenti e Lezioni Manuali
+- **Swipe progressivo con feedback aptico (`SwipeActionsRow.tsx`, `index.tsx`, `settings.tsx`, `NotesRegistryModal.tsx`)**: introdotto `SwipeActionsRow` con pulsanti circolari a comparsa progressiva, full-swipe con allungamento dell'azione primaria e aptico tramite `expo-haptics`, auto-chiusura dopo 4s e reset al cambio giorno/tab. Applicato a:
+  - Card lezioni in `Orari` (`index.tsx`): `⋯` (Presenza / Esclusione) per tutte le lezioni, più Matita e Cestino per le manuali (rimossa l'azione di modifica dal badge `Manuale` e bloccato il pager giorni durante lo swipe sulla card).
+  - Registro presenze e modale `Documenti e link` in `settings.tsx` (Modifica + Elimina).
+  - Registro promemoria in `NotesRegistryModal.tsx` (Completa, Modifica, Elimina).
+- **Fix sollevamento long-press `ContextMenu` (`CardContextMenu.tsx`, `NoteItemContextMenu.tsx`, `DocumentContextMenu.tsx`, `NotesRegistryModal.tsx`, `settings.tsx`)**: applicati `clipShape` e `contentShape(..., 'contextMenuPreview')` con il raggio arrotondato della card e sfondo opaco `#1c1c1e` su card promemoria e documenti/link, eliminando il distacco visivo tra contenuto interno e bordo esterno durante la pressione prolungata.
+- **Registro Promemoria e Nuova Nota (`NotesRegistryModal.tsx`, `NoteEditModal.tsx`, `StudICIAlarmsModule.swift`)**: rimossa la pill filtro `Promemoria` (restano `Tutte`, `Lezioni`, `Giorni`) con indicatore avviso compatto inline nelle card; in `NoteEditModal.tsx` introdotti `SegmentedControl` (`Lezione` / `Giorno intero`), slider giorni allineato a `Orari` (`LUN–VEN` per lezioni, `LUN–DOM` per giorno intero), lista lezioni del giorno con selezione dedicata e `presentCalendarDatePicker` nativo iOS (`UICalendarView` in popover ancorato alla pillola data) che disabilita e opacizza i giorni in cui la materia selezionata non si svolge.
+- **Restyling Nuova / Modifica lezione (`ManualEventModal.tsx`)**: unificati gli orari `Inizio` → `Fine` con durata compatta (`Xh`) e preset rapidi in una singola riga scorrevole nella stessa card, aggiornata la sezione `RIPETIZIONE` con indicatori circolari a destra e risolta la chiusura errata che faceva sbordare la sezione `LEZIONI PROGRAMMATE` (ora sezione separata con card arrotondate e barra colore materia).
+- **Modale Dettagli documenti/link e Dati studente (`settings.tsx`, `NativeSheetModal.tsx`)**: applicato il colore tema al `SegmentedControl` in `Dettagli` e `Nuovi elementi`, aggiornato il pulsante `Elimina elemento` a `NativeActionButton` rosso arrotondato, risolto il blocco del tasto `X` (`xmark`) e aggiunta la chiusura nativa (`dismissRef`) dopo la conferma di eliminazione. Rimosso il pulsante testuale `"Modifica"` dall'intestazione `DATI STUDENTE` (modifica accessibile via long-press su Matricola/Email).
+
 ## 3.0.4
 
 [Aggiornamento obbligatorio]
