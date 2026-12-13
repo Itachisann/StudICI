@@ -88,7 +88,15 @@ jobs:
           '
 
       - name: Prebuild iOS native project
-        run: npx expo prebuild --platform ios --clean
+        run: |
+          npx expo prebuild --platform ios --clean
+          if ! ls -d ios/*.xcworkspace >/dev/null 2>&1; then
+            echo "Workspace mancante dopo expo prebuild: eseguo pod install..."
+            cd ios
+            pod install || pod install --repo-update
+            cd ..
+          fi
+          ls -d ios/*.xcworkspace
 
       - name: Build unsigned IPA
         env:
