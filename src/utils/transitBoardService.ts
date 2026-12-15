@@ -572,7 +572,11 @@ export function calculateRealWalkMinutes(
     distanceMeters = straightMeters * detourFactor;
   }
 
-  if (distanceMeters < 35) {
+  if (distanceMeters < 20) {
+    return { minutes: 0, distanceMeters: Math.round(distanceMeters) };
+  }
+
+  if (distanceMeters < 45) {
     return { minutes: 1, distanceMeters: Math.round(distanceMeters) };
   }
 
@@ -1567,46 +1571,63 @@ export function findOptimalTransitDeparture(
     );
     const candidates = immediateWindow.length > 0 ? immediateWindow : sortedPool.slice(0, 4);
 
+    const minCandidateArr = candidates.reduce((minA, d) => {
+      const a = getDestArrMins(d);
+      return a > 0 && a < minA ? a : minA;
+    }, Infinity);
+
+    // Punteggio composito bilanciato (più basso = migliore):
+    // - 1.00 * (arrivo finale inclusi tratti a piedi - miglior arrivo): privilegia chi fa arrivare prima a destinazione;
+    // - 0.65 * durata totale porta-a-porta (walkBefore + bordo + eventuali cambi + walkAfter): privilegia il tragitto più rapido;
+    // - 0.25 * camminata totale a piedi: premia la minor camminata a parità/quasi parità di tempi, senza mai far perdere
+    //   una corsa sensibilmente più rapida o che fa arrivare molto prima;
+    // - 2.00 * numero cambi: leggera preferenza per le corse dirette a parità di tempi.
+    const computeEfficiencyScore = (d: TransitDepartureItem): number => {
+      const arr = getDestArrMins(d);
+      const arrOffset = arr > 0 && Number.isFinite(minCandidateArr) ? Math.max(0, arr - minCandidateArr) : 0;
+      const door = getDoorToDoorMins(d);
+      const walk = Math.max(d.walkingMinutes || 0, getWalkTotal(d));
+      const transfers = Math.max(0, d.transfersCount || 0);
+      return arrOffset * 1.0 + door * 0.65 + walk * 0.25 + transfers * 2.0;
+    };
+
     const pickMoreEfficient = (
       best: TransitDepartureItem,
       curr: TransitDepartureItem
     ): TransitDepartureItem => {
-      const bArr = getDestArrMins(best);
-      const cArr = getDestArrMins(curr);
-      const bWalk = getWalkTotal(best);
-      const cWalk = getWalkTotal(curr);
-      const walkDiff = cWalk - bWalk; // negativo se curr ha una camminata a piedi inferiore
-
-      // Criterio 1: MINOR TEMPO A PIEDI.
-      // Se entrambe le opzioni arrivano entro una finestra ravvicinata (<= 6 minuti di scarto sull'arrivo finale):
-      // la corsa che garantisce la minore camminata a piedi (almeno 2 minuti di cammino in meno) vince SEMPRE!
-      if (Math.abs(walkDiff) >= 2 && cArr > 0 && bArr > 0 && Math.abs(cArr - bArr) <= 6) {
-        return walkDiff < 0 ? curr : best;
+      const bScore = computeEfficiencyScore(best);
+      const cScore = computeEfficiencyScore(curr);
+      if (Math.abs(cScore - bScore) >= 0.05) {
+        return cScore < bScore ? curr : best;
       }
 
-      // Criterio 2: Arrivo a destinazione (se differisce di oltre 6 minuti o con camminata simile, vince chi arriva prima)
-      if (cArr > 0 && bArr > 0 && Math.abs(cArr - bArr) >= 2) {
+      // Tie-breaker 1: Arrivo prima a destinazione (inclusi tratti a piedi)
+      const bArr = getDestArrMins(best);
+      const cArr = getDestArrMins(curr);
+      if (cArr > 0 && bArr > 0 && cArr !== bArr) {
         return cArr < bArr ? curr : best;
       }
 
-      // Criterio 3: A parità di arrivo (differenza <= 1 min), vicinanza fermata / minore camminata
-      if (Math.abs(walkDiff) >= 2) {
-        return walkDiff < 0 ? curr : best;
-      }
-
-      // Criterio 4: Minore durata porta-a-porta complessiva (piedi + bordo + piedi)
+      // Tie-breaker 2: Minore durata totale porta-a-porta (tutti i tratti a piedi inclusi)
       const bDoor = getDoorToDoorMins(best);
       const cDoor = getDoorToDoorMins(curr);
       if (cDoor !== bDoor) {
         return cDoor < bDoor ? curr : best;
       }
 
-      // Criterio 5: Corsa diretta (meno cambi)
+      // Tie-breaker 3: Minore camminata totale a piedi
+      const bWalk = Math.max(best.walkingMinutes || 0, getWalkTotal(best));
+      const cWalk = Math.max(curr.walkingMinutes || 0, getWalkTotal(curr));
+      if (cWalk !== bWalk) {
+        return cWalk < bWalk ? curr : best;
+      }
+
+      // Tie-breaker 4: Corsa diretta (meno cambi)
       if (curr.transfersCount !== best.transfersCount) {
         return curr.transfersCount < best.transfersCount ? curr : best;
       }
 
-      // Criterio 6: Partenza dall'origine meno anticipata (meno attesa a vuoto)
+      // Tie-breaker 5: Partenza dall'origine meno anticipata (meno attesa a vuoto)
       const bLeave = getLeaveOriginMins(best);
       const cLeave = getLeaveOriginMins(curr);
       if (cLeave !== bLeave) {
@@ -2951,23 +2972,6 @@ export async function getStationTransitBoard(options: {
           walkAfterPolyline.push(...preAfter.polyline);
         }
 
-        // Se l'utente parte dai binari di una stazione reale in andata (non da GPS libero),
-        // calcola sempre il tempo reale a piedi dal binario alla fermata di salita del mezzo/metro,
-        // garantendo una stima realistica minima per uscita banchina/sottopassaggio anche dentro l'hub stazione.
-        const isOriginRailwayStation =
-          direction === 'to_campus' &&
-          Boolean(stationName) &&
-          !stationName.toLowerCase().includes('mia posizione');
-        const isAtOriginStationHub =
-          isOriginRailwayStation &&
-          isStopInsideStationHub(
-            originCoords,
-            fromStopCoords,
-            stationName,
-            primaryLeg.from?.name || ''
-          );
-        const effectiveOriginCoords = originCoords;
-
         // Calcolo verificato della camminata reale (rete pedonale urbana reale senza deviazioni da cortili chiusi)
         const realWalkBefore = calculateRealWalkMinutes(
           originCoords,
@@ -2976,32 +2980,18 @@ export async function getStationTransitBoard(options: {
         );
         const realWalkAfter = calculateRealWalkMinutes(toStopCoords, finalDestCoords, walkAfterPolyline);
 
+        // Tempo reale a piedi dal binario/stazione alla fermata di salita (senza alcun minimo fisso standard):
+        // se la fermata è adiacente (< 20m) vale 0 min, altrimenti usa la distanza pedonale reale per quella stazione.
         const walkBeforeSec = walkBeforeLegs.reduce(
           (acc, l) => acc + (typeof l.duration === 'number' ? l.duration : 0),
           0
         );
         const apiBeforeMin = Math.round(walkBeforeSec / 60);
-        const rawWalkBeforeMinutes = preBefore
+        const walkBeforeMinutes = preBefore
           ? preBefore.minutes
           : apiBeforeMin > 0 && Math.abs(apiBeforeMin - realWalkBefore.minutes) <= 1
             ? apiBeforeMin
             : realWalkBefore.minutes;
-
-        let walkBeforeMinutes = rawWalkBeforeMinutes;
-        if (isOriginRailwayStation) {
-          const stLow = stationName.toLowerCase();
-          const isMajorRailHub =
-            stLow.includes('termini') ||
-            stLow.includes('tiburtina') ||
-            stLow.includes('ostiense') ||
-            stLow.includes('trastevere');
-          const minPlatformWalk = isAtOriginStationHub
-            ? isMajorRailHub && (mode === 'metro' || realWalkBefore.distanceMeters >= 80)
-              ? 3
-              : 2
-            : 1;
-          walkBeforeMinutes = Math.max(minPlatformWalk, rawWalkBeforeMinutes);
-        }
 
         // 2) Raccolta avvisi attivi su tutte le tratte (inclusi cantieri/deviazioni/traffico)
         const alertMsgs: string[] = [];
@@ -3541,7 +3531,7 @@ export async function getStationTransitBoard(options: {
             transfersCount: transitLegs.length - 1,
             transferSummary: !isDirect ? transferSummaryStr : undefined,
             legs: !isDirect ? transferLegDetails : undefined,
-            initialOriginCoords: effectiveOriginCoords,
+            initialOriginCoords: originCoords,
             fromStopCoords,
             toStopCoords,
             finalDestCoords,

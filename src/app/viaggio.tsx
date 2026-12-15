@@ -117,6 +117,7 @@ import {
   saveCommuterConfig,
   subscribeToCommuterChanges,
 } from "../utils/commuterStorage";
+import { getCachedStationParkingWalkMinutesSync } from "../utils/drivingRouter";
 import {
   doesPreferredTrainMatchLiveTrain,
   findMatchingPreferredTrain,
@@ -3111,7 +3112,14 @@ export default function ViaggioScreen() {
           effConfig?.carLeg?.enabled
             ? (effConfig.carLeg.parkingBufferMinutes ?? 7)
             : 0;
-        const returnCarWalkBuf = effConfig?.carLeg?.enabled ? 3 : 0;
+        const returnCarWalkBuf = effConfig?.carLeg?.enabled
+          ? getCachedStationParkingWalkMinutesSync(
+              effConfig.departureStation.shortName ||
+                effConfig.departureStation.name ||
+                "",
+              enrichedTarget.platformActual || enrichedTarget.platformPlanned,
+            )
+          : 0;
 
         const updatedLegs = itinerary.legs.map((leg, lIdx) => {
           if (leg.type === "train") {

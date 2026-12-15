@@ -29,7 +29,12 @@ import { getDateForDayIndex } from './attendance';
 import { resolveClassroom, formatSapienzaAddress } from './classroomLocations';
 import { getOptimalRomeTransit } from './transitRouter';
 import { getStationTransitBoard, TransitBoardResult } from './transitBoardService';
-import { calculateDrivingEstimate, getStationNavigationQuery } from './drivingRouter';
+import {
+  calculateDrivingEstimate,
+  getCachedStationParkingWalkMinutesSync,
+  getStationNavigationQuery,
+  resolveStationParkingWalkMinutes,
+} from './drivingRouter';
 import {
   doesPreferredTrainMatchLiveTrain,
   getPreferredTrainsForDayDirection,
@@ -699,12 +704,21 @@ async function computeOutboundItinerary(
   }
 
   // Tragitto auto preliminare per verificare raggiungibilità dei treni (poi ricalcolato sull'orario esatto del treno scelto)
+  const depStationLabel =
+    config.departureStation.shortName || config.departureStation.name || '';
+  const cachedOutboundParkWalk = carEnabled
+    ? getCachedStationParkingWalkMinutesSync(depStationLabel)
+    : 0;
+  // Riscalda in background il calcolo reale binario <-> parcheggio per questa stazione
+  if (carEnabled && depStationLabel) {
+    void resolveStationParkingWalkMinutes(depStationLabel);
+  }
   const parkDuration =
     typeof config.carLeg.parkingBufferMinutes === 'number'
       ? Math.max(0, config.carLeg.parkingBufferMinutes)
       : carEnabled
-        ? 7
-        : 10;
+        ? cachedOutboundParkWalk
+        : 0;
   let carTrafficBaseline = carEnabled
     ? Math.max(1, Math.round(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24))
     : 0;
@@ -2307,29 +2321,43 @@ async function computeReturnItinerary(
   const stationArrivalStr = minutesToTime(stationArrivalMins);
 
   const carEnabled = config.carLeg.enabled;
-  const carWalkBuffer = carEnabled ? 3 : 0; // recupero auto dal parcheggio (3 min dall'arrivo del treno alla partenza in auto)
+  const returnDepStationLabel =
+    config.departureStation.shortName || config.departureStation.name || '';
 
   const dayReturnPrefs = forcedPreferredTrain
     ? [forcedPreferredTrain]
     : getPreferredTrainsForDayDirection(config, 'return', targetDate);
 
-  const optimalTrainResult = await findOptimalCommuterTrain({
-    direction: 'return',
-    departureStation: config.arrivalStation, // da Roma Tiburtina
-    arrivalStation: config.departureStation, // verso Orte
-    targetTimeStr: stationArrivalStr,
-    targetDate,
-    trainOffset: selectedTrainOffset,
-    selectedTrainNumber,
-    forceRefresh,
-    minDepartureMins: isToday ? stationArrivalMins : undefined,
-    ignoreCurrentTime,
-    includeIntercity: config.includeIntercity ?? false,
-    preferredTrain: forcedPreferredTrain,
-    preferredTrainsForDay: forcedPreferredTrain ? undefined : dayReturnPrefs,
-    filterPreferredByTargetWindow: Boolean(targetLecture && isExplicitClass),
-    scheduledOnly: fastCalendarMode && ignoreCurrentTime,
-  });
+  const [optimalTrainResult, stationParkingWalkEst] = await Promise.all([
+    findOptimalCommuterTrain({
+      direction: 'return',
+      departureStation: config.arrivalStation, // da Roma Tiburtina
+      arrivalStation: config.departureStation, // verso Orte
+      targetTimeStr: stationArrivalStr,
+      targetDate,
+      trainOffset: selectedTrainOffset,
+      selectedTrainNumber,
+      forceRefresh,
+      minDepartureMins: isToday ? stationArrivalMins : undefined,
+      ignoreCurrentTime,
+      includeIntercity: config.includeIntercity ?? false,
+      preferredTrain: forcedPreferredTrain,
+      preferredTrainsForDay: forcedPreferredTrain ? undefined : dayReturnPrefs,
+      filterPreferredByTargetWindow: Boolean(targetLecture && isExplicitClass),
+      scheduledOnly: fastCalendarMode && ignoreCurrentTime,
+    }),
+    carEnabled && returnDepStationLabel
+      ? resolveStationParkingWalkMinutes(returnDepStationLabel)
+      : Promise.resolve({
+          minutes: 0,
+          distanceMeters: 0,
+          source: 'none' as const,
+          updatedAt: Date.now(),
+        }),
+  ]);
+
+  // Tempo reale a piedi dal binario al parcheggio di questa specifica stazione (0 se adiacente o assente, mai 3 min fissi)
+  const carWalkBuffer = carEnabled ? stationParkingWalkEst.minutes : 0;
 
   let { train, availableTrains, selectedIndex } = optimalTrainResult;
   let prefetchedReturnBoard: TransitBoardResult | undefined;
@@ -2379,7 +2407,22 @@ async function computeReturnItinerary(
     config.departureStation.shortName || config.departureStation.name || '',
     isToday
   );
-  const effectiveCarWalkBuffer = carEnabled ? carWalkBuffer + rfiReturnArrCompMins : 0;
+  // Se conosciamo il binario specifico del treno (es. Binario 3), raffina il percorso pedonale
+  // reale proprio da quel binario (via OSRM sottopassaggio/scale) fino al parcheggio della stazione
+  const resolvedReturnPlatform = train.platformActual || train.platformPlanned;
+  let resolvedReturnParkWalkMins = carEnabled ? stationParkingWalkEst.minutes : 0;
+  if (carEnabled && returnDepStationLabel && resolvedReturnPlatform) {
+    try {
+      const platEst = await resolveStationParkingWalkMinutes(
+        returnDepStationLabel,
+        resolvedReturnPlatform
+      );
+      resolvedReturnParkWalkMins = platEst.minutes;
+    } catch {}
+  }
+  const effectiveCarWalkBuffer = carEnabled
+    ? resolvedReturnParkWalkMins + rfiReturnArrCompMins
+    : 0;
 
   // Ora che il treno di ritorno selezionato è noto, avvia in parallelo con i mezzi urbani
   // la stima Apple MapKit impostando GIORNO (targetDate, o +1 se arriva dopo mezzanotte) e ORA ESATTA di arrivo in stazione

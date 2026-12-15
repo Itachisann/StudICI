@@ -5,6 +5,14 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.8
+
+### Mezzi Urbani e Percorsi Pedonali in Stazione
+- **Ranking mezzi consigliati bilanciato (`transitBoardService.ts`)**: sostituito in `pickMoreEfficient` il veto rigido sulla camminata con `computeEfficiencyScore`, che bilancia arrivo prima a destinazione (`1.0×`), durata totale porta-a-porta inclusi tutti i tratti a piedi (`0.65×`), camminata totale (`0.25×`) e cambi (`2.0×`), privilegiando la corsa che fa arrivare prima nel minor tempo complessivo senza trascurare la camminata a parità di tempi.
+- **Calcolo pedonale reale per stazione e binario (`drivingRouter.ts`, `commuterOptimizer.ts`, `transitBoardService.ts`, `viaggio.tsx`)**:
+  - Aggiunti `resolveStationParkingWalkMinutes` e `getCachedStationParkingWalkMinutesSync` (`drivingRouter.ts`, cache 30 giorni `@studici_station_parking_walk_v3`) che recuperano la geometria OSM reale della stazione tramite `api.openstreetmap.org/api/0.6/map.json` (con fallback Overpass): marciapiedi `railway=platform` con `ref`, sottopassaggi/scale (`tunnel=yes`, `highway=steps`) e parcheggio pubblico più vicino (`amenity=parking`). Quando ViaggiaTreno fornisce il binario del treno (`platformActual` / `platformPlanned`), il percorso pedonale reale viene calcolato direttamente da quel binario su OSRM foot (+35s per discesa/rampe in presenza di sottopassaggi o binari intermedi), restituendo `0 min` se il parcheggio è adiacente (`< 20m`) o assente e sostituendo i `3 min` fissi al ritorno (`commuterOptimizer.ts`, `viaggio.tsx`).
+  - Rimosso il minimo fisso `minPlatformWalk` (`3 / 2 / 1 min`) in `transitBoardService.ts` alla partenza dalle stazioni ferroviarie e aggiornato `calculateRealWalkMinutes` per restituire `0 min` sotto i `20m`, usando esclusivamente il tempo pedonale reale tra binario/stazione e fermata.
+
 ## 3.0.7
 
 [Aggiornamento obbligatorio]

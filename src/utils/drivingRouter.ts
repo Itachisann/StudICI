@@ -3829,3 +3829,652 @@ export async function searchPlaces(
 
   return results;
 }
+
+export interface StationPlatformNode {
+  ref: string;
+  lat: number;
+  lon: number;
+}
+
+export interface StationParkingWalkEstimate {
+  minutes: number;
+  distanceMeters: number;
+  source: "osm_parking" | "none";
+  updatedAt: number;
+  platformRef?: string;
+}
+
+interface CachedStationGeometry {
+  platforms: StationPlatformNode[];
+  hasUnderpassOrSteps: boolean;
+  nearestParking: { lat: number; lon: number; name?: string } | null;
+  walkByPlatform: Record<string, { minutes: number; distanceMeters: number }>;
+  defaultWalkMinutes: number;
+  defaultDistanceMeters: number;
+  updatedAt: number;
+}
+
+const STATION_PARKING_WALK_CACHE_KEY = "@studici_station_parking_walk_v3";
+const STATION_PARKING_WALK_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 giorni
+const stationGeometryCache = new Map<string, CachedStationGeometry>();
+const stationGeometryInFlight = new Map<
+  string,
+  Promise<CachedStationGeometry | null>
+>();
+const stationPlatformRouteInFlight = new Map<
+  string,
+  Promise<{ minutes: number; distanceMeters: number }>
+>();
+let stationParkingWalkLoaded = false;
+
+function normalizeStationParkingKey(stationName: string): string {
+  return (stationName || "")
+    .toLowerCase()
+    .replace(/\bstazione\b/g, "")
+    .replace(/\bdi\b/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function normalizePlatformToken(platform?: string): string {
+  return (platform || "")
+    .toUpperCase()
+    .replace(/\bBIN(ARIO)?\.?\b/g, "")
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+function matchPlatformNode(
+  platforms: StationPlatformNode[],
+  platformNumber?: string,
+): StationPlatformNode | null {
+  const target = normalizePlatformToken(platformNumber);
+  if (!target || platforms.length === 0) return null;
+
+  for (const p of platforms) {
+    const tokens = (p.ref || "")
+      .toUpperCase()
+      .split(/[;,/\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.includes(target)) {
+      return p;
+    }
+  }
+  // Fallback numerico (es. "3" su "3T" o "3 Nord")
+  const digits = target.replace(/\D/g, "");
+  if (digits) {
+    for (const p of platforms) {
+      const tokens = (p.ref || "")
+        .toUpperCase()
+        .split(/[;,/\s]+/)
+        .map((t) => t.replace(/\D/g, ""))
+        .filter(Boolean);
+      if (tokens.includes(digits)) {
+        return p;
+      }
+    }
+  }
+  return null;
+}
+
+async function ensureStationParkingWalkCacheLoaded(): Promise<void> {
+  if (stationParkingWalkLoaded) return;
+  stationParkingWalkLoaded = true;
+  try {
+    const raw = await AsyncStorage.getItem(STATION_PARKING_WALK_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, CachedStationGeometry>;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(parsed || {})) {
+      if (
+        v &&
+        typeof v.updatedAt === "number" &&
+        now - v.updatedAt < STATION_PARKING_WALK_TTL_MS
+      ) {
+        stationGeometryCache.set(k, v);
+      }
+    }
+  } catch {}
+}
+
+async function persistStationParkingWalkCache(): Promise<void> {
+  try {
+    const obj: Record<string, CachedStationGeometry> = {};
+    for (const [k, v] of Array.from(stationGeometryCache.entries()).slice(-25)) {
+      obj[k] = v;
+    }
+    await AsyncStorage.setItem(
+      STATION_PARKING_WALK_CACHE_KEY,
+      JSON.stringify(obj),
+    );
+  } catch {}
+}
+
+async function computeFootRouteWithPassage(
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+  needsUnderpassOrSteps: boolean,
+): Promise<{ minutes: number; distanceMeters: number }> {
+  const straightMeters =
+    haversineDistanceKm(from.lat, from.lon, to.lat, to.lon) * 1000;
+  let walkMeters = Math.round(
+    straightMeters * (needsUnderpassOrSteps ? 1.38 : 1.25),
+  );
+  let walkSeconds = Math.round((walkMeters / 75) * 60);
+
+  if (straightMeters >= 15) {
+    try {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), 3000);
+      try {
+        const osrmUrl = `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${from.lon},${from.lat};${to.lon},${to.lat}?overview=false`;
+        const res = await fetch(osrmUrl, {
+          signal: ctrl.signal,
+          headers: { "User-Agent": "StudICI-App/3.0 (Sapienza Commuter)" },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const route = data?.routes?.[0];
+          if (
+            route &&
+            typeof route.distance === "number" &&
+            typeof route.duration === "number" &&
+            route.distance >= 0 &&
+            route.distance <= 1200
+          ) {
+            walkMeters = Math.round(route.distance);
+            walkSeconds = Math.round(route.duration);
+          }
+        }
+      } finally {
+        clearTimeout(tId);
+      }
+    } catch {}
+  }
+
+  // Se la stazione ha sottopassaggio/scale (es. binario intermedio > 1 o tunnel pedonale OSM),
+  // aggiunge un margine realistico di 35s per discesa carrozza + rampe scale/sottopasso
+  const passageExtraSec =
+    needsUnderpassOrSteps && walkMeters >= 20 ? 35 : 0;
+  const totalSec = walkSeconds + passageExtraSec;
+  const minutes =
+    walkMeters < 20
+      ? 0
+      : Math.max(1, Math.min(12, Math.round(totalSec / 60)));
+
+  return { minutes, distanceMeters: walkMeters };
+}
+
+/**
+ * Lettura sincrona dalla cache in memoria del tempo reale a piedi (binario <-> parcheggio)
+ * per la stazione (e opzionalmente il binario specifico) indicati.
+ */
+export function getCachedStationParkingWalkMinutesSync(
+  stationName: string,
+  platformNumber?: string,
+): number {
+  const key = normalizeStationParkingKey(stationName);
+  if (!key) return 0;
+  const cached = stationGeometryCache.get(key);
+  if (
+    cached &&
+    Date.now() - cached.updatedAt < STATION_PARKING_WALK_TTL_MS
+  ) {
+    const platKey = normalizePlatformToken(platformNumber);
+    if (platKey && cached.walkByPlatform?.[platKey]) {
+      return Math.max(0, cached.walkByPlatform[platKey].minutes);
+    }
+    return Math.max(0, cached.defaultWalkMinutes);
+  }
+  return 0;
+}
+
+/**
+ * Scarica i dati OSM della stazione usando l'endpoint core `api.openstreetmap.org/api/0.6/map.json`
+ * (~1-2s, nessuna coda Overpass). Se un grande nodo urbano eccede il limite nodi (HTTP 400),
+ * riprova automaticamente con una bbox più stretta prima dell'eventuale fallback Overpass.
+ */
+async function fetchStationOsmElements(
+  stCoords: { lat: number; lon: number },
+): Promise<{
+  ok: boolean;
+  platforms: StationPlatformNode[];
+  parkingPoints: { lat: number; lon: number; name?: string }[];
+  hasUnderpassOrSteps: boolean;
+}> {
+  const empty = {
+    ok: false,
+    platforms: [] as StationPlatformNode[],
+    parkingPoints: [] as { lat: number; lon: number; name?: string }[],
+    hasUnderpassOrSteps: false,
+  };
+
+  // 1) Core OSM API v0.6 map.json (veloce ~1-2s): prova prima raggio ~320m, poi ~190m se troppo denso
+  const bboxRadii: [number, number][] = [
+    [0.0026, 0.0034],
+    [0.0016, 0.0022],
+  ];
+
+  for (const [dLat, dLon] of bboxRadii) {
+    const s = (stCoords.lat - dLat).toFixed(5);
+    const w = (stCoords.lon - dLon).toFixed(5);
+    const n = (stCoords.lat + dLat).toFixed(5);
+    const e = (stCoords.lon + dLon).toFixed(5);
+    const ctrl = new AbortController();
+    const tId = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(
+        `https://api.openstreetmap.org/api/0.6/map.json?bbox=${w},${s},${e},${n}`,
+        {
+          signal: ctrl.signal,
+          headers: { "User-Agent": "StudICI-App/3.0 (Sapienza Commuter)" },
+        },
+      );
+      if (res.status === 400) {
+        // Bbox troppo densa (es. centro metropolitano): prova il raggio più stretto
+        continue;
+      }
+      if (!res.ok) break;
+      const data = await res.json();
+      const elements: any[] = Array.isArray(data?.elements) ? data.elements : [];
+
+      const nodeCoords = new Map<number, { lat: number; lon: number }>();
+      for (const el of elements) {
+        if (
+          el.type === "node" &&
+          typeof el.id === "number" &&
+          typeof el.lat === "number" &&
+          typeof el.lon === "number"
+        ) {
+          nodeCoords.set(el.id, { lat: el.lat, lon: el.lon });
+        }
+      }
+
+      const getElementCenter = (el: any): { lat: number; lon: number } | null => {
+        if (typeof el.lat === "number" && typeof el.lon === "number") {
+          return { lat: el.lat, lon: el.lon };
+        }
+        if (Array.isArray(el.nodes) && el.nodes.length > 0) {
+          let sumLat = 0;
+          let sumLon = 0;
+          let count = 0;
+          for (const nid of el.nodes) {
+            const pt = nodeCoords.get(nid);
+            if (pt) {
+              sumLat += pt.lat;
+              sumLon += pt.lon;
+              count++;
+            }
+          }
+          if (count > 0) {
+            return { lat: sumLat / count, lon: sumLon / count };
+          }
+        }
+        return null;
+      };
+
+      const platforms: StationPlatformNode[] = [];
+      const parkingPoints: { lat: number; lon: number; name?: string }[] = [];
+      let hasUnderpassOrSteps = false;
+
+      for (const el of elements) {
+        const tags = el.tags;
+        if (!tags) continue;
+
+        if (tags.railway === "platform" && el.type === "way") {
+          const center = getElementCenter(el);
+          if (center) {
+            platforms.push({
+              ref: String(tags.ref || tags.name || "").trim(),
+              lat: center.lat,
+              lon: center.lon,
+            });
+          }
+        } else if (
+          tags.amenity === "parking" &&
+          tags.access !== "private" &&
+          tags.access !== "no"
+        ) {
+          const center = getElementCenter(el);
+          if (center) {
+            parkingPoints.push({
+              lat: center.lat,
+              lon: center.lon,
+              name: tags.name,
+            });
+          }
+        } else if (
+          tags.highway === "steps" ||
+          (tags.tunnel === "yes" &&
+            (tags.highway === "footway" ||
+              tags.highway === "pedestrian" ||
+              tags.highway === "steps"))
+        ) {
+          const center = getElementCenter(el);
+          if (center) {
+            const distFromSt =
+              haversineDistanceKm(
+                stCoords.lat,
+                stCoords.lon,
+                center.lat,
+                center.lon,
+              ) * 1000;
+            if (distFromSt <= 180) {
+              hasUnderpassOrSteps = true;
+            }
+          }
+        }
+      }
+
+      return { ok: true, platforms, parkingPoints, hasUnderpassOrSteps };
+    } catch {
+      break;
+    } finally {
+      clearTimeout(tId);
+    }
+  }
+
+  // 2) Fallback secondario: Overpass API
+  try {
+    const dLat = 0.0032;
+    const dLon = 0.0042;
+    const s = (stCoords.lat - dLat).toFixed(5);
+    const w = (stCoords.lon - dLon).toFixed(5);
+    const n = (stCoords.lat + dLat).toFixed(5);
+    const e = (stCoords.lon + dLon).toFixed(5);
+    const overpassQuery = `[out:json][timeout:10];(way["railway"="platform"](${s},${w},${n},${e});way["highway"="steps"](${s},${w},${n},${e});node["amenity"="parking"]["access"!="private"](${s},${w},${n},${e});way["amenity"="parking"]["access"!="private"](${s},${w},${n},${e}););out center 40;`;
+    const ctrl = new AbortController();
+    const tId = setTimeout(() => ctrl.abort(), 10000);
+    try {
+      const res = await fetch(
+        `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(overpassQuery)}`,
+        {
+          signal: ctrl.signal,
+          headers: { "User-Agent": "StudICI-App/3.0 (Sapienza Commuter)" },
+        },
+      );
+      if (!res.ok) return empty;
+      const data = await res.json();
+      const elements: any[] = Array.isArray(data?.elements) ? data.elements : [];
+      const platforms: StationPlatformNode[] = [];
+      const parkingPoints: { lat: number; lon: number; name?: string }[] = [];
+      let hasUnderpassOrSteps = false;
+
+      for (const el of elements) {
+        const pLat =
+          typeof el.lat === "number"
+            ? el.lat
+            : typeof el.center?.lat === "number"
+              ? el.center.lat
+              : NaN;
+        const pLon =
+          typeof el.lon === "number"
+            ? el.lon
+            : typeof el.center?.lon === "number"
+              ? el.center.lon
+              : NaN;
+        if (!Number.isFinite(pLat) || !Number.isFinite(pLon)) continue;
+
+        if (el.tags?.railway === "platform") {
+          platforms.push({
+            ref: String(el.tags?.ref || el.tags?.name || "").trim(),
+            lat: pLat,
+            lon: pLon,
+          });
+        } else if (el.tags?.amenity === "parking") {
+          parkingPoints.push({
+            lat: pLat,
+            lon: pLon,
+            name: el.tags?.name,
+          });
+        } else if (el.tags?.highway === "steps") {
+          const distFromSt =
+            haversineDistanceKm(stCoords.lat, stCoords.lon, pLat, pLon) * 1000;
+          if (distFromSt <= 180) hasUnderpassOrSteps = true;
+        }
+      }
+      return { ok: true, platforms, parkingPoints, hasUnderpassOrSteps };
+    } finally {
+      clearTimeout(tId);
+    }
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Carica e salva (30 giorni) la geometria reale OSM della stazione:
+ * binari con `ref`, presenza sottopassaggi/scale e parcheggio pubblico più vicino.
+ */
+async function fetchAndCacheStationGeometry(
+  key: string,
+  _stationName: string,
+  stCoords: { lat: number; lon: number },
+): Promise<CachedStationGeometry | null> {
+  const inFlight = stationGeometryInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const task = (async (): Promise<CachedStationGeometry | null> => {
+    try {
+      const osm = await fetchStationOsmElements(stCoords);
+      if (!osm.ok) return null;
+
+      const { platforms, parkingPoints, hasUnderpassOrSteps } = osm;
+
+      // Baricentro dei binari (se presenti) per misurare il parcheggio più vicino ai binari
+      const avgPlatform =
+        platforms.length > 0
+          ? {
+              lat:
+                platforms.reduce((sum, p) => sum + p.lat, 0) / platforms.length,
+              lon:
+                platforms.reduce((sum, p) => sum + p.lon, 0) / platforms.length,
+            }
+          : stCoords;
+
+      let nearestParking: { lat: number; lon: number; name?: string } | null =
+        null;
+      let minParkDist = Infinity;
+      for (const pk of parkingPoints) {
+        const d =
+          haversineDistanceKm(avgPlatform.lat, avgPlatform.lon, pk.lat, pk.lon) *
+          1000;
+        if (d < minParkDist) {
+          minParkDist = d;
+          nearestParking = pk;
+        }
+      }
+
+      if (!nearestParking) {
+        const emptyGeo: CachedStationGeometry = {
+          platforms,
+          hasUnderpassOrSteps,
+          nearestParking: null,
+          walkByPlatform: {},
+          defaultWalkMinutes: 0,
+          defaultDistanceMeters: 0,
+          updatedAt: Date.now(),
+        };
+        stationGeometryCache.set(key, emptyGeo);
+        void persistStationParkingWalkCache();
+        return emptyGeo;
+      }
+
+      const defaultWalk = await computeFootRouteWithPassage(
+        avgPlatform,
+        nearestParking,
+        hasUnderpassOrSteps || platforms.length >= 2,
+      );
+
+      const geo: CachedStationGeometry = {
+        platforms,
+        hasUnderpassOrSteps: hasUnderpassOrSteps || platforms.length >= 2,
+        nearestParking,
+        walkByPlatform: {},
+        defaultWalkMinutes: defaultWalk.minutes,
+        defaultDistanceMeters: defaultWalk.distanceMeters,
+        updatedAt: Date.now(),
+      };
+      stationGeometryCache.set(key, geo);
+      void persistStationParkingWalkCache();
+      return geo;
+    } catch {
+      return null;
+    } finally {
+      stationGeometryInFlight.delete(key);
+    }
+  })();
+
+  stationGeometryInFlight.set(key, task);
+  return task;
+}
+
+/**
+ * Calcola dinamicamente il tempo reale di percorrenza a piedi tra il binario specifico
+ * (se noto, es. Binario 3) o il baricentro binari della stazione e il parcheggio pubblico
+ * più vicino, passando dal percorso pedonale reale OSRM (inclusi sottopassaggi e scale OSM):
+ * - nessun valore fisso standard (es. 3 min);
+ * - se il parcheggio è adiacente (< 20m) o assente -> 0 min;
+ * - se Overpass è lento al primo avvio, non blocca l'UI oltre 2.5s ma completa in background e cacha per 30 giorni.
+ */
+export async function resolveStationParkingWalkMinutes(
+  stationName: string,
+  platformNumber?: string,
+  providedStationCoords?: { lat: number; lon: number },
+): Promise<StationParkingWalkEstimate> {
+  const key = normalizeStationParkingKey(stationName);
+  if (!key) {
+    return {
+      minutes: 0,
+      distanceMeters: 0,
+      source: "none",
+      updatedAt: Date.now(),
+    };
+  }
+
+  await ensureStationParkingWalkCacheLoaded();
+
+  let geo = stationGeometryCache.get(key) || null;
+  if (geo && Date.now() - geo.updatedAt >= STATION_PARKING_WALK_TTL_MS) {
+    geo = null;
+  }
+
+  if (!geo) {
+    const stCoords =
+      providedStationCoords || (await resolveStationCoordinates(stationName));
+    if (!stCoords) {
+      return {
+        minutes: 0,
+        distanceMeters: 0,
+        source: "none",
+        updatedAt: Date.now(),
+      };
+    }
+
+    // Avvia il recupero geometria OSM (map.json ~1.5s, fallback Overpass) e attendi fino a 5.5s
+    // così già al primo caricamento il percorso reale binario -> parcheggio è pronto
+    const geoPromise = fetchAndCacheStationGeometry(key, stationName, stCoords);
+    geo = await Promise.race([
+      geoPromise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5500)),
+    ]);
+
+    // Se Overpass non ha ancora risposto entro 2.5s, usa subito fallback rapido Photon + OSRM
+    // (senza sovrascrivere la cache, che verrà popolata da Overpass appena termina)
+    if (!geo) {
+      try {
+        const pRes = await queryPhotonGeocode(
+          `parcheggio stazione ${stationName}`,
+          2000,
+        );
+        if (pRes) {
+          const straightM =
+            haversineDistanceKm(stCoords.lat, stCoords.lon, pRes.lat, pRes.lon) *
+            1000;
+          if (straightM <= 450) {
+            const quickWalk = await computeFootRouteWithPassage(
+              stCoords,
+              { lat: pRes.lat, lon: pRes.lon },
+              true,
+            );
+            return {
+              minutes: quickWalk.minutes,
+              distanceMeters: quickWalk.distanceMeters,
+              source: quickWalk.minutes > 0 ? "osm_parking" : "none",
+              updatedAt: Date.now(),
+            };
+          }
+        }
+      } catch {}
+      return {
+        minutes: 0,
+        distanceMeters: 0,
+        source: "none",
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  if (!geo.nearestParking) {
+    return {
+      minutes: 0,
+      distanceMeters: 0,
+      source: "none",
+      updatedAt: geo.updatedAt,
+    };
+  }
+
+  // Se conosciamo il binario esatto del treno (es. "3"), calcola/leggi il percorso reale DA QUEL BINARIO!
+  const platKey = normalizePlatformToken(platformNumber);
+  if (platKey) {
+    if (geo.walkByPlatform?.[platKey]) {
+      const cachedPlat = geo.walkByPlatform[platKey];
+      return {
+        minutes: cachedPlat.minutes,
+        distanceMeters: cachedPlat.distanceMeters,
+        source: cachedPlat.minutes > 0 ? "osm_parking" : "none",
+        updatedAt: geo.updatedAt,
+        platformRef: platKey,
+      };
+    }
+
+    const matchedPlatform = matchPlatformNode(geo.platforms, platKey);
+    if (matchedPlatform) {
+      const routeKey = `${key}__${platKey}`;
+      let routeTask = stationPlatformRouteInFlight.get(routeKey);
+      if (!routeTask) {
+        const isNotFirstTrack = platKey !== "1" && platKey !== "1TR";
+        const needsPassage = geo.hasUnderpassOrSteps || isNotFirstTrack;
+        routeTask = computeFootRouteWithPassage(
+          matchedPlatform,
+          geo.nearestParking,
+          needsPassage,
+        ).finally(() => {
+          stationPlatformRouteInFlight.delete(routeKey);
+        });
+        stationPlatformRouteInFlight.set(routeKey, routeTask);
+      }
+      const platWalk = await routeTask;
+      geo.walkByPlatform = {
+        ...(geo.walkByPlatform || {}),
+        [platKey]: platWalk,
+      };
+      void persistStationParkingWalkCache();
+      return {
+        minutes: platWalk.minutes,
+        distanceMeters: platWalk.distanceMeters,
+        source: platWalk.minutes > 0 ? "osm_parking" : "none",
+        updatedAt: geo.updatedAt,
+        platformRef: platKey,
+      };
+    }
+  }
+
+  return {
+    minutes: geo.defaultWalkMinutes,
+    distanceMeters: geo.defaultDistanceMeters,
+    source: geo.defaultWalkMinutes > 0 ? "osm_parking" : "none",
+    updatedAt: geo.updatedAt,
+  };
+}
