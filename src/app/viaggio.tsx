@@ -1280,6 +1280,27 @@ export default function ViaggioScreen() {
   const isPreferredFilterActive =
     preferredOnlySlider && preferredAvailableTrains.length > 0;
 
+  const hasPreferredForSlider = preferredAvailableTrains.length > 0;
+  const starToggleTargetWidth = preferredAvailableTrains.length > 1 ? 58 : 47;
+  const starToggleProgress = useSharedValue(hasPreferredForSlider ? 1 : 0);
+
+  useEffect(() => {
+    starToggleProgress.value = withTiming(hasPreferredForSlider ? 1 : 0, {
+      duration: 240,
+      easing: ReanimatedEasing.out(ReanimatedEasing.cubic),
+    });
+  }, [hasPreferredForSlider, starToggleProgress]);
+
+  const starToggleContainerStyle = useAnimatedStyle(() => {
+    const p = starToggleProgress.value;
+    return {
+      width: interpolate(p, [0, 1], [0, starToggleTargetWidth]),
+      opacity: interpolate(p, [0, 0.35, 1], [0, 0.2, 1]),
+      transform: [{ scale: interpolate(p, [0, 1], [0.72, 1]) }],
+      overflow: "hidden",
+    };
+  }, [starToggleTargetWidth]);
+
   const displayedSliderTrains = useMemo(
     () =>
       isPreferredFilterActive
@@ -8965,68 +8986,76 @@ export default function ViaggioScreen() {
                                     isPreferredFilterActive) && (
                                       <View style={styles.trainChipsTrack}>
                                       <View style={styles.trainChipsTrackInner}>
-                                        {preferredAvailableTrains.length > 0 && (
-                                          <>
-                                            <TouchableOpacity
-                                              style={[
-                                                styles.trainSliderStarToggle,
-                                                isPreferredFilterActive &&
-                                                  styles.trainSliderStarToggleActive,
-                                              ]}
-                                              activeOpacity={0.78}
-                                              hitSlop={{
-                                                top: 6,
-                                                bottom: 6,
-                                                left: 4,
-                                                right: 4,
-                                              }}
-                                              accessibilityLabel={
+                                        <Reanimated.View
+                                          style={[
+                                            styles.trainSliderStarAnimatedWrap,
+                                            starToggleContainerStyle,
+                                          ]}
+                                          pointerEvents={
+                                            hasPreferredForSlider
+                                              ? "auto"
+                                              : "none"
+                                          }
+                                        >
+                                          <TouchableOpacity
+                                            style={[
+                                              styles.trainSliderStarToggle,
+                                              isPreferredFilterActive &&
+                                                styles.trainSliderStarToggleActive,
+                                            ]}
+                                            activeOpacity={0.78}
+                                            hitSlop={{
+                                              top: 6,
+                                              bottom: 6,
+                                              left: 4,
+                                              right: 4,
+                                            }}
+                                            accessibilityLabel={
+                                              isPreferredFilterActive
+                                                ? "Mostra tutti i treni"
+                                                : "Mostra solo i treni preferiti"
+                                            }
+                                            onPress={() =>
+                                              handleTogglePreferredOnlySlider(
+                                                !isPreferredFilterActive,
+                                              )
+                                            }
+                                          >
+                                            <Ionicons
+                                              name={
                                                 isPreferredFilterActive
-                                                  ? "Mostra tutti i treni"
-                                                  : "Mostra solo i treni preferiti"
+                                                  ? "star"
+                                                  : "star-outline"
                                               }
-                                              onPress={() =>
-                                                handleTogglePreferredOnlySlider(
-                                                  !isPreferredFilterActive,
-                                                )
-                                              }
-                                            >
-                                              <Ionicons
-                                                name={
-                                                  isPreferredFilterActive
-                                                    ? "star"
-                                                    : "star-outline"
-                                                }
-                                                size={13}
-                                                color={
-                                                  isPreferredFilterActive
-                                                    ? "#fbbf24"
-                                                    : "#94a3b8"
-                                                }
-                                              />
-                                              {preferredAvailableTrains.length >
-                                                1 && (
-                                                <Text
-                                                  style={[
-                                                    styles.trainSliderStarCount,
-                                                    isPreferredFilterActive && {
-                                                      color: "#fde68a",
-                                                    },
-                                                  ]}
-                                                >
-                                                  {
-                                                    preferredAvailableTrains.length
-                                                  }
-                                                </Text>
-                                              )}
-                                            </TouchableOpacity>
-                                            <View
-                                              style={
-                                                styles.trainSliderStarDivider
+                                              size={13}
+                                              color={
+                                                isPreferredFilterActive
+                                                  ? "#fbbf24"
+                                                  : "#94a3b8"
                                               }
                                             />
-                                          </>
-                                        )}
+                                            {preferredAvailableTrains.length >
+                                              1 && (
+                                              <Text
+                                                style={[
+                                                  styles.trainSliderStarCount,
+                                                  isPreferredFilterActive && {
+                                                    color: "#fde68a",
+                                                  },
+                                                ]}
+                                              >
+                                                {
+                                                  preferredAvailableTrains.length
+                                                }
+                                              </Text>
+                                            )}
+                                          </TouchableOpacity>
+                                          <View
+                                            style={
+                                              styles.trainSliderStarDivider
+                                            }
+                                          />
+                                        </Reanimated.View>
                                       <ScrollView
                                         ref={trainChipsScrollRef}
                                         horizontal
@@ -11683,6 +11712,11 @@ const styles = StyleSheet.create({
   trainChipsTrackInner: {
     flexDirection: "row",
     alignItems: "center",
+  },
+  trainSliderStarAnimatedWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 0,
   },
   trainSliderStarToggle: {
     flexDirection: "row",

@@ -5,6 +5,16 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.7
+
+[Aggiornamento obbligatorio]
+
+### Treni, Viaggio e Consiglio Smart
+- **Compensazione automatica arrivo anticipato RFI sull'azione successiva (`commuter.ts`, `trenitaliaApi.ts`, `commuterOptimizer.ts`)**: aggiunti su `LiveTrainInfo` i campi `isDestinationTerminus` e `arrivedEarlyByMinutes` e introdotto `computeRfiEarlyArrivalCompensationMinutes` sui treni arrivati oggi: aggiunge `+2 min` sui capolinea e sui grandi nodi ferroviari con piazzali lunghi (Termini, Tiburtina, Ostiense, Orte, ecc.) e compensa fino a `+2 min` sulle fermate intermedie solo quando `arrivoReale` risulta in anticipo rispetto al programmato. L'orario di arrivo sulla card treno resta invariato, mentre la compensazione si applica al buffer camminata verso l'auto al ritorno (inclusa stima MapKit e arrivo a casa) e al `minDepartureTime` dei mezzi urbani all'andata.
+- **Auto-rimozione avviso cambio orario ferroviario (`trenitaliaApi.ts`)**: in `getRailTimetableChangeNotice` l'avviso dopo il cambio orario (estivo 2ª domenica di Giugno / invernale 2ª domenica di Dicembre) scompare automaticamente appena i treni del nuovo orario sono regolarmente caricati (`availableTrainsCount > 5`), restando visibile solo in caso di feed temporaneamente ridotti (`<= 5`) o alla vigilia prima del cambio.
+- **Consiglio treno smart al rientro solo con guadagno netto (`commuterOptimizer.ts`, `CommuterConfigModal.tsx`)**: in `calculateReturnItinerary` il rientro smart viene proposto esclusivamente se i minuti di lezione persi sono strettamente inferiori ai minuti guadagnati sull'arrivo (`lostMins < savedArrMins`, `netGainMins > 0`), aggiornando anche la descrizione dell'opzione nelle impostazioni viaggio.
+- **Animazione stella preferiti sullo slider (`viaggio.tsx`)**: aggiunta animazione `Reanimated` (`width`, `opacity`, `scale`) sul pulsante `★` del filtro preferiti nello slider treni quando si aggiunge la prima preferenza o si rimuove l'ultima.
+
 ## 3.0.6
 
 [Aggiornamento obbligatorio]

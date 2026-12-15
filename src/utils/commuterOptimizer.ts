@@ -84,6 +84,60 @@ export function getTrainPreferenceKey(
 }
 
 /**
+ * Stazioni/nodi con piazzali lunghi in cui i circuiti di binario RFI registrano
+ * tipicamente l'arrivoReale ~1-2 min prima dell'arresto effettivo al marciapiede.
+ */
+const MAJOR_RAIL_HUB_KEYWORDS = [
+  'TERMINI',
+  'TIBURTINA',
+  'OSTIENSE',
+  'ORTE',
+  'MILANO CENTRALE',
+  'NAPOLI CENTRALE',
+  'FIRENZE',
+  'BOLOGNA CENTRALE',
+  'TORINO PORTA NUOVA',
+  'VENEZIA S',
+  'GENOVA PIAZZA PRINCIPE',
+  'FIUMICINO AEROPORTO',
+];
+
+/**
+ * Compensa lo scarto tra rilevamento RFI in ingresso piazzale (arrivoReale)
+ * e fermata effettiva al marciapiede con apertura porte, applicato esclusivamente
+ * all'azione successiva (camminata auto o partenza mezzo urbano) sui treni arrivati oggi:
+ * - +2 min se la stazione di discesa è capolinea della corsa o un grande nodo ferroviario;
+ * - sulle fermate intermedie piccole: compensa fino a +2 min solo se arrivoReale è risultato
+ *   in anticipo rispetto ad arrivalTimePlanned (tipico trigger anticipato del circuito d'ingresso);
+ * - +0 min negli altri casi o su giorni non live.
+ */
+function computeRfiEarlyArrivalCompensationMinutes(
+  train: LiveTrainInfo | undefined,
+  alightingStationName: string,
+  isToday: boolean
+): number {
+  if (!isToday || !train || !train.isArrivedAtDestination) return 0;
+
+  const upperStation = (alightingStationName || '').toUpperCase();
+  const isMajorHub = MAJOR_RAIL_HUB_KEYWORDS.some((kw) => upperStation.includes(kw));
+
+  if (train.isDestinationTerminus || isMajorHub) {
+    return 2;
+  }
+
+  let earlyMins = typeof train.arrivedEarlyByMinutes === 'number' ? train.arrivedEarlyByMinutes : 0;
+  if (earlyMins <= 0 && train.arrivalTimePlanned && train.arrivalTimeActual) {
+    const planM = parseTimeToMinutes(train.arrivalTimePlanned);
+    const actM = parseTimeToMinutes(train.arrivalTimeActual);
+    if (planM > 0 && actM > 0 && actM < planM && planM - actM <= 15) {
+      earlyMins = planM - actM;
+    }
+  }
+
+  return earlyMins > 0 ? Math.min(2, earlyMins) : 0;
+}
+
+/**
  * Risolve dinamicamente il nome effettivo dello scalo ferroviario di Roma
  * utilizzato dal treno selezionato (es. "Roma Tiburtina", "Roma Termini", "Roma Ostiense"),
  * superando il default statico di configurazione quando il convoglio specifico fa capo a una stazione differente.
@@ -1129,6 +1183,15 @@ async function computeOutboundItinerary(
     : ((isToday && train.delayMinutes > 0 && train.arrivalTimePlanned)
         ? minutesToTime(parseTimeToMinutes(train.arrivalTimePlanned) + train.delayMinutes)
         : (train.arrivalTimePlanned || minutesToTime(trainArrMins)));
+  const rfiOutboundArrCompMins = computeRfiEarlyArrivalCompensationMinutes(
+    train,
+    actualRomeStation,
+    isToday
+  );
+  const effectiveOutboundTransitMinDep =
+    rfiOutboundArrCompMins > 0
+      ? minutesToTime(trainArrMins + rfiOutboundArrCompMins)
+      : outboundArrTime;
 
   legs.push({
     id: 'train-leg',
@@ -1149,7 +1212,8 @@ async function computeOutboundItinerary(
 
   let lectureTimeStatus: CommuterItinerary['lectureTimeStatus'] | undefined = undefined;
   const trainArrRelFromDep = normalizeRelativeMinutes(trainArrMins, trainDepMins);
-  let resolvedClassroomArrivalMins = trainArrRelFromDep + activeTransitMins;
+  let resolvedClassroomArrivalMins =
+    trainArrRelFromDep + rfiOutboundArrCompMins + activeTransitMins;
   let outboundHasActiveDeadline = true;
 
   if (targetLecture && activeTransitSolution) {
@@ -1242,14 +1306,14 @@ async function computeOutboundItinerary(
           direction: 'to_campus',
           isLiveContext: isTransitLive,
           constraintTime: hasActiveDeadline ? lecture.startTime : undefined,
-          minDepartureTime: outboundArrTime,
+          minDepartureTime: effectiveOutboundTransitMinDep,
           arrivalBufferMinutes: bufferMins,
           forceRefresh,
         });
         prefetchedOutboundBoard = boardData;
         resolvedOutboundLiveContext = isTransitLive;
         resolvedOutboundConstraintTime = hasActiveDeadline ? lecture.startTime : undefined;
-        resolvedOutboundMinDepTime = outboundArrTime;
+        resolvedOutboundMinDepTime = effectiveOutboundTransitMinDep;
         resolvedOutboundDirectLines = getInitialCollapsedDirectLines(
           boardData,
           'to_campus',
@@ -1553,7 +1617,7 @@ async function computeOutboundItinerary(
             transitConstraintTime: prelimHasActiveDeadline
               ? targetLecture.startTime
               : undefined,
-            transitMinDepartureTime: outboundArrTime,
+            transitMinDepartureTime: effectiveOutboundTransitMinDep,
             transitArrivalBufferMinutes: prelimHasActiveDeadline ? bufferMins : undefined,
           });
         } catch {}
@@ -2310,6 +2374,12 @@ async function computeReturnItinerary(
   }
 
   const actualRomeStation = getRomeStationName(config, train, 'return');
+  const rfiReturnArrCompMins = computeRfiEarlyArrivalCompensationMinutes(
+    train,
+    config.departureStation.shortName || config.departureStation.name || '',
+    isToday
+  );
+  const effectiveCarWalkBuffer = carEnabled ? carWalkBuffer + rfiReturnArrCompMins : 0;
 
   // Ora che il treno di ritorno selezionato è noto, avvia in parallelo con i mezzi urbani
   // la stima Apple MapKit impostando GIORNO (targetDate, o +1 se arriva dopo mezzanotte) e ORA ESATTA di arrivo in stazione
@@ -2330,7 +2400,7 @@ async function computeReturnItinerary(
       returnCarDate.setDate(returnCarDate.getDate() + 1);
     }
     const exactReturnCarTimeStr = minutesToTime(
-      (selTrainArrM >= 0 ? selTrainArrM : stationArrivalMins + 45) + carWalkBuffer
+      (selTrainArrM >= 0 ? selTrainArrM : stationArrivalMins + 45) + effectiveCarWalkBuffer
     );
     return calculateDrivingEstimate(
       config.originAddress,
@@ -2569,7 +2639,7 @@ async function computeReturnItinerary(
               : 0;
             const prelimHomeArrM =
               normalizeRelativeMinutes(trainArrMins, trainDepMins) +
-              carWalkBuffer +
+              effectiveCarWalkBuffer +
               prelimCarDur;
             const prelimStartM =
               allowEarlyTransitBeforeLectureEnd || isTrainAlreadyPassed
@@ -2702,7 +2772,7 @@ async function computeReturnItinerary(
                 type: 'car',
                 title: `Rientro in Auto verso ${config.originAddress}`,
                 subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (~${prelimCarDur} min • ${prelimKm} km)`,
-                startTime: minutesToTime(trainArrMins + carWalkBuffer),
+                startTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
                 endTime: minutesToTime(prelimHomeArrM),
                 durationMinutes: prelimCarDur,
                 details: {
@@ -2712,7 +2782,7 @@ async function computeReturnItinerary(
                   ),
                   mapQuery: config.originAddress,
                   targetDate: targetDateStr,
-                  targetTime: minutesToTime(trainArrMins + carWalkBuffer),
+                  targetTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
                   timeType: 'depart_at',
                   trafficCondition: config.carLeg.trafficCondition,
                   trafficFluency: config.carLeg.trafficFluency,
@@ -3348,7 +3418,7 @@ async function computeReturnItinerary(
   }
 
   const homeArrivalMins =
-    normalizeRelativeMinutes(trainArrMins, trainDepMins) + carWalkBuffer + carDuration;
+    normalizeRelativeMinutes(trainArrMins, trainDepMins) + effectiveCarWalkBuffer + carDuration;
 
   // Leg 4: Auto verso Casa
   if (carEnabled) {
@@ -3357,7 +3427,7 @@ async function computeReturnItinerary(
       type: 'car',
       title: `Rientro in Auto verso ${config.originAddress}`,
       subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (~${carDuration} min • ${carDistanceKm} km)`,
-      startTime: minutesToTime(trainArrMins + carWalkBuffer),
+      startTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
       endTime: minutesToTime(homeArrivalMins),
       durationMinutes: carDuration,
       details: {
@@ -3365,7 +3435,7 @@ async function computeReturnItinerary(
         mapOriginQuery: getStationNavigationQuery(config.departureStation.shortName || config.departureStation.name),
         mapQuery: config.originAddress,
         targetDate: targetDateStr,
-        targetTime: minutesToTime(trainArrMins + carWalkBuffer),
+        targetTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
         timeType: 'depart_at',
         trafficCondition: carTrafficNote,
         trafficFluency: carTrafficFluency,
@@ -3686,11 +3756,10 @@ async function computeReturnItinerary(
             const savedTotalTripMins = stdTotalTripMins - candTotalTripMins;
             const netGainMins = savedArrMins - lostMins;
 
-            if (savedArrMins < 5) continue;
-            const hasMeaningfulArrivalGain =
-              savedArrMins >= 10 && (netGainMins >= -4 || savedTotalTripMins >= 0);
-            const hasPositiveNetGain = netGainMins >= 3 || savedTotalTripMins >= 3;
-            if (!hasMeaningfulArrivalGain && !hasPositiveNetGain) continue;
+            // Al rientro il consiglio smart ha senso SOLO se si arriva prima di più minuti
+            // rispetto ai minuti di lezione persi (netGainMins > 0), mai in rimessa.
+            if (savedArrMins < 5 || lostMins >= savedArrMins) continue;
+            if (netGainMins <= 0) continue;
 
             const isBetter =
               !bestRetMatch ||

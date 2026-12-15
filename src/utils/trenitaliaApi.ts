@@ -3408,6 +3408,7 @@ function applyAndamentoToTrain(
     if (arrReal || passedBeyondArrStop || arrivedAtTerminusStop) {
       const rawArrAct = arrReal ? formatMillisToTime(arrReal) : train.arrivalTimeActual || train.arrivalTimePlanned;
       train.isArrivedAtDestination = true;
+      train.isDestinationTerminus = Boolean(arrIdx >= 0 && arrIdx === aData.fermate.length - 1);
       train.isDeparted = true;
       train.isDepartedFromStation = true;
       train.isStoppedInStation = false;
@@ -3431,6 +3432,11 @@ function applyAndamentoToTrain(
         realDelay !== 0 && planArrM > 0
           ? minutesToTime(planArrM + realDelay)
           : rawArrAct;
+      const actualArrM = parseTimeToMinutes(train.arrivalTimeActual || '');
+      train.arrivedEarlyByMinutes =
+        planArrM > 0 && actualArrM > 0 && actualArrM < planArrM && planArrM - actualArrM <= 15
+          ? planArrM - actualArrM
+          : 0;
       return true;
     }
 
@@ -3493,6 +3499,7 @@ function applyAndamentoToTrain(
     }
   } else if (aData.arrivato === true) {
     train.isArrivedAtDestination = true;
+    train.isDestinationTerminus = true;
     train.canPredictEarlyArrival = true;
     train.isStoppedInStation = false;
     train.stoppedStationName = undefined;
@@ -3501,6 +3508,11 @@ function applyAndamentoToTrain(
     train.stoppedStationEstimatedDep = undefined;
     train.statusDescription = 'Arrivato';
     train.trainStatusType = 'arrived';
+    const actualArrM = parseTimeToMinutes(train.arrivalTimeActual || '');
+    train.arrivedEarlyByMinutes =
+      planArrM > 0 && actualArrM > 0 && actualArrM < planArrM && planArrM - actualArrM <= 15
+        ? planArrM - actualArrM
+        : 0;
     return true;
   } else {
     // Fallback senza arrStop esplicita: senza riferimento di penultima e discesa non anticipa l'arrivo
@@ -3787,6 +3799,8 @@ async function crossCheckStationBoardForTrain(
             : 0;
       train.isTelemetryUnavailable = false;
       train.isArrivedAtDestination = true;
+      train.arrivedEarlyByMinutes =
+        resolvedDelay < 0 ? Math.min(15, Math.abs(resolvedDelay)) : 0;
       train.isDeparted = true;
       train.isDepartedFromStation = true;
       train.trainStatusType = 'arrived';
@@ -5926,7 +5940,9 @@ export function getRailTimetableChangeNotice(params: {
     const changeDateIso = `${yyyy}-${mm}-${dd}`;
     const changeDateDisplay = `${cand.date.getDate()} ${cand.monthLabel}`;
 
-    // Giorno selezionato dal cambio orario in poi (primi 10 giorni) mentre siamo prima o nei primi 4 giorni del cambio
+    // Giorno selezionato dal cambio orario in poi (primi 10 giorni):
+    // mostra l'avviso SOLO se i feed stanno effettivamente restituendo pochi/nessun treno (<= 5).
+    // Appena i treni del nuovo orario compaiono regolarmente (> 5), l'annuncio scompare automaticamente.
     if (dayDiffFromChange >= 0 && dayDiffFromChange <= 10 && todayDiffFromChange <= 4) {
       const isReducedFeedLikely =
         typeof availableTrainsCount === 'number' && availableTrainsCount <= 5;
@@ -5941,21 +5957,11 @@ export function getRailTimetableChangeNotice(params: {
           isReducedFeedLikely: true,
         };
       }
-      if (dayDiffFromChange <= 7) {
-        return {
-          season: cand.season,
-          changeDateIso,
-          changeDateDisplay,
-          severity: 'info',
-          title: `Nuovo orario ${cand.season} dal ${changeDateDisplay}`,
-          message: `Da domenica ${changeDateDisplay} entra in vigore l'orario ${cand.season} Trenitalia: alcuni treni potrebbero subire variazioni di orario o numero.`,
-          isReducedFeedLikely: false,
-        };
-      }
+      return null;
     }
 
-    // Vigilia (sabato) del cambio orario
-    if (dayDiffFromChange === -1 && todayDiffFromChange <= 0) {
+    // Vigilia (sabato) prima del cambio orario: avviso preventivo solo finché il cambio non è ancora avvenuto
+    if (dayDiffFromChange === -1 && todayDiffFromChange < 0) {
       return {
         season: cand.season,
         changeDateIso,

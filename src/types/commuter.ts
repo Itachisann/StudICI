@@ -187,6 +187,10 @@ export interface LiveTrainInfo {
   isDepartedFromStation?: boolean; // true se il treno è già partito dalla stazione di riferimento del pendolare
   departureDelayAtStation?: number;
   isArrivedAtDestination?: boolean;
+  /** True se la stazione di discesa del pendolare coincide con il capolinea finale della corsa */
+  isDestinationTerminus?: boolean;
+  /** Minuti di anticipo registrati da RFI su arrivoReale rispetto ad arrivalTimePlanned (0 se in orario/ritardo) */
+  arrivedEarlyByMinutes?: number;
   arrivalDelayAtStation?: number; // ritardo effettivo registrato specificamente alla partenza da questa stazione
   canPredictEarlyArrival?: boolean; // true solo se in marcia nell'ultimo tratto (tra penultima e discesa) con anticipo o già arrivato
   isStoppedInStation?: boolean; // true se il treno è attualmente fermo in una stazione (arrivato ma non ancora partito)

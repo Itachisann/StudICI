@@ -410,7 +410,8 @@ function TrainPreferencesSection({
               </Text>
               <Text style={styles.iosTrainPrefsSub}>
                 Minuti massimi di lezione che puoi perdere per un treno più
-                comodo
+                comodo. Al rientro viene consigliato solo se arrivi prima di più
+                minuti rispetto a quelli persi.
               </Text>
             </View>
             <Switch
