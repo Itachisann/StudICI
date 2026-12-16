@@ -5,6 +5,16 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.9
+
+[Aggiornamento obbligatorio]
+
+### Viaggio, Treni e Mezzi Urbani
+- **Fix aggiornamento al rientro in app e pull-to-refresh infinito (`viaggio.tsx`)**: aggiunto timeout massimo di sicurezza (18s su `computeCommuterItinerary` + guard timer 16s su `refreshing`) e reset garantito di `refreshing` nel `finally` anche in caso di refresh concorrenti. Passato `forceRefresh: isRefresh` anche al rientro dal background (`AppState -> 'active'`), pulendo eventuali `pendingTrainRef` rimasti sospesi e invalidando la cache live Trenitalia.
+- **Fix ritardi gonfiati e corse passate premature sui bus (`romaGtfsRtService.ts`, `transitBoardService.ts`, `TransitBoardCard.tsx`)**: ristretta in `applyRomaGtfsRtOverlayToItineraries` la finestra del fallback `(routeId, fromStopId)` da `[-4, +25]` a `[-3, +12]` min evitando agganci errati su corse successive; rimossa l'aggiunta sintetica di `fluency.rideTrafficDelayMinutes` sulle corse già coperte da telemetria live GTFS-RT e limitata la stima sintetica sui mezzi senza GPS ai soli casi con avvisi o ritardi reali di corridoio (`<= 5 min`). Introdotta una finestra di grazia prima di spostare una corsa in `Corse passate` (3 min per bus in ritardo, 2 min senza telemetria live, 1 min live in orario).
+- **Fix linea progresso treno (`TrainRouteProgress.tsx`)**: corretto il clamp di `intermediateStoppedStation` che riportava erroneamente l'icona del treno prima della stazione di salita (`pDep`) quando il treno era già partito e fermo in una stazione successiva.
+- **Pulizia timeline e pulsanti su mancata coincidenza mezzi (`TransitBoardCard.tsx`, `viaggio.tsx`, `commuter.ts`)**: quando nessun mezzo arriva in tempo per il treno selezionato (`noOnTimeTransit`), nascosti sulla timeline i tratti a piedi iniziale/finale con i relativi orari live e il badge durata della tappa mezzi; corretto l'overflow di testo e icone nel pulsante `Passa al prossimo (...)` e rinominato il pulsante inferiore in `"Mostra prossimi mezzi"` / `"Nascondi prossimi mezzi"`.
+
 ## 3.0.8
 
 ### Mezzi Urbani e Percorsi Pedonali in Stazione

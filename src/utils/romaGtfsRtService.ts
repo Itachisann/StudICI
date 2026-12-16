@@ -449,8 +449,9 @@ export function applyRomaGtfsRtOverlayToItineraries(
               const fbKey = `${cand.tripId}|${rawFromStopId}`;
               if (usedFallbackKeys.has(fbKey)) continue;
               const diffMin = (cand.eventTimeMs - schedStartMs) / 60000;
-              // Finestra plausibile: da -4 min (leggero anticipo) a +25 min (ritardo/posticipo al capolinea)
-              if (diffMin < -4 || diffMin > 25) continue;
+              // Finestra stretta e plausibile (-3 min .. +12 min): evita che una corsa successiva
+              // della stessa linea venga agganciata a una corsa precedente senza GPS generando falsi ritardi enormi
+              if (diffMin < -3 || diffMin > 12) continue;
               // Verifica direzione: se rawToStopId è nel TripUpdate deve trovarsi DOPO rawFromStopId
               if (rawToStopId) {
                 const toStuCheck = cand.tripUpdate.byStopId.get(rawToStopId);

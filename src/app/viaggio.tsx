@@ -2004,6 +2004,15 @@ export default function ViaggioScreen() {
         }
       }
 
+      // Guard di sicurezza: impedisce allo spinner pull-to-refresh di restare bloccato all'infinito
+      // in caso di socket iOS congelato al rientro dal background o rete assente
+      let refreshGuardTimer: ReturnType<typeof setTimeout> | null = null;
+      if (isRefresh && !silent) {
+        refreshGuardTimer = setTimeout(() => {
+          setRefreshing(false);
+        }, 16000);
+      }
+
       if (isRefresh) {
         refreshLiveTrenitaliaCache();
         invalidateViaggioStartupSnapshot();
@@ -2216,18 +2225,29 @@ export default function ViaggioScreen() {
           })
           .catch(() => {});
 
-        const itin = await computeCommuterItinerary({
-          config: currentConfig,
-          scheduleData: sched,
-          manualEvents: currentManuals,
-          direction: effDir,
-          targetDate,
-          selectedClass: targetClass,
-          isExplicitClass,
-          selectedTrainOffset: effTrainOffset,
-          selectedTrainNumber: effTrainNum || undefined,
-          forceRefresh: isRefresh && !silent,
-          excludedLessonIds: currentExcludedSet,
+        let computeTimeoutId: ReturnType<typeof setTimeout> | null = null;
+        const itin = await Promise.race([
+          computeCommuterItinerary({
+            config: currentConfig,
+            scheduleData: sched,
+            manualEvents: currentManuals,
+            direction: effDir,
+            targetDate,
+            selectedClass: targetClass,
+            isExplicitClass,
+            selectedTrainOffset: effTrainOffset,
+            selectedTrainNumber: effTrainNum || undefined,
+            forceRefresh: isRefresh,
+            excludedLessonIds: currentExcludedSet,
+          }),
+          new Promise<never>((_, reject) => {
+            computeTimeoutId = setTimeout(
+              () => reject(new Error("TIMEOUT_COMMUTER_ITINERARY")),
+              18000,
+            );
+          }),
+        ]).finally(() => {
+          if (computeTimeoutId) clearTimeout(computeTimeoutId);
         });
 
         if (
@@ -2452,6 +2472,13 @@ export default function ViaggioScreen() {
       } catch (err: any) {
         console.warn("Errore calcolo itinerario pendolare", err);
       } finally {
+        if (refreshGuardTimer) {
+          clearTimeout(refreshGuardTimer);
+          refreshGuardTimer = null;
+        }
+        if (isRefresh && !silent) {
+          setRefreshing(false);
+        }
         if (requestId === loadRequestIdRef.current) {
           setLoading(false);
           setRefreshing(false);
@@ -2650,13 +2677,15 @@ export default function ViaggioScreen() {
       }, 60000);
       const appStateSub = AppState.addEventListener("change", (nextState) => {
         if (nextState === "active") {
+          // Sblocca eventuali selezioni treno rimaste sospese prima del background
+          pendingTrainRef.current = null;
+          setPendingTrainNumber(null);
+          setRefreshing(false);
           refreshFriends(false).catch(() => {});
           if (isViaggioDataStale()) {
             resetStaleViaggioData();
-          } else if (
-            !pendingTrainRef.current &&
-            activeDayIdxRef.current === new Date().getDay()
-          ) {
+          } else if (activeDayIdxRef.current === new Date().getDay()) {
+            refreshLiveTrenitaliaCache();
             loadData(true, true);
           }
           refreshAppleCalendarIfConfigured().catch(() => {});
@@ -3914,6 +3943,8 @@ export default function ViaggioScreen() {
           curDet?.busAlightingTime !== update.busAlightingTime ||
           curDet?.coincidenceAvailableFromTime !==
             update.coincidenceAvailableFromTime ||
+          Boolean(curDet?.noOnTimeTransit) !==
+            Boolean(update.noOnTimeTransit) ||
           curDet?.firstAvailableDepartureTime !==
             update.firstAvailableDepartureTime;
 
@@ -3947,6 +3978,7 @@ export default function ViaggioScreen() {
             busAlightingTime: update.busAlightingTime,
             coincidenceAvailableFromTime: update.coincidenceAvailableFromTime,
             firstAvailableDepartureTime: update.firstAvailableDepartureTime,
+            noOnTimeTransit: Boolean(update.noOnTimeTransit),
           },
         };
 
@@ -9496,14 +9528,21 @@ export default function ViaggioScreen() {
                                   leg.type !== "train" &&
                                   leg.type !== "destination";
 
-                                const walkBeforeMins = Math.max(
-                                  0,
-                                  leg.details?.walkBeforeMinutes ?? 0,
+                                const hasNoOnTimeTransit = Boolean(
+                                  leg.details?.noOnTimeTransit,
                                 );
-                                const walkAfterMins = Math.max(
-                                  0,
-                                  leg.details?.walkAfterMinutes ?? 0,
-                                );
+                                const walkBeforeMins = hasNoOnTimeTransit
+                                  ? 0
+                                  : Math.max(
+                                      0,
+                                      leg.details?.walkBeforeMinutes ?? 0,
+                                    );
+                                const walkAfterMins = hasNoOnTimeTransit
+                                  ? 0
+                                  : Math.max(
+                                      0,
+                                      leg.details?.walkAfterMinutes ?? 0,
+                                    );
                                 const inVehicleMins = Math.max(
                                   1,
                                   leg.details?.inVehicleMinutes ??
@@ -9912,7 +9951,8 @@ export default function ViaggioScreen() {
                                                   ? "A piedi"
                                                   : leg.title}
                                               </Text>
-                                              {leg.durationMinutes > 0 && (
+                                              {leg.durationMinutes > 0 &&
+                                                !hasNoOnTimeTransit && (
                                                 <View
                                                   style={
                                                     styles.durationBadgeContainer

@@ -3176,11 +3176,18 @@ export async function getStationTransitBoard(options: {
             hasActiveUrbanDisruption: hasUrbanDisruptionForLine(tlLine),
           });
 
-          // Se il mezzo trasmette già telemetria live GTFS-RT, la partenza usa il dato satellitare reale
-          // (evitando doppio conteggio del traffico a monte); altrimenti usa la stima dinamica a monte.
+          // Se il mezzo trasmette già telemetria live GTFS-RT, usa il dato reale ATAC senza sommare
+          // stime sintetiche di traffico; per corse senza telemetria applica una stima conservativa
+          // solo se esistono reali segnalazioni/ritardi di corridoio (max 5 min) per evitare falsi ritardi.
+          const hasCorroboratedTraffic =
+            hasActiveRoadAlert ||
+            hasUrbanDisruptionForLine(tlLine) ||
+            (getObservedCorridorDelay(tlLine) ?? 0) >= 3;
           const appliedDepTraffic = legHasRealtimeFlag
             ? 0
-            : fluency.departureTrafficDelayMinutes;
+            : hasCorroboratedTraffic
+              ? Math.min(5, Math.max(0, fluency.departureTrafficDelayMinutes))
+              : 0;
           let effStartM =
             schedStartM >= 0
               ? (schedStartM + (legHasRealtimeFlag ? liveDepDelayMins : appliedDepTraffic) + 1440) % 1440
@@ -3199,7 +3206,11 @@ export async function getStationTransitBoard(options: {
           }
 
           const liveRideStretch = Math.max(0, liveRideDur - schedDur);
-          const effRideStretch = Math.max(liveRideStretch, fluency.rideTrafficDelayMinutes);
+          const effRideStretch = legHasRealtimeFlag
+            ? liveRideStretch
+            : hasCorroboratedTraffic
+              ? Math.min(4, Math.max(liveRideStretch, fluency.rideTrafficDelayMinutes))
+              : liveRideStretch;
           const appliedRideTraffic = Math.max(0, effRideStretch - liveRideStretch);
           const effDur = Math.max(1, schedDur + effRideStretch);
           const effEndM =
@@ -3654,14 +3665,18 @@ export async function getStationTransitBoard(options: {
               ? unwrapMinutesFromRef(rawArrM, filterRefMins)
               : depM + Math.max(5, item.draft.durationMinutes || 10);
           const leaveM = depM - (item.draft.walkBeforeMinutes || 0);
+          const isDelayedBus =
+            item.draft.delayMinutes > 0 || (item.draft.liveDelayMinutes ?? 0) > 0;
           const isDelayedPendingArrival = Boolean(
-            (item.draft.delayMinutes > 0 || (item.draft.liveDelayMinutes ?? 0) > 0) &&
-              depM >= effectiveMinOrigin
+            isDelayedBus && depM >= effectiveMinOrigin - 3
           );
-          // In live (isNowQuery) una corsa passa in "Corse passate" solo quando il mezzo è effettivamente
-          // partito dalla fermata (depM < effectiveMinOrigin), non in anticipo per il walkBeforeMinutes.
+          // Finestra di grazia in live prima di spostare un mezzo in "Corse passate":
+          // - 3 min se il mezzo è già in ritardo (il feed GTFS-RT ATAC aggiorna con 1-3 min di latenza nel traffico);
+          // - 2 min se è solo programmato (senza GPS);
+          // - 1 min se è live in orario (tolleranza jitter orologio/GPS).
+          const livePastGraceMins = isDelayedBus ? 3 : !item.draft.isLive ? 2 : 1;
           const isStillUpcoming = isNowQuery
-            ? depM >= effectiveMinOrigin
+            ? depM >= effectiveMinOrigin - livePastGraceMins
             : leaveM >= effectiveMinOrigin || isDelayedPendingArrival;
           if (isStillUpcoming) {
             afterMinDep.push(item);

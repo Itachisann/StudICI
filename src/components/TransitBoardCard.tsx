@@ -41,6 +41,8 @@ export interface OptimalTransitTimingUpdate {
   busAlightingTime?: string;
   coincidenceAvailableFromTime?: string;
   firstAvailableDepartureTime?: string;
+  /** True quando nessun mezzo urbano arriva in tempo per il treno selezionato */
+  noOnTimeTransit?: boolean;
   line: string;
   directLines?: string[];
   lastUsefulDeparture?: TransitDepartureItem;
@@ -1306,7 +1308,14 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       let diff = m - curMins;
       if (diff < -720) diff += 1440;
       if (diff > 720) diff -= 1440;
-      if (diff < 0) {
+      // Finestra di grazia prima di spostare in "Corse passate" sul tick locale (30s):
+      // - 3 min se il mezzo è in ritardo (evita che un bus bloccato nel traffico finisca in passate prima del prossimo refresh GTFS-RT)
+      // - 2 min se non ha telemetria live
+      // - 1 min se è live in orario
+      const isDelayedBus =
+        (d.delayMinutes ?? 0) > 0 || (d.liveDelayMinutes ?? 0) > 0;
+      const pastGraceMins = isDelayedBus ? 3 : !d.isLive ? 2 : 1;
+      if (diff < -pastGraceMins) {
         expired.push(d);
       } else {
         upcoming.push(d);
@@ -1687,11 +1696,16 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         update.lastUsefulDeparture?.scheduledTime ||
         "",
       String(Boolean(update.isLiveContext)),
+      String(Boolean(noOnTimeTransitInfo.missed)),
       originMode,
     ].join("|");
     if (lastNotifiedSignatureRef.current === sig) return;
     lastNotifiedSignatureRef.current = sig;
-    onOptimalDepartureResolved({ ...update, originMode });
+    onOptimalDepartureResolved({
+      ...update,
+      originMode,
+      noOnTimeTransit: noOnTimeTransitInfo.missed,
+    });
   }, [
     boardData,
     prefetchedBoard,
@@ -1700,6 +1714,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     visibleDirectLines,
     minDepartureTime,
     unfilteredDisplayedDepartures,
+    noOnTimeTransitInfo.missed,
     onOptimalDepartureResolved,
     originMode,
   ]);
@@ -2867,26 +2882,39 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                 justifyContent: "center",
                 gap: 6,
                 paddingVertical: 8,
-                paddingHorizontal: 12,
+                paddingHorizontal: 10,
                 borderRadius: 9,
                 backgroundColor: "rgba(245, 158, 11, 0.16)",
                 borderWidth: 1,
                 borderColor: "rgba(245, 158, 11, 0.42)",
+                overflow: "hidden",
               }}
             >
-              <Ionicons name="train-outline" size={13} color="#fbbf24" />
+              <Ionicons
+                name="train-outline"
+                size={13}
+                color="#fbbf24"
+                style={{ flexShrink: 0 }}
+              />
               <Text
                 style={{
                   fontSize: 12,
                   fontWeight: "700",
                   color: "#fde68a",
+                  flexShrink: 1,
                 }}
                 numberOfLines={1}
+                ellipsizeMode="tail"
               >
                 Passa al prossimo ({nextTrainOption.trainNumber} ·{" "}
                 {nextTrainOption.departureTime})
               </Text>
-              <Ionicons name="arrow-forward" size={13} color="#fbbf24" />
+              <Ionicons
+                name="arrow-forward"
+                size={13}
+                color="#fbbf24"
+                style={{ flexShrink: 0 }}
+              />
             </TouchableOpacity>
           )}
 
@@ -2909,6 +2937,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
               backgroundColor: "rgba(255, 255, 255, 0.05)",
               borderWidth: 1,
               borderColor: "rgba(255, 255, 255, 0.10)",
+              overflow: "hidden",
             }}
           >
             <Text
@@ -2916,16 +2945,19 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
                 fontSize: 11.5,
                 fontWeight: "600",
                 color: "#cbd5e1",
+                flexShrink: 1,
               }}
+              numberOfLines={1}
             >
               {showLateDepartures
-                ? "Nascondi i prossimi mezzi"
-                : "Mostra comunque i prossimi mezzi"}
+                ? "Nascondi prossimi mezzi"
+                : "Mostra prossimi mezzi"}
             </Text>
             <Ionicons
               name={showLateDepartures ? "chevron-up" : "chevron-down"}
               size={13}
               color="#94a3b8"
+              style={{ flexShrink: 0 }}
             />
           </TouchableOpacity>
         </View>

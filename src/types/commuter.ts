@@ -262,6 +262,8 @@ export interface TripLeg {
     busAlightingTime?: string;
     coincidenceAvailableFromTime?: string;
     firstAvailableDepartureTime?: string;
+    /** True quando nessun mezzo urbano arriva in tempo prima del vincolo (treno) */
+    noOnTimeTransit?: boolean;
   };
 }
 

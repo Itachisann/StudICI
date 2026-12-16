@@ -142,11 +142,18 @@ export const TrainRouteProgress: React.FC<TrainRouteProgressProps> = ({
       const diffStop = timeDifferenceMinutes(tOrigM, tStopM);
       if (totalTripMinutes > 0) {
         const rawProp = diffStop / totalTripMinutes;
-        // Se la fermata in cui è fermo precede la stazione di salita del pendolare,
-        // garantisce che la posizione sia strettamente antecedente a pDep
-        const clampedProp = !isOriginCommuter && pDep > 0.08
+        // Se la fermata in cui è fermo precede effettivamente la stazione di salita del pendolare,
+        // garantisce che la posizione sia strettamente antecedente a pDep; se invece il treno ha già
+        // superato la stazione di salita (es. fermo a Monterotondo dopo Tiburtina), la posiziona DOPO pDep.
+        const isBeforeCommuterDep =
+          !isOriginCommuter &&
+          pDep > 0.08 &&
+          (!liveTrain.isDepartedFromStation || rawProp < pDep);
+        const clampedProp = isBeforeCommuterDep
           ? Math.min(pDep - 0.04, Math.max(0.04, rawProp))
-          : Math.max(0.05, Math.min(0.95, rawProp));
+          : !isOriginCommuter && liveTrain.isDepartedFromStation
+            ? Math.max(pDep + 0.04, Math.min(0.96, rawProp))
+            : Math.max(0.05, Math.min(0.95, rawProp));
         return {
           name: formatStationName(stopped),
           proportion: clampedProp,
