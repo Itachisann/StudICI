@@ -117,7 +117,12 @@ import {
   saveCommuterConfig,
   subscribeToCommuterChanges,
 } from "../utils/commuterStorage";
-import { getCachedStationParkingWalkMinutesSync } from "../utils/drivingRouter";
+import {
+  getCachedStationParkingWalkMinutesSync,
+  getOutboundParkingAnchor,
+  getOutboundParkingAnchorRecord,
+  recordOutboundParkingAnchor,
+} from "../utils/drivingRouter";
 import {
   doesPreferredTrainMatchLiveTrain,
   findMatchingPreferredTrain,
@@ -3137,17 +3142,60 @@ export default function ViaggioScreen() {
           : "";
         let updatedDepTime = itinerary.departureTime;
         let updatedArrTime = itinerary.arrivalTime;
-        const parkBuf =
-          effConfig?.carLeg?.enabled
-            ? (effConfig.carLeg.parkingBufferMinutes ?? 7)
+        const optDayOfWeek = itinerary.targetDate
+          ? new Date(`${itinerary.targetDate}T12:00:00`).getDay()
+          : new Date().getDay();
+        const optIsWeekday = optDayOfWeek >= 1 && optDayOfWeek <= 5;
+        const optDepStationName =
+          effConfig?.departureStation.shortName ||
+          effConfig?.departureStation.name ||
+          "";
+        const userParkBuf = effConfig?.carLeg?.enabled
+          ? Math.max(0, effConfig.carLeg.parkingBufferMinutes ?? 0)
+          : 0;
+        const optOutboundWalk =
+          itinerary.direction === "outbound" && effConfig?.carLeg?.enabled
+            ? getCachedStationParkingWalkMinutesSync(
+                optDepStationName,
+                enrichedTarget.platformActual || enrichedTarget.platformPlanned,
+                {
+                  outboundTrainDepMins: depM > 0 ? depM : undefined,
+                  isWeekday: optIsWeekday,
+                },
+              )
             : 0;
+        const parkBuf = effConfig?.carLeg?.enabled
+          ? userParkBuf + optOutboundWalk
+          : 0;
+        if (
+          itinerary.direction === "outbound" &&
+          itinerary.targetDate &&
+          depM > 0
+        ) {
+          recordOutboundParkingAnchor(
+            itinerary.targetDate,
+            depM,
+            effConfig?.carLeg?.enabled ? optOutboundWalk : undefined,
+            optDepStationName,
+          );
+        }
+        const savedAnchorRec = itinerary.targetDate
+          ? getOutboundParkingAnchorRecord(itinerary.targetDate)
+          : undefined;
         const returnCarWalkBuf = effConfig?.carLeg?.enabled
-          ? getCachedStationParkingWalkMinutesSync(
-              effConfig.departureStation.shortName ||
-                effConfig.departureStation.name ||
-                "",
-              enrichedTarget.platformActual || enrichedTarget.platformPlanned,
-            )
+          ? typeof savedAnchorRec?.walkMinutes === "number" &&
+            savedAnchorRec.walkMinutes > 0
+            ? savedAnchorRec.walkMinutes
+            : getCachedStationParkingWalkMinutesSync(
+                optDepStationName,
+                enrichedTarget.platformActual || enrichedTarget.platformPlanned,
+                {
+                  outboundTrainDepMins: itinerary.targetDate
+                    ? getOutboundParkingAnchor(itinerary.targetDate)
+                    : undefined,
+                  isWeekday: optIsWeekday,
+                },
+              )
           : 0;
 
         const updatedLegs = itinerary.legs.map((leg, lIdx) => {
@@ -3211,10 +3259,18 @@ export default function ViaggioScreen() {
             const effPlat = isToday
               ? enrichedTarget.platformActual || enrichedTarget.platformPlanned
               : enrichedTarget.platformPlanned;
+            const parkDetailLabel =
+              userParkBuf > 0 && optOutboundWalk > 0
+                ? `${userParkBuf} min + ${optOutboundWalk} min a piedi`
+                : optOutboundWalk > 0
+                  ? `${optOutboundWalk} min a piedi`
+                  : `${parkBuf} min`;
             return {
               ...leg,
+              subtitle: `Parcheggia e raggiungi il binario (${parkDetailLabel})`,
               startTime: minutesToTime(Math.max(0, depM - parkBuf)),
               endTime: minutesToTime(depM),
+              durationMinutes: parkBuf,
               details: {
                 ...leg.details,
                 platform: effPlat,
@@ -9927,6 +9983,7 @@ export default function ViaggioScreen() {
                                         >
                                           {/* Intestazione Titolo / Sottotitolo (toccabile per aprire Maps se disponibile) */}
                                           <TouchableOpacity
+                                            style={{ width: "100%" }}
                                             activeOpacity={
                                               isInteractive &&
                                               leg.details?.mapQuery
@@ -10696,6 +10753,12 @@ export default function ViaggioScreen() {
                                                   }
                                                   nextTrainOption={
                                                     nextReturnTrainForBoard
+                                                  }
+                                                  trainPlatform={
+                                                    itinerary.liveTrain
+                                                      ?.platformActual ||
+                                                    itinerary.liveTrain
+                                                      ?.platformPlanned
                                                   }
                                                   onSelectNextTrain={
                                                     handleSelectTrainChip
@@ -11966,6 +12029,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
     justifyContent: "space-between",
+    width: "100%",
     gap: 8,
     marginBottom: 3,
   },
@@ -11975,6 +12039,7 @@ const styles = StyleSheet.create({
     color: "#ffffff",
     flex: 1,
     flexShrink: 1,
+    flexWrap: "wrap",
     minWidth: 0,
     lineHeight: 19,
   },

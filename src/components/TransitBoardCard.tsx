@@ -398,6 +398,8 @@ interface TransitBoardCardProps {
     trainNumber: string;
     departureTime: string;
   };
+  /** Numero binario di salita/discesa del treno per calcolare dinamicamente il tratto a piedi binario <-> fermata */
+  trainPlatform?: string;
   /** Callback chiamata quando l'utente preme "Passa al prossimo" nel banner di mancata coincidenza */
   onSelectNextTrain?: (trainNumber: string) => void;
 }
@@ -485,6 +487,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   onOptimalDepartureResolved,
   onOriginModeChange,
   nextTrainOption,
+  trainPlatform,
   onSelectNextTrain,
 }) => {
   const isFocused = useIsFocused();
@@ -716,6 +719,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     minDepartureTime?: string;
     arrivalBufferMinutes: number;
     preferLatestBeforeDeadline?: boolean;
+    trainPlatform?: string;
   } | null>(null);
 
   const handleRefreshModalDeparture = useCallback(
@@ -740,6 +744,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         minDepartureTime: params.minDepartureTime,
         arrivalBufferMinutes: params.arrivalBufferMinutes,
         preferLatestBeforeDeadline: params.preferLatestBeforeDeadline,
+        trainPlatform: params.trainPlatform,
         forceRefresh: true,
       });
       if (!fresh.fetchFailed && fresh.departures.length > 0) {
@@ -1155,6 +1160,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
       preferLatestBeforeDeadline: isCurrentLoc
         ? false
         : preferLatestBeforeDeadline,
+      trainPlatform: isCurrentLoc ? undefined : trainPlatform,
       forceRefresh: isManualForce,
       signal: abortController.signal,
     })
@@ -1229,6 +1235,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   }, [
     isFocused,
     stationName,
+    trainPlatform,
     stLat,
     stLng,
     tgLat,
@@ -1474,6 +1481,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
         minDepartureTime: params.minDepartureTime,
         arrivalBufferMinutes: params.arrivalBufferMinutes,
         preferLatestBeforeDeadline: params.preferLatestBeforeDeadline,
+        trainPlatform: params.trainPlatform,
         forceRefresh: true,
       })
         .then((fresh) => {

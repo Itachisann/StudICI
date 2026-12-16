@@ -32,7 +32,11 @@ import { getStationTransitBoard, TransitBoardResult } from './transitBoardServic
 import {
   calculateDrivingEstimate,
   getCachedStationParkingWalkMinutesSync,
+  getOutboundParkingAnchor,
+  getOutboundParkingAnchorRecord,
   getStationNavigationQuery,
+  ParkingOccupancyContext,
+  recordOutboundParkingAnchor,
   resolveStationParkingWalkMinutes,
 } from './drivingRouter';
 import {
@@ -704,21 +708,41 @@ async function computeOutboundItinerary(
   }
 
   // Tragitto auto preliminare per verificare raggiungibilità dei treni (poi ricalcolato sull'orario esatto del treno scelto)
+  const isOutboundWeekday = targetDate.getDay() >= 1 && targetDate.getDay() <= 5;
   const depStationLabel =
     config.departureStation.shortName || config.departureStation.name || '';
+  const initialTrainDepMins = parseTimeToMinutes(
+    train.departureTimePlanned || train.departureTimeActual || ''
+  );
+  const initialOutboundOccupancyCtx: ParkingOccupancyContext = {
+    outboundTrainDepMins: initialTrainDepMins > 0 ? initialTrainDepMins : undefined,
+    isWeekday: isOutboundWeekday,
+  };
   const cachedOutboundParkWalk = carEnabled
-    ? getCachedStationParkingWalkMinutesSync(depStationLabel)
+    ? getCachedStationParkingWalkMinutesSync(
+        depStationLabel,
+        train.platformActual || train.platformPlanned,
+        initialOutboundOccupancyCtx
+      )
     : 0;
   // Riscalda in background il calcolo reale binario <-> parcheggio per questa stazione
   if (carEnabled && depStationLabel) {
-    void resolveStationParkingWalkMinutes(depStationLabel);
+    void resolveStationParkingWalkMinutes(
+      depStationLabel,
+      train.platformActual || train.platformPlanned,
+      undefined,
+      initialOutboundOccupancyCtx
+    );
   }
-  const parkDuration =
+  // L'anticipo personalizzato dall'utente ESCLUDE il tempo a piedi parcheggio -> binario:
+  // all'andata la tappa "Parcheggio & accesso" somma entrambi (anticipo + camminata dinamica).
+  const userParkingBuffer =
     typeof config.carLeg.parkingBufferMinutes === 'number'
       ? Math.max(0, config.carLeg.parkingBufferMinutes)
-      : carEnabled
-        ? cachedOutboundParkWalk
-        : 0;
+      : 0;
+  let parkDuration = carEnabled
+    ? userParkingBuffer + cachedOutboundParkWalk
+    : userParkingBuffer;
   let carTrafficBaseline = carEnabled
     ? Math.max(1, Math.round(config.carLeg.baseDurationMinutes || config.carLeg.durationMinutes || 24))
     : 0;
@@ -1049,6 +1073,33 @@ async function computeOutboundItinerary(
     ? parseTimeToMinutes(train.arrivalTimeActual || train.arrivalTimePlanned || '')
     : parseTimeToMinutes(train.arrivalTimePlanned || train.arrivalTimeActual || '');
 
+  // Registra l'ancora mattutina di parcheggio per questo giorno (usata poi anche al Ritorno)
+  // e somma l'anticipo personalizzato dell'utente + la camminata dinamica parcheggio -> binario.
+  let outboundDynamicParkWalkMins = cachedOutboundParkWalk;
+  if (carEnabled && depStationLabel && !fastCalendarMode) {
+    try {
+      const outboundParkEst = await resolveStationParkingWalkMinutes(
+        depStationLabel,
+        train.platformActual || train.platformPlanned,
+        undefined,
+        {
+          outboundTrainDepMins: trainDepMins > 0 ? trainDepMins : undefined,
+          isWeekday: isOutboundWeekday,
+        }
+      );
+      outboundDynamicParkWalkMins = outboundParkEst.minutes;
+      parkDuration = userParkingBuffer + outboundDynamicParkWalkMins;
+    } catch {}
+  }
+  if (trainDepMins > 0) {
+    recordOutboundParkingAnchor(
+      targetDateStr,
+      trainDepMins,
+      carEnabled ? outboundDynamicParkWalkMins : undefined,
+      depStationLabel
+    );
+  }
+
   // Ora che il treno effettivo è noto, interroga Apple MapKit impostando il GIORNO (targetDate)
   // e l'ORA ESATTA di partenza in auto per questo specifico treno (non "adesso")
   if (carEnabled && !fastCalendarMode) {
@@ -1155,12 +1206,18 @@ async function computeOutboundItinerary(
     });
 
     if (parkDuration > 0) {
-      // Leg Parcheggio
+      // Leg Parcheggio: mostra chiaramente la somma (anticipo personalizzato + tempo a piedi dinamico)
+      const parkDetailLabel =
+        userParkingBuffer > 0 && outboundDynamicParkWalkMins > 0
+          ? `${userParkingBuffer} min + ${outboundDynamicParkWalkMins} min a piedi`
+          : outboundDynamicParkWalkMins > 0
+            ? `${outboundDynamicParkWalkMins} min a piedi`
+            : `${parkDuration} min`;
       legs.push({
         id: 'park-leg',
         type: 'wait',
         title: 'Parcheggio & accesso',
-        subtitle: `Parcheggia e raggiungi il binario (${parkDuration} min)`,
+        subtitle: `Parcheggia e raggiungi il binario (${parkDetailLabel})`,
         startTime: minutesToTime(homeDepartureMins + carDuration),
         endTime: minutesToTime(trainDepMins),
         durationMinutes: parkDuration,
@@ -1322,6 +1379,7 @@ async function computeOutboundItinerary(
           constraintTime: hasActiveDeadline ? lecture.startTime : undefined,
           minDepartureTime: effectiveOutboundTransitMinDep,
           arrivalBufferMinutes: bufferMins,
+          trainPlatform: train.platformActual || train.platformPlanned,
           forceRefresh,
         });
         prefetchedOutboundBoard = boardData;
@@ -2321,8 +2379,28 @@ async function computeReturnItinerary(
   const stationArrivalStr = minutesToTime(stationArrivalMins);
 
   const carEnabled = config.carLeg.enabled;
+  const targetDateStr = formatLocalIsoDate(targetDate);
   const returnDepStationLabel =
     config.departureStation.shortName || config.departureStation.name || '';
+  const isReturnWeekday = targetDate.getDay() >= 1 && targetDate.getDay() <= 5;
+  const savedMorningAnchor = getOutboundParkingAnchor(targetDateStr);
+  const inferredMorningDepMins = (() => {
+    if (typeof savedMorningAnchor === 'number') return savedMorningAnchor;
+    const outboundPrefs = getPreferredTrainsForDayDirection(config, 'outbound', targetDate);
+    if (outboundPrefs[0]?.departureTime) {
+      const prefM = parseTimeToMinutes(outboundPrefs[0].departureTime);
+      if (prefM > 0) return prefM;
+    }
+    if (targetLecture?.startTime) {
+      const lectureM = parseTimeToMinutes(targetLecture.startTime);
+      if (lectureM > 0) return Math.max(330, lectureM - 70);
+    }
+    return undefined;
+  })();
+  const returnOccupancyCtx: ParkingOccupancyContext = {
+    outboundTrainDepMins: inferredMorningDepMins,
+    isWeekday: isReturnWeekday,
+  };
 
   const dayReturnPrefs = forcedPreferredTrain
     ? [forcedPreferredTrain]
@@ -2347,7 +2425,12 @@ async function computeReturnItinerary(
       scheduledOnly: fastCalendarMode && ignoreCurrentTime,
     }),
     carEnabled && returnDepStationLabel
-      ? resolveStationParkingWalkMinutes(returnDepStationLabel)
+      ? resolveStationParkingWalkMinutes(
+          returnDepStationLabel,
+          undefined,
+          undefined,
+          returnOccupancyCtx
+        )
       : Promise.resolve({
           minutes: 0,
           distanceMeters: 0,
@@ -2407,15 +2490,32 @@ async function computeReturnItinerary(
     config.departureStation.shortName || config.departureStation.name || '',
     isToday
   );
-  // Se conosciamo il binario specifico del treno (es. Binario 3), raffina il percorso pedonale
-  // reale proprio da quel binario (via OSRM sottopassaggio/scale) fino al parcheggio della stazione
+  // Al Ritorno, l'auto è rimasta esattamente dove è stata parcheggiata all'Andata di quel giorno:
+  // usa quindi prioritariamente i minuti a piedi registrati all'Andata per questa data (ancora giornaliera);
+  // se l'Andata non è ancora stata caricata, calcola dal binario/stazione usando la curva stock-and-flow sull'orario di andata.
+  const loadedAnchorRecord = getOutboundParkingAnchorRecord(targetDateStr);
+  const effectiveReturnOccupancyCtx: ParkingOccupancyContext =
+    typeof loadedAnchorRecord?.outboundTrainDepMins === 'number'
+      ? {
+          outboundTrainDepMins: loadedAnchorRecord.outboundTrainDepMins,
+          isWeekday: isReturnWeekday,
+        }
+      : returnOccupancyCtx;
   const resolvedReturnPlatform = train.platformActual || train.platformPlanned;
   let resolvedReturnParkWalkMins = carEnabled ? stationParkingWalkEst.minutes : 0;
-  if (carEnabled && returnDepStationLabel && resolvedReturnPlatform) {
+  if (
+    carEnabled &&
+    typeof loadedAnchorRecord?.walkMinutes === 'number' &&
+    loadedAnchorRecord.walkMinutes > 0
+  ) {
+    resolvedReturnParkWalkMins = loadedAnchorRecord.walkMinutes;
+  } else if (carEnabled && returnDepStationLabel && resolvedReturnPlatform) {
     try {
       const platEst = await resolveStationParkingWalkMinutes(
         returnDepStationLabel,
-        resolvedReturnPlatform
+        resolvedReturnPlatform,
+        undefined,
+        effectiveReturnOccupancyCtx
       );
       resolvedReturnParkWalkMins = platEst.minutes;
     } catch {}
@@ -2495,7 +2595,6 @@ async function computeReturnItinerary(
     ? parseTimeToMinutes(train.arrivalTimeActual || train.arrivalTimePlanned || '')
     : parseTimeToMinutes(train.arrivalTimePlanned || train.arrivalTimeActual || '');
 
-  const targetDateStr = formatLocalIsoDate(targetDate);
   const legs: TripLeg[] = [];
   let lectureTimeStatus: CommuterItinerary['lectureTimeStatus'] | undefined = undefined;
   let initialStartMins = stationArrivalMins;
@@ -2813,7 +2912,7 @@ async function computeReturnItinerary(
               prelimLegs.push({
                 id: 'return-car-leg',
                 type: 'car',
-                title: `Rientro in Auto verso ${config.originAddress}`,
+                title: `Rientro in auto verso ${config.originAddress}`,
                 subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (~${prelimCarDur} min • ${prelimKm} km)`,
                 startTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
                 endTime: minutesToTime(prelimHomeArrM),
@@ -2889,6 +2988,7 @@ async function computeReturnItinerary(
           minDepartureTime: computedMinDepTime,
           arrivalBufferMinutes: 5,
           preferLatestBeforeDeadline: computedPreferLatest,
+          trainPlatform: train.platformActual || train.platformPlanned,
           forceRefresh,
         });
         prefetchedReturnBoard = boardData;
@@ -3468,7 +3568,7 @@ async function computeReturnItinerary(
     legs.push({
       id: 'return-car-leg',
       type: 'car',
-      title: `Rientro in Auto verso ${config.originAddress}`,
+      title: `Rientro in auto verso ${config.originAddress}`,
       subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (~${carDuration} min • ${carDistanceKm} km)`,
       startTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
       endTime: minutesToTime(homeArrivalMins),

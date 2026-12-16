@@ -26,6 +26,8 @@ import {
   analyzeTransitRouteFluency,
   estimateDynamicTransitCrowding,
   fetchLiveUrbanWeather,
+  resolveStationPlatformCoords,
+  ResolvedStationPlatformCoords,
 } from './drivingRouter';
 import { getCachedTrafficSignals } from './trafficSignals';
 import { getCachedDisruptionsSync } from './disruptionsService';
@@ -1887,6 +1889,8 @@ export async function getStationTransitBoard(options: {
   minDepartureTime?: string;
   arrivalBufferMinutes?: number;
   preferLatestBeforeDeadline?: boolean;
+  /** Numero binario di salita/discesa del treno (es. "3", "14") per calcolare dinamicamente il tratto a piedi binario <-> fermata */
+  trainPlatform?: string;
   forceRefresh?: boolean;
   fastTimingOnly?: boolean;
   signal?: AbortSignal;
@@ -1904,6 +1908,7 @@ export async function getStationTransitBoard(options: {
     minDepartureTime,
     arrivalBufferMinutes,
     preferLatestBeforeDeadline = false,
+    trainPlatform,
     forceRefresh = false,
     fastTimingOnly = false,
     signal,
@@ -1919,6 +1924,19 @@ export async function getStationTransitBoard(options: {
   );
 
   const stCoords = providedStCoords || resolveStationCoordinates(stationName);
+
+  // Avvia in parallelo (0ms latenza extra) la risoluzione dinamica delle coordinate OSM del binario reale
+  // della stazione (o baricentro binari) per calcolare il vero tratto a piedi binario <-> fermata mezzi
+  const isRailwayStationContext =
+    Boolean(stationName) && !stationName.toLowerCase().includes('mia posizione');
+  const stationPlatformGeoPromise: Promise<ResolvedStationPlatformCoords | null> =
+    isRailwayStationContext
+      ? resolveStationPlatformCoords(
+          stationName,
+          trainPlatform,
+          stCoords ? { lat: stCoords.lat, lon: stCoords.lng } : undefined
+        ).catch(() => null)
+      : Promise.resolve(null);
 
   let tgCoords = providedTgCoords;
   if (!tgCoords && targetName) {
@@ -2720,6 +2738,7 @@ export async function getStationTransitBoard(options: {
           low.includes('autostazione')
         );
       };
+      const resolvedPlatformGeo = await stationPlatformGeoPromise;
       const directLinesSet = new Set<string>();
       const seenTripIds = new Set<string>();
 
@@ -2980,18 +2999,40 @@ export async function getStationTransitBoard(options: {
         );
         const realWalkAfter = calculateRealWalkMinutes(toStopCoords, finalDestCoords, walkAfterPolyline);
 
-        // Tempo reale a piedi dal binario/stazione alla fermata di salita (senza alcun minimo fisso standard):
-        // se la fermata è adiacente (< 20m) vale 0 min, altrimenti usa la distanza pedonale reale per quella stazione.
+        // Tempo reale dinamico a piedi dal binario di discesa alla fermata di salita del mezzo:
+        // usa le coordinate OSM reali del binario (railway=platform, abbinato a trainPlatform se noto)
+        // verso la fermata esatta del bus/metro (fromStopCoords) + eventuale passaggio scale/sottopasso,
+        // senza nessun valore statico preimpostato per stazione.
+        const isOriginRailwayStation =
+          direction === 'to_campus' &&
+          Boolean(stationName) &&
+          !stationName.toLowerCase().includes('mia posizione');
         const walkBeforeSec = walkBeforeLegs.reduce(
           (acc, l) => acc + (typeof l.duration === 'number' ? l.duration : 0),
           0
         );
         const apiBeforeMin = Math.round(walkBeforeSec / 60);
-        const walkBeforeMinutes = preBefore
+        const rawWalkBeforeMinutes = preBefore
           ? preBefore.minutes
           : apiBeforeMin > 0 && Math.abs(apiBeforeMin - realWalkBefore.minutes) <= 1
             ? apiBeforeMin
             : realWalkBefore.minutes;
+
+        let walkBeforeMinutes = rawWalkBeforeMinutes;
+        if (isOriginRailwayStation && resolvedPlatformGeo) {
+          const platToStop = calculateRealWalkMinutes(
+            { lat: resolvedPlatformGeo.lat, lng: resolvedPlatformGeo.lon },
+            fromStopCoords
+          );
+          const passageExtraMin =
+            resolvedPlatformGeo.hasUnderpassOrSteps && platToStop.distanceMeters >= 25
+              ? 1
+              : 0;
+          walkBeforeMinutes = Math.max(
+            rawWalkBeforeMinutes,
+            platToStop.minutes + passageExtraMin
+          );
+        }
 
         // 2) Raccolta avvisi attivi su tutte le tratte (inclusi cantieri/deviazioni/traffico)
         const alertMsgs: string[] = [];
@@ -3289,17 +3330,34 @@ export async function getStationTransitBoard(options: {
             ? Math.max(1, clockDiffMins(estDepMins, estAlightMins))
             : Math.max(1, firstLegDetail?.durationMinutes || scheduledInVehicleMinutes);
 
-        // 4) Camminata dalla fermata di discesa fino alla destinazione finale (walkAfter)
+        // 4) Camminata reale dinamica dalla fermata di discesa fino alla destinazione finale (o al binario reale)
         const walkAfterSec = walkAfterLegs.reduce(
           (acc, l) => acc + (typeof l.duration === 'number' ? l.duration : 0),
           0
         );
         const apiAfterMin = Math.round(walkAfterSec / 60);
-        const walkAfterMinutes = preAfter
+        const rawWalkAfterMinutes = preAfter
           ? preAfter.minutes
           : apiAfterMin > 0 && Math.abs(apiAfterMin - realWalkAfter.minutes) <= 2
             ? apiAfterMin
             : realWalkAfter.minutes;
+        const isDestRailwayStation =
+          direction === 'to_station' && Boolean(stationName);
+        let walkAfterMinutes = rawWalkAfterMinutes;
+        if (isDestRailwayStation && resolvedPlatformGeo) {
+          const stopToPlat = calculateRealWalkMinutes(
+            toStopCoords,
+            { lat: resolvedPlatformGeo.lat, lng: resolvedPlatformGeo.lon }
+          );
+          const passageExtraMin =
+            resolvedPlatformGeo.hasUnderpassOrSteps && stopToPlat.distanceMeters >= 25
+              ? 1
+              : 0;
+          walkAfterMinutes = Math.max(
+            rawWalkAfterMinutes,
+            stopToPlat.minutes + passageExtraMin
+          );
+        }
 
         const durationMinutes = Math.max(1, inVehicleMinutes + walkAfterMinutes);
         const totalDoorToDoorMinutes = Math.max(

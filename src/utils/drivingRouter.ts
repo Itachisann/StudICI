@@ -3842,19 +3842,43 @@ export interface StationParkingWalkEstimate {
   source: "osm_parking" | "none";
   updatedAt: number;
   platformRef?: string;
+  /** Fattore di saturazione parcheggio applicato (0 = vuoto/vicino, 1 = saturo/in fondo) */
+  occupancyRatio?: number;
+}
+
+export interface ParkingOccupancyContext {
+  /** Minuti dalla mezzanotte della partenza treno di andata (ora in cui l'auto viene parcheggiata) */
+  outboundTrainDepMins?: number;
+  /** True nei giorni feriali (Lun-Ven), false sabato/domenica */
+  isWeekday?: boolean;
 }
 
 interface CachedStationGeometry {
   platforms: StationPlatformNode[];
   hasUnderpassOrSteps: boolean;
   nearestParking: { lat: number; lon: number; name?: string } | null;
-  walkByPlatform: Record<string, { minutes: number; distanceMeters: number }>;
-  defaultWalkMinutes: number;
-  defaultDistanceMeters: number;
+  /** Punto più vicino ai binari del parcheggio stazione (parcheggio libero) */
+  nearParkingPoint?: { lat: number; lon: number } | null;
+  /** Punto più lontano / fondo del complesso parcheggi stazione (parcheggio saturo nelle ore di punta) */
+  farParkingPoint?: { lat: number; lon: number } | null;
+  walkByPlatform: Record<
+    string,
+    {
+      minSeconds: number;
+      maxSeconds: number;
+      minMeters: number;
+      maxMeters: number;
+      needsPassage: boolean;
+    }
+  >;
+  defaultMinSeconds: number;
+  defaultMaxSeconds: number;
+  defaultMinMeters: number;
+  defaultMaxMeters: number;
   updatedAt: number;
 }
 
-const STATION_PARKING_WALK_CACHE_KEY = "@studici_station_parking_walk_v3";
+const STATION_PARKING_WALK_CACHE_KEY = "@studici_station_parking_walk_v4";
 const STATION_PARKING_WALK_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 giorni
 const stationGeometryCache = new Map<string, CachedStationGeometry>();
 const stationGeometryInFlight = new Map<
@@ -3863,9 +3887,141 @@ const stationGeometryInFlight = new Map<
 >();
 const stationPlatformRouteInFlight = new Map<
   string,
-  Promise<{ minutes: number; distanceMeters: number }>
+  Promise<{
+    minSeconds: number;
+    maxSeconds: number;
+    minMeters: number;
+    maxMeters: number;
+    needsPassage: boolean;
+  }>
 >();
+const OUTBOUND_PARKING_ANCHOR_STORAGE_KEY = "@studici_outbound_parking_anchors_v1";
+
+export interface OutboundParkingAnchorRecord {
+  outboundTrainDepMins: number;
+  walkMinutes?: number;
+  stationKey?: string;
+}
+
+/** Mappa per data ISO (YYYY-MM-DD) dell'ancora di parcheggio dell'andata (orario treno + minuti a piedi calcolati), così il ritorno dello stesso giorno usa lo stesso posto auto */
+const outboundParkingAnchorByDate = new Map<string, OutboundParkingAnchorRecord>();
 let stationParkingWalkLoaded = false;
+
+function persistOutboundParkingAnchors(): void {
+  try {
+    const entries = Array.from(outboundParkingAnchorByDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-14);
+    const obj: Record<string, OutboundParkingAnchorRecord> = {};
+    for (const [k, v] of entries) {
+      obj[k] = v;
+    }
+    void AsyncStorage.setItem(
+      OUTBOUND_PARKING_ANCHOR_STORAGE_KEY,
+      JSON.stringify(obj),
+    );
+  } catch {}
+}
+
+export function recordOutboundParkingAnchor(
+  dateIso: string,
+  outboundTrainDepMins: number,
+  walkMinutes?: number,
+  stationName?: string,
+): void {
+  if (!dateIso || !Number.isFinite(outboundTrainDepMins) || outboundTrainDepMins < 0) {
+    return;
+  }
+  const prev = outboundParkingAnchorByDate.get(dateIso);
+  const stationKey = stationName ? normalizeStationParkingKey(stationName) : prev?.stationKey;
+  const resolvedWalk =
+    typeof walkMinutes === "number" && Number.isFinite(walkMinutes) && walkMinutes >= 0
+      ? Math.round(walkMinutes)
+      : prev?.walkMinutes;
+  outboundParkingAnchorByDate.set(dateIso, {
+    outboundTrainDepMins,
+    walkMinutes: resolvedWalk,
+    stationKey,
+  });
+  persistOutboundParkingAnchors();
+}
+
+export function getOutboundParkingAnchor(dateIso: string): number | undefined {
+  return dateIso ? outboundParkingAnchorByDate.get(dateIso)?.outboundTrainDepMins : undefined;
+}
+
+export function getOutboundParkingAnchorRecord(
+  dateIso: string,
+): OutboundParkingAnchorRecord | undefined {
+  return dateIso ? outboundParkingAnchorByDate.get(dateIso) : undefined;
+}
+
+function smoothRamp(t: number, start: number, end: number): number {
+  if (t <= start) return 0;
+  if (t >= end) return 1;
+  const x = (t - start) / (end - start);
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Modello deterministico stock-and-flow di occupazione dei parcheggi di stazione pendolari [0.0 .. 1.0]
+ * basato sull'orario di partenza del treno di ANDATA (momento in cui l'auto viene parcheggiata).
+ *
+ * Incrocia accumulo ingressi e ondate di svuotamento/rientro di 3 coorti reali:
+ * - Coorte A (55% — lavoratori/pendolari full-time): parcheggiano 06:00–08:15, liberano 16:30–19:30
+ * - Coorte B (30% — studenti mattutini / turni 7–13): parcheggiano 06:45–08:45, liberano 13:00–15:30
+ * - Coorte C (15% — utenti tarda mattina/pomeriggio): parcheggiano 09:00–14:00, liberano 16:00–19:30
+ *
+ * Risultato:
+ * - Weekend/festivi: 0.15 (parcheggio libero)
+ * - Feriali < 06:00: ~0.12
+ * - Feriali 06:00–08:15: riempimento rapido (0.12 -> 0.92)
+ * - Feriali 08:15–13:00: plateau di saturazione piena (0.92 -> 1.00) perché i pendolari del mattino
+ *   non hanno ancora smontato e tengono occupati i posti fino al rientro delle 13:00+
+ * - Feriali 13:00–15:30: primo svuotamento parziale (1.00 -> ~0.68) al rientro della fascia 7–13
+ * - Feriali 15:30–19:30: svuotamento progressivo fino al rientro serale (0.68 -> 0.12)
+ */
+export function computeParkingOccupancyRatio(
+  ctx?: ParkingOccupancyContext,
+): number {
+  if (!ctx || typeof ctx.outboundTrainDepMins !== "number" || ctx.outboundTrainDepMins < 0) {
+    return 0.45;
+  }
+  if (ctx.isWeekday === false) {
+    return 0.15;
+  }
+  const t = ctx.outboundTrainDepMins;
+  // Coorte A: pendolari full-time (entrano 06:00-08:15 [360..495], escono 16:30-19:30 [990..1170])
+  const cohortA = 0.55 * (smoothRamp(t, 360, 495) - smoothRamp(t, 990, 1170));
+  // Coorte B: studenti mattina / turni 7-13 (entrano 06:45-08:45 [405..525], escono 13:00-15:30 [780..930])
+  const cohortB = 0.30 * (smoothRamp(t, 405, 525) - smoothRamp(t, 780, 930));
+  // Coorte C: arrivi tarda mattina / pomeriggio (entrano 09:00-14:00 [540..840], escono 16:00-19:30 [960..1170])
+  const cohortC = 0.15 * (smoothRamp(t, 540, 840) - smoothRamp(t, 960, 1170));
+
+  const baseline = 0.12;
+  const activeStock = Math.max(0, cohortA + cohortB + cohortC);
+  return Math.max(0.12, Math.min(1.0, baseline + activeStock * 0.92));
+}
+
+function interpolateParkingWalk(
+  minSeconds: number,
+  maxSeconds: number,
+  minMeters: number,
+  maxMeters: number,
+  needsPassage: boolean,
+  occupancyRatio: number,
+): { minutes: number; distanceMeters: number } {
+  const ratio = Math.max(0, Math.min(1, occupancyRatio));
+  const effMeters = Math.round(minMeters + ratio * Math.max(0, maxMeters - minMeters));
+  const effBaseSec = minSeconds + ratio * Math.max(0, maxSeconds - minSeconds);
+  const passageExtraSec = needsPassage && effMeters >= 20 ? 35 : 0;
+  const totalSec = effBaseSec + passageExtraSec;
+  const minutes =
+    effMeters < 20
+      ? 0
+      : Math.max(1, Math.min(12, Math.round(totalSec / 60)));
+  return { minutes, distanceMeters: effMeters };
+}
 
 function normalizeStationParkingKey(stationName: string): string {
   return (stationName || "")
@@ -3922,17 +4078,37 @@ async function ensureStationParkingWalkCacheLoaded(): Promise<void> {
   if (stationParkingWalkLoaded) return;
   stationParkingWalkLoaded = true;
   try {
-    const raw = await AsyncStorage.getItem(STATION_PARKING_WALK_CACHE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, CachedStationGeometry>;
-    const now = Date.now();
-    for (const [k, v] of Object.entries(parsed || {})) {
-      if (
-        v &&
-        typeof v.updatedAt === "number" &&
-        now - v.updatedAt < STATION_PARKING_WALK_TTL_MS
-      ) {
-        stationGeometryCache.set(k, v);
+    const [raw, rawAnchors] = await Promise.all([
+      AsyncStorage.getItem(STATION_PARKING_WALK_CACHE_KEY),
+      AsyncStorage.getItem(OUTBOUND_PARKING_ANCHOR_STORAGE_KEY),
+    ]);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, CachedStationGeometry>;
+      const now = Date.now();
+      for (const [k, v] of Object.entries(parsed || {})) {
+        if (
+          v &&
+          typeof v.updatedAt === "number" &&
+          now - v.updatedAt < STATION_PARKING_WALK_TTL_MS
+        ) {
+          stationGeometryCache.set(k, v);
+        }
+      }
+    }
+    if (rawAnchors) {
+      const parsedAnchors = JSON.parse(rawAnchors) as Record<
+        string,
+        OutboundParkingAnchorRecord
+      >;
+      for (const [dateIso, rec] of Object.entries(parsedAnchors || {})) {
+        if (
+          rec &&
+          typeof rec.outboundTrainDepMins === "number" &&
+          Number.isFinite(rec.outboundTrainDepMins) &&
+          !outboundParkingAnchorByDate.has(dateIso)
+        ) {
+          outboundParkingAnchorByDate.set(dateIso, rec);
+        }
       }
     }
   } catch {}
@@ -3951,11 +4127,11 @@ async function persistStationParkingWalkCache(): Promise<void> {
   } catch {}
 }
 
-async function computeFootRouteWithPassage(
+async function computeRawFootRoute(
   from: { lat: number; lon: number },
   to: { lat: number; lon: number },
   needsUnderpassOrSteps: boolean,
-): Promise<{ minutes: number; distanceMeters: number }> {
+): Promise<{ seconds: number; distanceMeters: number }> {
   const straightMeters =
     haversineDistanceKm(from.lat, from.lon, to.lat, to.lon) * 1000;
   let walkMeters = Math.round(
@@ -3981,7 +4157,7 @@ async function computeFootRouteWithPassage(
             typeof route.distance === "number" &&
             typeof route.duration === "number" &&
             route.distance >= 0 &&
-            route.distance <= 1200
+            route.distance <= 1400
           ) {
             walkMeters = Math.round(route.distance);
             walkSeconds = Math.round(route.duration);
@@ -3993,26 +4169,17 @@ async function computeFootRouteWithPassage(
     } catch {}
   }
 
-  // Se la stazione ha sottopassaggio/scale (es. binario intermedio > 1 o tunnel pedonale OSM),
-  // aggiunge un margine realistico di 35s per discesa carrozza + rampe scale/sottopasso
-  const passageExtraSec =
-    needsUnderpassOrSteps && walkMeters >= 20 ? 35 : 0;
-  const totalSec = walkSeconds + passageExtraSec;
-  const minutes =
-    walkMeters < 20
-      ? 0
-      : Math.max(1, Math.min(12, Math.round(totalSec / 60)));
-
-  return { minutes, distanceMeters: walkMeters };
+  return { seconds: walkSeconds, distanceMeters: walkMeters };
 }
 
 /**
  * Lettura sincrona dalla cache in memoria del tempo reale a piedi (binario <-> parcheggio)
- * per la stazione (e opzionalmente il binario specifico) indicati.
+ * per la stazione, il binario e la fascia oraria di occupazione parcheggio indicati.
  */
 export function getCachedStationParkingWalkMinutesSync(
   stationName: string,
   platformNumber?: string,
+  occupancyContext?: ParkingOccupancyContext,
 ): number {
   const key = normalizeStationParkingKey(stationName);
   if (!key) return 0;
@@ -4021,11 +4188,27 @@ export function getCachedStationParkingWalkMinutesSync(
     cached &&
     Date.now() - cached.updatedAt < STATION_PARKING_WALK_TTL_MS
   ) {
+    const ratio = computeParkingOccupancyRatio(occupancyContext);
     const platKey = normalizePlatformToken(platformNumber);
     if (platKey && cached.walkByPlatform?.[platKey]) {
-      return Math.max(0, cached.walkByPlatform[platKey].minutes);
+      const pw = cached.walkByPlatform[platKey];
+      return interpolateParkingWalk(
+        pw.minSeconds,
+        pw.maxSeconds,
+        pw.minMeters,
+        pw.maxMeters,
+        pw.needsPassage,
+        ratio,
+      ).minutes;
     }
-    return Math.max(0, cached.defaultWalkMinutes);
+    return interpolateParkingWalk(
+      cached.defaultMinSeconds,
+      cached.defaultMaxSeconds,
+      cached.defaultMinMeters,
+      cached.defaultMaxMeters,
+      cached.hasUnderpassOrSteps,
+      ratio,
+    ).minutes;
   }
   return 0;
 }
@@ -4062,7 +4245,7 @@ async function fetchStationOsmElements(
     const n = (stCoords.lat + dLat).toFixed(5);
     const e = (stCoords.lon + dLon).toFixed(5);
     const ctrl = new AbortController();
-    const tId = setTimeout(() => ctrl.abort(), 5000);
+    const tId = setTimeout(() => ctrl.abort(), 8500);
     try {
       const res = await fetch(
         `https://api.openstreetmap.org/api/0.6/map.json?bbox=${w},${s},${e},${n}`,
@@ -4275,7 +4458,10 @@ async function fetchAndCacheStationGeometry(
 
       let nearestParking: { lat: number; lon: number; name?: string } | null =
         null;
+      let farthestParking: { lat: number; lon: number; name?: string } | null =
+        null;
       let minParkDist = Infinity;
+      let maxParkDist = -1;
       for (const pk of parkingPoints) {
         const d =
           haversineDistanceKm(avgPlatform.lat, avgPlatform.lon, pk.lat, pk.lon) *
@@ -4284,6 +4470,11 @@ async function fetchAndCacheStationGeometry(
           minParkDist = d;
           nearestParking = pk;
         }
+        // Parcheggio secondario / fondo area parcheggi entro 380m dai binari (es. parcheggi overflow pendolari)
+        if (d <= 380 && d > maxParkDist) {
+          maxParkDist = d;
+          farthestParking = pk;
+        }
       }
 
       if (!nearestParking) {
@@ -4291,9 +4482,13 @@ async function fetchAndCacheStationGeometry(
           platforms,
           hasUnderpassOrSteps,
           nearestParking: null,
+          nearParkingPoint: null,
+          farParkingPoint: null,
           walkByPlatform: {},
-          defaultWalkMinutes: 0,
-          defaultDistanceMeters: 0,
+          defaultMinSeconds: 0,
+          defaultMaxSeconds: 0,
+          defaultMinMeters: 0,
+          defaultMaxMeters: 0,
           updatedAt: Date.now(),
         };
         stationGeometryCache.set(key, emptyGeo);
@@ -4301,19 +4496,50 @@ async function fetchAndCacheStationGeometry(
         return emptyGeo;
       }
 
-      const defaultWalk = await computeFootRouteWithPassage(
-        avgPlatform,
-        nearestParking,
-        hasUnderpassOrSteps || platforms.length >= 2,
-      );
+      const needsPassageDefault = hasUnderpassOrSteps || platforms.length >= 2;
+      const hasDistinctFarLot =
+        Boolean(farthestParking) &&
+        farthestParking !== nearestParking &&
+        maxParkDist - minParkDist >= 45;
+
+      const [nearRoute, farRouteRaw] = await Promise.all([
+        computeRawFootRoute(avgPlatform, nearestParking, needsPassageDefault),
+        hasDistinctFarLot && farthestParking
+          ? computeRawFootRoute(avgPlatform, farthestParking, needsPassageDefault)
+          : Promise.resolve(null),
+      ]);
+
+      // Se esiste un solo parcheggio vicino, il "fondo" dello spazio parcheggi aggiunge una profondità
+      // realistica proporzionale al percorso base (da ~30s fino a max ~95s, es. ~70-120m di fila auto)
+      const defaultMinSeconds = nearRoute.seconds;
+      const defaultMinMeters = nearRoute.distanceMeters;
+      const defaultMaxSeconds =
+        farRouteRaw && farRouteRaw.seconds > nearRoute.seconds + 15
+          ? Math.min(nearRoute.seconds + 240, farRouteRaw.seconds)
+          : nearRoute.distanceMeters < 20
+            ? nearRoute.seconds
+            : nearRoute.seconds + Math.min(95, Math.max(35, Math.round(nearRoute.seconds * 0.55)));
+      const defaultMaxMeters =
+        farRouteRaw && farRouteRaw.distanceMeters > nearRoute.distanceMeters + 20
+          ? Math.min(nearRoute.distanceMeters + 320, farRouteRaw.distanceMeters)
+          : nearRoute.distanceMeters < 20
+            ? nearRoute.distanceMeters
+            : nearRoute.distanceMeters + Math.min(120, Math.max(45, Math.round(nearRoute.distanceMeters * 0.55)));
 
       const geo: CachedStationGeometry = {
         platforms,
-        hasUnderpassOrSteps: hasUnderpassOrSteps || platforms.length >= 2,
+        hasUnderpassOrSteps: needsPassageDefault,
         nearestParking,
+        nearParkingPoint: { lat: nearestParking.lat, lon: nearestParking.lon },
+        farParkingPoint:
+          hasDistinctFarLot && farthestParking
+            ? { lat: farthestParking.lat, lon: farthestParking.lon }
+            : null,
         walkByPlatform: {},
-        defaultWalkMinutes: defaultWalk.minutes,
-        defaultDistanceMeters: defaultWalk.distanceMeters,
+        defaultMinSeconds,
+        defaultMaxSeconds,
+        defaultMinMeters,
+        defaultMaxMeters,
         updatedAt: Date.now(),
       };
       stationGeometryCache.set(key, geo);
@@ -4332,24 +4558,25 @@ async function fetchAndCacheStationGeometry(
 
 /**
  * Calcola dinamicamente il tempo reale di percorrenza a piedi tra il binario specifico
- * (se noto, es. Binario 3) o il baricentro binari della stazione e il parcheggio pubblico
- * più vicino, passando dal percorso pedonale reale OSRM (inclusi sottopassaggi e scale OSM):
- * - nessun valore fisso standard (es. 3 min);
- * - se il parcheggio è adiacente (< 20m) o assente -> 0 min;
- * - se Overpass è lento al primo avvio, non blocca l'UI oltre 2.5s ma completa in background e cacha per 30 giorni.
+ * (se noto, es. Binario 3) o il baricentro binari della stazione e il parcheggio pubblico,
+ * modulando la distanza tra ingresso parcheggio (libero) e fondo/overflow parcheggi (ore di punta)
+ * in base alla curva di saturazione pendolari dell'orario di andata della giornata.
  */
 export async function resolveStationParkingWalkMinutes(
   stationName: string,
   platformNumber?: string,
   providedStationCoords?: { lat: number; lon: number },
+  occupancyContext?: ParkingOccupancyContext,
 ): Promise<StationParkingWalkEstimate> {
   const key = normalizeStationParkingKey(stationName);
+  const occupancyRatio = computeParkingOccupancyRatio(occupancyContext);
   if (!key) {
     return {
       minutes: 0,
       distanceMeters: 0,
       source: "none",
       updatedAt: Date.now(),
+      occupancyRatio,
     };
   }
 
@@ -4369,6 +4596,7 @@ export async function resolveStationParkingWalkMinutes(
         distanceMeters: 0,
         source: "none",
         updatedAt: Date.now(),
+        occupancyRatio,
       };
     }
 
@@ -4380,8 +4608,6 @@ export async function resolveStationParkingWalkMinutes(
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 5500)),
     ]);
 
-    // Se Overpass non ha ancora risposto entro 2.5s, usa subito fallback rapido Photon + OSRM
-    // (senza sovrascrivere la cache, che verrà popolata da Overpass appena termina)
     if (!geo) {
       try {
         const pRes = await queryPhotonGeocode(
@@ -4393,16 +4619,25 @@ export async function resolveStationParkingWalkMinutes(
             haversineDistanceKm(stCoords.lat, stCoords.lon, pRes.lat, pRes.lon) *
             1000;
           if (straightM <= 450) {
-            const quickWalk = await computeFootRouteWithPassage(
+            const quickRaw = await computeRawFootRoute(
               stCoords,
               { lat: pRes.lat, lon: pRes.lon },
               true,
             );
+            const quick = interpolateParkingWalk(
+              quickRaw.seconds,
+              quickRaw.seconds + Math.min(90, Math.round(quickRaw.seconds * 0.5)),
+              quickRaw.distanceMeters,
+              quickRaw.distanceMeters + Math.min(110, Math.round(quickRaw.distanceMeters * 0.5)),
+              true,
+              occupancyRatio,
+            );
             return {
-              minutes: quickWalk.minutes,
-              distanceMeters: quickWalk.distanceMeters,
-              source: quickWalk.minutes > 0 ? "osm_parking" : "none",
+              minutes: quick.minutes,
+              distanceMeters: quick.distanceMeters,
+              source: quick.minutes > 0 ? "osm_parking" : "none",
               updatedAt: Date.now(),
+              occupancyRatio,
             };
           }
         }
@@ -4412,6 +4647,7 @@ export async function resolveStationParkingWalkMinutes(
         distanceMeters: 0,
         source: "none",
         updatedAt: Date.now(),
+        occupancyRatio,
       };
     }
   }
@@ -4422,6 +4658,7 @@ export async function resolveStationParkingWalkMinutes(
       distanceMeters: 0,
       source: "none",
       updatedAt: geo.updatedAt,
+      occupancyRatio,
     };
   }
 
@@ -4430,12 +4667,21 @@ export async function resolveStationParkingWalkMinutes(
   if (platKey) {
     if (geo.walkByPlatform?.[platKey]) {
       const cachedPlat = geo.walkByPlatform[platKey];
+      const interp = interpolateParkingWalk(
+        cachedPlat.minSeconds,
+        cachedPlat.maxSeconds,
+        cachedPlat.minMeters,
+        cachedPlat.maxMeters,
+        cachedPlat.needsPassage,
+        occupancyRatio,
+      );
       return {
-        minutes: cachedPlat.minutes,
-        distanceMeters: cachedPlat.distanceMeters,
-        source: cachedPlat.minutes > 0 ? "osm_parking" : "none",
+        minutes: interp.minutes,
+        distanceMeters: interp.distanceMeters,
+        source: interp.minutes > 0 ? "osm_parking" : "none",
         updatedAt: geo.updatedAt,
         platformRef: platKey,
+        occupancyRatio,
       };
     }
 
@@ -4446,11 +4692,29 @@ export async function resolveStationParkingWalkMinutes(
       if (!routeTask) {
         const isNotFirstTrack = platKey !== "1" && platKey !== "1TR";
         const needsPassage = geo.hasUnderpassOrSteps || isNotFirstTrack;
-        routeTask = computeFootRouteWithPassage(
-          matchedPlatform,
-          geo.nearestParking,
-          needsPassage,
-        ).finally(() => {
+        routeTask = (async () => {
+          const [nearR, farR] = await Promise.all([
+            computeRawFootRoute(matchedPlatform, geo.nearestParking!, needsPassage),
+            geo.farParkingPoint
+              ? computeRawFootRoute(matchedPlatform, geo.farParkingPoint, needsPassage)
+              : Promise.resolve(null),
+          ]);
+          const minSeconds = nearR.seconds;
+          const minMeters = nearR.distanceMeters;
+          const maxSeconds =
+            farR && farR.seconds > nearR.seconds + 15
+              ? Math.min(nearR.seconds + 240, farR.seconds)
+              : nearR.distanceMeters < 20
+                ? nearR.seconds
+                : nearR.seconds + Math.min(95, Math.max(35, Math.round(nearR.seconds * 0.55)));
+          const maxMeters =
+            farR && farR.distanceMeters > nearR.distanceMeters + 20
+              ? Math.min(nearR.distanceMeters + 320, farR.distanceMeters)
+              : nearR.distanceMeters < 20
+                ? nearR.distanceMeters
+                : nearR.distanceMeters + Math.min(120, Math.max(45, Math.round(nearR.distanceMeters * 0.55)));
+          return { minSeconds, maxSeconds, minMeters, maxMeters, needsPassage };
+        })().finally(() => {
           stationPlatformRouteInFlight.delete(routeKey);
         });
         stationPlatformRouteInFlight.set(routeKey, routeTask);
@@ -4461,20 +4725,107 @@ export async function resolveStationParkingWalkMinutes(
         [platKey]: platWalk,
       };
       void persistStationParkingWalkCache();
+      const interp = interpolateParkingWalk(
+        platWalk.minSeconds,
+        platWalk.maxSeconds,
+        platWalk.minMeters,
+        platWalk.maxMeters,
+        platWalk.needsPassage,
+        occupancyRatio,
+      );
       return {
-        minutes: platWalk.minutes,
-        distanceMeters: platWalk.distanceMeters,
-        source: platWalk.minutes > 0 ? "osm_parking" : "none",
+        minutes: interp.minutes,
+        distanceMeters: interp.distanceMeters,
+        source: interp.minutes > 0 ? "osm_parking" : "none",
         updatedAt: geo.updatedAt,
         platformRef: platKey,
+        occupancyRatio,
       };
     }
   }
 
+  const defaultInterp = interpolateParkingWalk(
+    geo.defaultMinSeconds,
+    geo.defaultMaxSeconds,
+    geo.defaultMinMeters,
+    geo.defaultMaxMeters,
+    geo.hasUnderpassOrSteps,
+    occupancyRatio,
+  );
   return {
-    minutes: geo.defaultWalkMinutes,
-    distanceMeters: geo.defaultDistanceMeters,
-    source: geo.defaultWalkMinutes > 0 ? "osm_parking" : "none",
+    minutes: defaultInterp.minutes,
+    distanceMeters: defaultInterp.distanceMeters,
+    source: defaultInterp.minutes > 0 ? "osm_parking" : "none",
     updatedAt: geo.updatedAt,
+    occupancyRatio,
+  };
+}
+
+export interface ResolvedStationPlatformCoords {
+  lat: number;
+  lon: number;
+  hasUnderpassOrSteps: boolean;
+  matchedPlatform: boolean;
+}
+
+/**
+ * Restituisce dinamicamente le coordinate reali OSM del binario di salita/discesa
+ * (o il baricentro dei binari ferroviari della stazione se il numero binario non è noto)
+ * e la presenza di sottopassaggi/scale, riutilizzando la cache geometrica 30 giorni.
+ */
+export async function resolveStationPlatformCoords(
+  stationName: string,
+  platformNumber?: string,
+  providedStationCoords?: { lat: number; lon: number },
+): Promise<ResolvedStationPlatformCoords | null> {
+  const key = normalizeStationParkingKey(stationName);
+  if (!key) return null;
+
+  await ensureStationParkingWalkCacheLoaded();
+
+  let geo = stationGeometryCache.get(key) || null;
+  if (geo && Date.now() - geo.updatedAt >= STATION_PARKING_WALK_TTL_MS) {
+    geo = null;
+  }
+
+  if (!geo) {
+    const stCoords =
+      providedStationCoords || (await resolveStationCoordinates(stationName));
+    if (!stCoords) return null;
+
+    const geoPromise = fetchAndCacheStationGeometry(key, stationName, stCoords);
+    geo = await Promise.race([
+      geoPromise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
+  }
+
+  if (!geo || geo.platforms.length === 0) {
+    return null;
+  }
+
+  const matched = matchPlatformNode(geo.platforms, platformNumber);
+  if (matched) {
+    return {
+      lat: matched.lat,
+      lon: matched.lon,
+      hasUnderpassOrSteps:
+        geo.hasUnderpassOrSteps ||
+        (normalizePlatformToken(platformNumber) !== "1" &&
+          geo.platforms.length >= 2),
+      matchedPlatform: true,
+    };
+  }
+
+  const avgLat =
+    geo.platforms.reduce((sum, p) => sum + p.lat, 0) / geo.platforms.length;
+  const avgLon =
+    geo.platforms.reduce((sum, p) => sum + p.lon, 0) / geo.platforms.length;
+
+  return {
+    lat: avgLat,
+    lon: avgLon,
+    hasUnderpassOrSteps: geo.hasUnderpassOrSteps || geo.platforms.length >= 2,
+    matchedPlatform: false,
   };
 }

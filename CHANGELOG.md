@@ -5,6 +5,16 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.0.10
+
+### Viaggio, Percorsi in Stazione e Parcheggio Dinamico
+- **Calcolo dinamico binario ↔ fermata mezzi (`drivingRouter.ts`, `transitBoardService.ts`, `commuterOptimizer.ts`, `TransitBoardCard.tsx`, `viaggio.tsx`)**: introdotto `resolveStationPlatformCoords` basato sui dati OSM della stazione (`railway=platform` con `ref`, sottopassaggi/scale e cache 30 giorni). Sia all'andata (`walkBeforeMinutes`, dal binario di discesa alla fermata bus/metro) sia al ritorno (`walkAfterMinutes`, dalla fermata di discesa al binario di partenza) il tempo a piedi viene calcolato dinamicamente dalle coordinate reali del binario del treno fino alla fermata specifica del mezzo, eliminando i minimi statici fissi.
+- **Modello dinamico di occupazione/svuotamento parcheggi di stazione (`drivingRouter.ts`, `commuterOptimizer.ts`, `viaggio.tsx`)**:
+  - Estesa la cache geometrica di stazione (`@studici_station_parking_walk_v4`) per misurare sia il parcheggio più vicino (`nearestParking`) sia il fondo/parcheggio secondario entro 380m (`farthestParking`) via OSRM foot per ciascun binario.
+  - Introdotto in `computeParkingOccupancyRatio` un modello deterministico *stock-and-flow* a 3 coorti pendolari (full-time, studenti/turni 7–13, arrivi tarda mattina) basato sull'orario del treno di andata: mantiene la saturazione piena nella fascia `08:15–13:00` finché non iniziano i rientri dalle `13:00` in poi.
+  - Separato l'anticipo personalizzato (`parkingBufferMinutes`) dalla camminata dinamica: all'andata la tappa `Parcheggio & accesso` somma entrambi (`X min + Y min a piedi`) e salva l'ancora giornaliera persistita (`@studici_outbound_parking_anchors_v1`), così al ritorno dello stesso giorno vengono applicati gli stessi minuti a piedi dell'andata.
+- **Fix troncamento titolo `Regionale Veloce` (`viaggio.tsx`)**: aggiunta larghezza piena su `stepTitleRow` e `flexWrap: "wrap"` su `stepTitleText` per evitare il taglio a metà parola sui titoli lunghi delle card treno.
+
 ## 3.0.9
 
 [Aggiornamento obbligatorio]
