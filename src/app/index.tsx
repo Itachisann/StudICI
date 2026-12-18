@@ -1094,7 +1094,9 @@ export default function ScheduleScreen() {
             isManualEventActiveOnDate(e, dateStr),
         )
         .map(manualEventToClassEvent);
-      const dayClasses = [...scraped, ...manualForDay];
+      const dayClasses = [...scraped, ...manualForDay].filter(
+        (cls) => !isLessonExcluded(dayIdx, cls, excludedSet),
+      );
       if (dayClasses.length === 0) return;
       try {
         const res = await toggleDayAttendance(
@@ -1111,7 +1113,7 @@ export default function ScheduleScreen() {
         console.error(err);
       }
     },
-    [schedule, manualEvents, degreeUrl, selectedTab?.url],
+    [schedule, manualEvents, excludedSet, degreeUrl, selectedTab?.url],
   );
 
   const { attendedIdSet, attendedDateSet } = useMemo(() => {

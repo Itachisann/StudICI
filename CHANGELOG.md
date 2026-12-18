@@ -5,6 +5,18 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.1.0
+
+### Viaggio, Auto e Treni
+- **Intervallo durata auto `min–max` e finestra LIVE `-30/+30 min` (`drivingRouter.ts`, `commuter.ts`, `commuterOptimizer.ts`, `viaggio.tsx`)**: estesa in `resolveTargetDepartureMsForMapKit` la finestra di traffico live MapKit per oggi a `-30/+30 min` rispetto alla partenza stimata. In modalità non-live i percorsi auto espongono l'intervallo `[minDurationMinutes, maxDurationMinutes]` (mostrato su badge durata, sottotitolo e `CarTrafficStatusBox`) e adottano l'estremo superiore come durata effettiva per garantire l'arrivo entro il treno; in modalità live viene mostrato il singolo valore reale con indicatore `• LIVE`.
+- **Apertura diretta su GPS al ritorno dopo la lezione (`TransitBoardCard.tsx`, `viaggio.tsx`)**: introdotta la prop `defaultOriginMode` su `TransitBoardCard` per inizializzare la scheda direttamente su `current_location` senza flash o animazioni dall'aula non appena viene superato l'orario di partenza dalla lezione al ritorno (`isPastReturnLectureDeparture`), nascondendo la tappa `leave-lecture-leg` fin dal primo render.
+- **Orario stazione di origine su `TrainRouteProgress.tsx`**: uniformata l'etichetta iniziale a `Origine` e aggiunto l'orario compatto di partenza dall'origine quando la corsa parte da una stazione a monte rispetto a quella di salita dell'utente, con orario programmato barrato e orario effettivo affiancato in caso di ritardo o anticipo.
+- **Timeout feed MIT RSS (`disruptionsService.ts`)**: esteso il timeout di `scioperi.mit.gov.it` a `12s` e silenziati i warning sui timeout/abort attesi con fallback sugli eventi già in cache.
+
+### Orario e Presenze
+- **Fix rimozione presenza (`attendance.ts`)**: sostituito `splice()` in-place con `.filter()` immutabile in `toggleAttendanceForDate` e aggiunte copie difensive in `getAttendanceRecords`, `getCachedAttendanceRecords` e `saveAttendanceList`, risolvendo il mancato re-render della UI alla rimozione di una presenza.
+- **Presenza giornaliera e lezioni escluse (`index.tsx`)**: in `handleDayLongPress`, filtrate le lezioni tramite `!isLessonExcluded(dayIdx, cls, excludedSet)` così la pressione prolungata sul giorno ignora le lezioni escluse.
+
 ## 3.0.10
 
 ### Viaggio, Percorsi in Stazione e Parcheggio Dinamico

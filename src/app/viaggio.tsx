@@ -210,6 +210,24 @@ function formatDuration(minutes: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
+function formatLegDurationBadge(leg: TripLeg): string {
+  if (
+    leg.type === "car" &&
+    !leg.details?.isCarTrafficLive &&
+    typeof leg.details?.carMinDurationMinutes === "number" &&
+    typeof leg.details?.carMaxDurationMinutes === "number" &&
+    leg.details.carMaxDurationMinutes > leg.details.carMinDurationMinutes
+  ) {
+    const minM = leg.details.carMinDurationMinutes;
+    const maxM = leg.details.carMaxDurationMinutes;
+    if (minM < 60 && maxM < 60) {
+      return `${minM}–${maxM}m`;
+    }
+    return `${formatDuration(minM)}–${formatDuration(maxM)}`;
+  }
+  return formatDuration(leg.durationMinutes);
+}
+
 const WALK_DISRUPTION_META: Record<
   DisruptionCategory,
   {
@@ -570,6 +588,14 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
   const fluency = details.trafficFluency || "scorrevole";
   const delayMins = Math.max(0, details.trafficDelayMinutes ?? 0);
   const baseMins = details.trafficBaselineMinutes;
+  const minCarMins = details.carMinDurationMinutes;
+  const maxCarMins = details.carMaxDurationMinutes;
+  const isLiveCar = Boolean(details.isCarTrafficLive);
+  const hasCarRange =
+    !isLiveCar &&
+    typeof minCarMins === "number" &&
+    typeof maxCarMins === "number" &&
+    maxCarMins > minCarMins;
   const routeName = details.carRouteName;
   const routeMode = details.carRouteSelectionMode || "auto";
   const totalRoutes = details.carRoutesTotalCount ?? 1;
@@ -621,19 +647,22 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
         ? "speedometer-outline"
         : "checkmark-circle";
 
-  const titleText = isIntense
+  const baseTitleText = isIntense
     ? "TRAFFICO INTENSO"
     : isSlow
       ? "RALLENTAMENTI SU STRADA"
       : isModerate
         ? "TRAFFICO MODERATO"
         : "TRAFFICO SCORREVOLE";
+  const titleText = isLiveCar ? `${baseTitleText} • LIVE` : baseTitleText;
 
-  const summaryLine = baseMins
-    ? `Solitamente ${baseMins} min`
-    : delayMins > 0
-      ? "Rallentamenti sulla tratta"
-      : details.trafficCondition || "Strada libera";
+  const summaryLine = hasCarRange
+    ? `Di solito ${minCarMins}–${maxCarMins} min`
+    : baseMins
+      ? `Solitamente ${baseMins} min`
+      : delayMins > 0
+        ? "Rallentamenti sulla tratta"
+        : details.trafficCondition || "Strada libera";
 
   return (
     <View style={[styles.trafficAlertBox, boxStyle]}>
@@ -3832,6 +3861,31 @@ export default function ViaggioScreen() {
       currentNowMins >=
         parseTimeToMinutes(itinerary.targetLecture.endTime || "18:00")),
   );
+  const returnLeaveLeg =
+    direction === "return"
+      ? itinerary?.legs.find((l) => l.id === "leave-lecture-leg")
+      : undefined;
+  const targetLectureEndMins = itinerary?.targetLecture?.endTime
+    ? parseTimeToMinutes(itinerary.targetLecture.endTime)
+    : 0;
+  const returnLeaveLegStartMins = returnLeaveLeg?.startTime
+    ? parseTimeToMinutes(returnLeaveLeg.startTime)
+    : 0;
+  const returnLectureDepartureMins =
+    returnLeaveLegStartMins > 0 && targetLectureEndMins > 0
+      ? Math.min(returnLeaveLegStartMins, targetLectureEndMins)
+      : targetLectureEndMins;
+  const isPastReturnLectureDeparture = Boolean(
+    direction === "return" &&
+    isSelectedDayToday &&
+    !isWeekend &&
+    itinerary?.targetLecture &&
+    (itinerary.targetLecture.subject === "Lezioni di oggi terminate" ||
+      (returnLectureDepartureMins > 0 &&
+        currentNowMins >= returnLectureDepartureMins)),
+  );
+  const defaultTransitOriginMode: "station_or_campus" | "current_location" =
+    isPastReturnLectureDeparture ? "current_location" : "station_or_campus";
 
   const transitOriginContextKey = `${direction}|${selectedDayIdx}`;
   const [transitOriginOverride, setTransitOriginOverride] = useState<{
@@ -3842,7 +3896,7 @@ export default function ViaggioScreen() {
     transitOriginOverride &&
     transitOriginOverride.contextKey === transitOriginContextKey
       ? transitOriginOverride.mode
-      : "station_or_campus";
+      : defaultTransitOriginMode;
 
   const handleTransitOriginModeChange = useCallback(
     (mode: "station_or_campus" | "current_location") => {
@@ -6042,7 +6096,7 @@ export default function ViaggioScreen() {
                             {leg.durationMinutes > 0 && (
                               <View style={styles.durationBadgeContainer}>
                                 <Text style={styles.stepDurationText}>
-                                  {formatDuration(leg.durationMinutes)}
+                                  {formatLegDurationBadge(leg)}
                                 </Text>
                               </View>
                             )}
@@ -9540,6 +9594,14 @@ export default function ViaggioScreen() {
 
                             <View style={styles.timelineContainer}>
                               {itinerary.legs.map((leg, index) => {
+                                if (
+                                  direction === "return" &&
+                                  isPastReturnLectureDeparture &&
+                                  transitOriginMode === "current_location" &&
+                                  leg.id === "leave-lecture-leg"
+                                ) {
+                                  return null;
+                                }
                                 const isLast =
                                   index === itinerary.legs.length - 1;
 
@@ -10020,9 +10082,7 @@ export default function ViaggioScreen() {
                                                       styles.stepDurationText
                                                     }
                                                   >
-                                                    {formatDuration(
-                                                      leg.durationMinutes,
-                                                    )}
+                                                    {formatLegDurationBadge(leg)}
                                                   </Text>
                                                 </View>
                                               )}
@@ -10747,6 +10807,9 @@ export default function ViaggioScreen() {
                                                   refreshTimestamp={lastUpdated?.getTime()}
                                                   onOptimalDepartureResolved={
                                                     handleOptimalTransitResolved
+                                                  }
+                                                  defaultOriginMode={
+                                                    defaultTransitOriginMode
                                                   }
                                                   onOriginModeChange={
                                                     handleTransitOriginModeChange

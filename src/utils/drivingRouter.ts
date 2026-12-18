@@ -22,6 +22,9 @@ import { resolveStationGeoCoordinates } from "./trenitaliaApi";
 export interface EvaluatedCarRouteOption extends SavedCarRouteOption {
   currentTravelTimeSeconds: number;
   currentDurationMinutes: number;
+  minDurationMinutes?: number;
+  maxDurationMinutes?: number;
+  isLiveTraffic?: boolean;
   trafficDelayMinutes: number;
   fluencyStatus: "scorrevole" | "moderato" | "rallentamenti" | "intenso";
   isRecommendedFastest: boolean;
@@ -38,6 +41,9 @@ export interface CalculateDrivingOptions {
 
 export interface DrivingEstimate {
   durationMinutes: number;
+  minDurationMinutes?: number;
+  maxDurationMinutes?: number;
+  isLiveTraffic?: boolean;
   baseDurationMinutes: number;
   returnBaseDurationMinutes?: number;
   trafficDelayMinutes: number;
@@ -2688,10 +2694,10 @@ function resolveTargetDepartureMsForMapKit(
     dep.getDate() === now.getDate();
   const diffMs = dep.getTime() - now.getTime();
 
-  // Usa il traffico LIVE immediato (nil) se il viaggio è oggi e parte tra -5 min e +30 min da adesso
+  // Usa il traffico LIVE immediato (nil) se il viaggio è oggi e parte tra -30 min e +30 min da adesso
   if (
     isSameCalendarDay &&
-    diffMs >= -5 * 60 * 1000 &&
+    diffMs >= -30 * 60 * 1000 &&
     diffMs <= 30 * 60 * 1000
   ) {
     return null;
@@ -3430,20 +3436,29 @@ export async function calculateDrivingEstimate(
               baseWithWeatherSec,
               rawCurrentSec + cappedUpperExtraSec,
             );
-            // Media aritmetica tra tempo MapKit (+meteo non-live) ed estremo superiore pessimistico
-            const adjustedCurrentSec = Math.round(
-              (baseWithWeatherSec + pessimisticUpperSec) / 2,
-            );
-            const currentDurationMinutes = Math.max(
+            // Stile Google Maps "Arriva entro":
+            // - LIVE (-30/+30 min): singolo valore preciso dai sensori MapKit live
+            // - NON-LIVE (futuro / altri giorni): espone il range [minDurationMinutes, maxDurationMinutes]
+            //   e adotta l'estremo superiore (valore max) come durata effettiva per garantire l'arrivo in orario.
+            const minDurationMinutes = Math.max(
               1,
-              Math.round(adjustedCurrentSec / 60),
+              Math.round(baseWithWeatherSec / 60),
             );
-            const baseMins = Math.min(rawBaseMins, currentDurationMinutes);
+            const maxDurationMinutes = isLiveMapKit
+              ? minDurationMinutes
+              : Math.max(minDurationMinutes, Math.round(pessimisticUpperSec / 60));
+            const effectiveSec = isLiveMapKit
+              ? baseWithWeatherSec
+              : pessimisticUpperSec;
+            const currentDurationMinutes = isLiveMapKit
+              ? minDurationMinutes
+              : maxDurationMinutes;
+            const baseMins = Math.min(rawBaseMins, minDurationMinutes);
             const trafficDelayMinutes = Math.max(
               0,
               currentDurationMinutes - baseMins,
             );
-            const currentTravelTimeSeconds = adjustedCurrentSec;
+            const currentTravelTimeSeconds = effectiveSec;
             const fluencyStatus = classifyCarDelayFluency(trafficDelayMinutes);
 
             const outBaseMins = Math.max(
@@ -3462,6 +3477,9 @@ export async function calculateDrivingEstimate(
               returnBaseDurationMinutes: retBaseMins,
               currentTravelTimeSeconds,
               currentDurationMinutes,
+              minDurationMinutes,
+              maxDurationMinutes,
+              isLiveTraffic: isLiveMapKit,
               trafficDelayMinutes,
               fluencyStatus,
               isRecommendedFastest: false,
@@ -3508,21 +3526,28 @@ export async function calculateDrivingEstimate(
                 a.currentTravelTimeSeconds - b.currentTravelTimeSeconds,
             );
           const bestAlt = others[0];
+          const formatRouteRange = (er: EvaluatedCarRouteOption) =>
+            !er.isLiveTraffic &&
+            typeof er.minDurationMinutes === "number" &&
+            typeof er.maxDurationMinutes === "number" &&
+            er.maxDurationMinutes > er.minDurationMinutes
+              ? `${er.minDurationMinutes}–${er.maxDurationMinutes} min`
+              : `~${er.currentDurationMinutes} min`;
           if (bestAlt) {
             if (effectiveMode === "auto") {
               const savedMins =
                 bestAlt.currentDurationMinutes - chosen.currentDurationMinutes;
               if (savedMins >= 1) {
-                altRouteComparisonHint = `${savedMins} min più veloce di ${bestAlt.name} (~${bestAlt.currentDurationMinutes} min)`;
+                altRouteComparisonHint = `${savedMins} min più veloce di ${bestAlt.name} (${formatRouteRange(bestAlt)})`;
               } else {
-                altRouteComparisonHint = `Alternativa: ${bestAlt.name} (~${bestAlt.currentDurationMinutes} min • ${bestAlt.distanceKm} km)`;
+                altRouteComparisonHint = `Alternativa: ${bestAlt.name} (${formatRouteRange(bestAlt)} • ${bestAlt.distanceKm} km)`;
               }
             } else if (fastestRoute.id !== chosen.id) {
               const fasterByMins =
                 chosen.currentDurationMinutes -
                 fastestRoute.currentDurationMinutes;
               if (fasterByMins >= 1) {
-                altRouteComparisonHint = `${fastestRoute.name} richiede ${fasterByMins} min in meno adesso (~${fastestRoute.currentDurationMinutes} min)`;
+                altRouteComparisonHint = `${fastestRoute.name} richiede ${fasterByMins} min in meno adesso (${formatRouteRange(fastestRoute)})`;
               }
             }
           }
@@ -3545,10 +3570,20 @@ export async function calculateDrivingEstimate(
           chosen.trafficDelayMinutes > 0
             ? ` • +${chosen.trafficDelayMinutes}m traffico`
             : "";
-        const routeSummary = `${startLabel} ➔ ${destLabel} (${chosen.distanceKm} km via ${chosen.name} • ~${chosen.currentDurationMinutes} min${delayTag})`;
+        const chosenDurationLabel =
+          !isLiveMapKit &&
+          typeof chosen.minDurationMinutes === "number" &&
+          typeof chosen.maxDurationMinutes === "number" &&
+          chosen.maxDurationMinutes > chosen.minDurationMinutes
+            ? `${chosen.minDurationMinutes}–${chosen.maxDurationMinutes} min`
+            : `~${chosen.currentDurationMinutes} min`;
+        const routeSummary = `${startLabel} ➔ ${destLabel} (${chosen.distanceKm} km via ${chosen.name} • ${chosenDurationLabel}${delayTag})`;
 
         return {
           durationMinutes: chosen.currentDurationMinutes,
+          minDurationMinutes: chosen.minDurationMinutes,
+          maxDurationMinutes: chosen.maxDurationMinutes,
+          isLiveTraffic: isLiveMapKit,
           baseDurationMinutes: chosen.baseDurationMinutes,
           returnBaseDurationMinutes:
             chosen.returnBaseDurationMinutes || chosen.baseDurationMinutes,

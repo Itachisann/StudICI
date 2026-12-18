@@ -748,6 +748,9 @@ async function computeOutboundItinerary(
     : 0;
   let carTrafficDelay = carEnabled ? Math.max(0, config.carLeg.trafficDelayMinutes ?? 0) : 0;
   let carDuration = carEnabled ? carTrafficBaseline + carTrafficDelay : 0;
+  let carMinDurationMinutes: number | undefined = undefined;
+  let carMaxDurationMinutes: number | undefined = undefined;
+  let isCarTrafficLive = false;
   const baseSavedKm = config.carLeg.distanceKm && config.carLeg.distanceKm > 0 ? config.carLeg.distanceKm : 0;
   let carDistanceKm = baseSavedKm || 17.2;
   let carTrafficNote: string | undefined = config.carLeg.trafficCondition;
@@ -1159,6 +1162,9 @@ async function computeOutboundItinerary(
         1,
         Math.round(drivingEst.durationMinutes || carTrafficBaseline + carTrafficDelay)
       );
+      carMinDurationMinutes = drivingEst.minDurationMinutes;
+      carMaxDurationMinutes = drivingEst.maxDurationMinutes;
+      isCarTrafficLive = Boolean(drivingEst.isLiveTraffic);
       carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
       carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
       carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';
@@ -1177,11 +1183,18 @@ async function computeOutboundItinerary(
 
   // Leg 1: Auto (se abilitata)
   if (carEnabled) {
+    const outboundCarDurLabel =
+      !isCarTrafficLive &&
+      typeof carMinDurationMinutes === 'number' &&
+      typeof carMaxDurationMinutes === 'number' &&
+      carMaxDurationMinutes > carMinDurationMinutes
+        ? `${carMinDurationMinutes}–${carMaxDurationMinutes} min`
+        : `~${carDuration} min`;
     legs.push({
       id: 'car-leg',
       type: 'car',
       title: `Partenza da ${config.originAddress}`,
-      subtitle: `Tragitto verso ${config.departureStation.shortName || config.departureStation.name} (~${carDuration} min • ${carDistanceKm} km)`,
+      subtitle: `Tragitto verso ${config.departureStation.shortName || config.departureStation.name} (${outboundCarDurLabel} • ${carDistanceKm} km)`,
       startTime: minutesToTime(homeDepartureMins),
       endTime: minutesToTime(homeDepartureMins + carDuration),
       durationMinutes: carDuration,
@@ -1197,6 +1210,9 @@ async function computeOutboundItinerary(
         isTrafficPeak: carTrafficPeak,
         trafficBaselineMinutes: carTrafficBaseline,
         trafficDelayMinutes: carTrafficDelay,
+        carMinDurationMinutes,
+        carMaxDurationMinutes,
+        isCarTrafficLive,
         carRouteName,
         carRouteRoadsDetail,
         carRouteSelectionMode,
@@ -3515,6 +3531,9 @@ async function computeReturnItinerary(
   // Attende la stima auto (già avviata in parallelo con treno e mezzi urbani) solo prima di comporre la tappa finale
   const drivingEst = await drivingEstPromise;
   let carDuration = 0;
+  let carMinDurationMinutes: number | undefined = undefined;
+  let carMaxDurationMinutes: number | undefined = undefined;
+  let isCarTrafficLive = false;
   const baseSavedReturnKm = config.carLeg.distanceKm && config.carLeg.distanceKm > 0 ? config.carLeg.distanceKm : 0;
   let carDistanceKm = drivingEst?.distanceKm || baseSavedReturnKm || 17.2;
   let carTrafficNote: string | undefined = undefined;
@@ -3544,6 +3563,9 @@ async function computeReturnItinerary(
       1,
       Math.round(drivingEst.durationMinutes || carTrafficBaseline + carTrafficDelay)
     );
+    carMinDurationMinutes = drivingEst.minDurationMinutes;
+    carMaxDurationMinutes = drivingEst.maxDurationMinutes;
+    isCarTrafficLive = Boolean(drivingEst.isLiveTraffic);
     carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
     carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
     carRouteSelectionMode = drivingEst.routeSelectionMode || config.carLeg.routeSelectionMode || 'auto';
@@ -3565,11 +3587,18 @@ async function computeReturnItinerary(
 
   // Leg 4: Auto verso Casa
   if (carEnabled) {
+    const returnCarDurLabel =
+      !isCarTrafficLive &&
+      typeof carMinDurationMinutes === 'number' &&
+      typeof carMaxDurationMinutes === 'number' &&
+      carMaxDurationMinutes > carMinDurationMinutes
+        ? `${carMinDurationMinutes}–${carMaxDurationMinutes} min`
+        : `~${carDuration} min`;
     legs.push({
       id: 'return-car-leg',
       type: 'car',
       title: `Rientro in auto verso ${config.originAddress}`,
-      subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (~${carDuration} min • ${carDistanceKm} km)`,
+      subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (${returnCarDurLabel} • ${carDistanceKm} km)`,
       startTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
       endTime: minutesToTime(homeArrivalMins),
       durationMinutes: carDuration,
@@ -3585,6 +3614,9 @@ async function computeReturnItinerary(
         isTrafficPeak: carTrafficPeak,
         trafficBaselineMinutes: carTrafficBaseline,
         trafficDelayMinutes: carTrafficDelay,
+        carMinDurationMinutes,
+        carMaxDurationMinutes,
+        isCarTrafficLive,
         carRouteName,
         carRouteRoadsDetail,
         carRouteSelectionMode,

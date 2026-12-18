@@ -391,6 +391,8 @@ interface TransitBoardCardProps {
   prefetchedBoard?: TransitBoardResult;
   /** Callback per aggiornare dinamicamente l'orario e la durata sulla card esterna della tappa */
   onOptimalDepartureResolved?: (update: OptimalTransitTimingUpdate) => void;
+  /** Modalità di partenza di default al mount (senza flash né animazioni di transizione) */
+  defaultOriginMode?: "station_or_campus" | "current_location";
   /** Callback notificata al cambio di origine tra sede/stazione e posizione GPS */
   onOriginModeChange?: (mode: "station_or_campus" | "current_location") => void;
   /** Treno successivo disponibile (usato nel banner quando nessun mezzo arriva in tempo al treno corrente) */
@@ -485,6 +487,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   refreshTimestamp,
   prefetchedBoard,
   onOptimalDepartureResolved,
+  defaultOriginMode = "station_or_campus",
   onOriginModeChange,
   nextTrainOption,
   trainPlatform,
@@ -510,7 +513,7 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
     manualOriginOverride &&
     manualOriginOverride.contextKey === defaultOriginContextKey
       ? manualOriginOverride.mode
-      : "station_or_campus";
+      : defaultOriginMode;
   const [userCoords, setUserCoords] = useState<{
     lat: number;
     lng: number;
@@ -797,9 +800,11 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   // Acquisizione o aggiornamento manuale della posizione GPS reale con supporto interregionale
   // Ritorna true se setUserCoords ha aggiornato le coordinate (così il caller evita una doppia fetch/abort)
   const acquireOrRefreshGpsLocation = useCallback(
-    async (isManualRefresh = false): Promise<boolean> => {
+    async (isManualRefresh = false, silentIfCached = false): Promise<boolean> => {
       setLocationError(null);
-      setIsLocating(true);
+      if (!silentIfCached || !userCoordsRef.current) {
+        setIsLocating(true);
+      }
       let didUpdateCoords = false;
 
       try {
@@ -954,6 +959,21 @@ export const TransitBoardCard: React.FC<TransitBoardCardProps> = ({
   useEffect(() => {
     onOriginModeChange?.(originMode);
   }, [originMode, onOriginModeChange]);
+
+  // Se la scheda si apre direttamente in modalità GPS (defaultOriginMode === "current_location",
+  // es. ritorno dopo l'orario di partenza dalla lezione), avvia subito l'acquisizione GPS
+  // senza animazioni di switch e senza spinner visivo se esiste già un fix recente in cache.
+  const autoGpsRequestedKeyRef = useRef<string>("");
+  useEffect(() => {
+    if (originMode !== "current_location") {
+      autoGpsRequestedKeyRef.current = "";
+      return;
+    }
+    const autoKey = `${defaultOriginContextKey}|${userCoordsRef.current ? "hasCoords" : "noCoords"}`;
+    if (autoGpsRequestedKeyRef.current === autoKey) return;
+    autoGpsRequestedKeyRef.current = autoKey;
+    void acquireOrRefreshGpsLocation(false, true);
+  }, [originMode, defaultOriginContextKey, acquireOrRefreshGpsLocation]);
 
   // Click sull'icona circolare di refresh del pannello "Mezzi":
   // aggiorna i transiti e, se l'origine è su GPS, verifica/aggiorna anche la posizione

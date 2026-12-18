@@ -1061,7 +1061,7 @@ async function fetchOfficialStrikes(): Promise<{ events: DisruptionEvent[]; ok: 
           ? buildConditionalHeaders(baseHeaders, metaKey)
           : baseHeaders,
       },
-      7500
+      12000
     );
     if (res.status === 304 && prevMeta?.cachedEvents) {
       return { events: prevMeta.cachedEvents, ok: true };
@@ -1275,7 +1275,19 @@ async function fetchOfficialStrikes(): Promise<{ events: DisruptionEvent[]; ok: 
     saveConditionalResponseMeta(metaKey, res, { cachedEvents: enrichedStrikes });
     return { events: enrichedStrikes, ok: true };
   } catch (err) {
-    console.warn('[Disruptions] Errore fetch MIT RSS:', err);
+    const errMsg = err instanceof Error ? err.message : String(err ?? '');
+    const isExpectedAbort =
+      errMsg.includes('FetchRequestCanceledException') ||
+      errMsg.includes('AbortError') ||
+      errMsg.toLowerCase().includes('canceled') ||
+      errMsg.toLowerCase().includes('aborted');
+    if (!isExpectedAbort) {
+      console.warn('[Disruptions] Errore fetch MIT RSS:', err);
+    }
+    const prevMeta = httpConditionalMetaCache.get('mit-rss');
+    if (prevMeta?.cachedEvents && prevMeta.cachedEvents.length > 0) {
+      return { events: prevMeta.cachedEvents, ok: false };
+    }
     return { events: [], ok: false };
   }
 }

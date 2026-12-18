@@ -245,6 +245,9 @@ export interface TripLeg {
     isTrafficPeak?: boolean;
     trafficBaselineMinutes?: number;
     trafficDelayMinutes?: number;
+    carMinDurationMinutes?: number;
+    carMaxDurationMinutes?: number;
+    isCarTrafficLive?: boolean;
     carRouteName?: string;
     carRouteRoadsDetail?: string;
     carRouteSelectionMode?: 'auto' | 'fixed';

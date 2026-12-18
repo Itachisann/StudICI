@@ -11,7 +11,8 @@ export function clearAttendanceMemoryCache(): void {
 
 export function getCachedAttendanceRecords(courseUrl?: string | null): AttendanceRecord[] | null {
   const key = courseUrl ? `${ATTENDANCE_STORAGE_KEY}_${courseUrl}` : ATTENDANCE_STORAGE_KEY;
-  return attendanceMemoryCache.get(key) ?? null;
+  const cached = attendanceMemoryCache.get(key);
+  return cached ? [...cached] : null;
 }
 
 export async function getAttendanceStorageKey(courseUrl?: string): Promise<string> {
@@ -96,7 +97,7 @@ export async function getAttendanceRecords(courseUrl?: string): Promise<Attendan
   try {
     const key = await getAttendanceStorageKey(courseUrl);
     const cached = attendanceMemoryCache.get(key);
-    if (cached) return cached;
+    if (cached) return [...cached];
     let raw = await AsyncStorage.getItem(key);
 
     // Se la chiave specifica per il corso non esiste ancora, controlla se c'è una migrazione
@@ -134,7 +135,7 @@ export async function getAttendanceRecords(courseUrl?: string): Promise<Attendan
  */
 export async function saveAttendanceList(records: AttendanceRecord[], courseUrl?: string): Promise<void> {
   const key = await getAttendanceStorageKey(courseUrl);
-  attendanceMemoryCache.set(key, records);
+  attendanceMemoryCache.set(key, [...records]);
   await AsyncStorage.setItem(key, JSON.stringify(records));
   notifyAttendanceChanged();
 }
@@ -231,11 +232,11 @@ export async function toggleAttendanceForDate(
   const existingIndex = currentRecords.findIndex(r => r.id === id);
 
   if (existingIndex >= 0) {
-    // Rimuovi presenza
-    currentRecords.splice(existingIndex, 1);
+    // Rimuovi presenza (crea un nuovo array immutabile per garantire il re-render React)
+    const updated = currentRecords.filter((_, idx) => idx !== existingIndex);
     await addTombstones([id], courseUrl);
-    await saveAttendanceList(currentRecords, courseUrl);
-    return { added: false, records: currentRecords };
+    await saveAttendanceList(updated, courseUrl);
+    return { added: false, records: updated };
   } else {
     // Aggiungi presenza
     const duration = calculateLessonDuration(cls.startTime, cls.endTime, cls.duration);

@@ -101,6 +101,54 @@ export const TrainRouteProgress: React.FC<TrainRouteProgressProps> = ({
     return depTimeStr;
   }, [isOriginCommuter, depTimeStr, liveTrain.originDepartureTimePlanned, liveTrain.stops]);
 
+  const originTimeInfo = useMemo(() => {
+    if (isOriginCommuter) {
+      return {
+        planned: "",
+        actual: "",
+        hasDiff: false,
+        isDelayed: false,
+      };
+    }
+    const stops: LiveTrainStop[] = liveTrain.stops || [];
+    const firstStop = stops[0];
+    const plannedRaw =
+      liveTrain.originDepartureTimePlanned || firstStop?.plannedTime || "";
+    const actualRaw = isToday
+      ? liveTrain.originDepartureTimeActual || firstStop?.actualTime || ""
+      : "";
+
+    const planned = plannedRaw && plannedRaw !== "00:00" ? plannedRaw : "";
+    const actual = actualRaw && actualRaw !== "00:00" ? actualRaw : "";
+
+    if (planned && actual && planned !== actual) {
+      let diff = parseTimeToMinutes(actual) - parseTimeToMinutes(planned);
+      if (diff < -720) diff += 1440;
+      if (diff > 720) diff -= 1440;
+      if (diff !== 0) {
+        return {
+          planned,
+          actual,
+          hasDiff: true,
+          isDelayed: diff > 0,
+        };
+      }
+    }
+
+    return {
+      planned: planned || actual,
+      actual: "",
+      hasDiff: false,
+      isDelayed: false,
+    };
+  }, [
+    isOriginCommuter,
+    isToday,
+    liveTrain.originDepartureTimeActual,
+    liveTrain.originDepartureTimePlanned,
+    liveTrain.stops,
+  ]);
+
   const tOrigM = isOriginCommuter ? tDepM : parseTimeToMinutes(origTimeStr);
 
   // Durata totale programmata della corsa (in minuti)
@@ -899,9 +947,34 @@ export const TrainRouteProgress: React.FC<TrainRouteProgressProps> = ({
           Se partenza coincide con origine: badge ad alto contrasto attorno alla stazione */}
       <View style={styles.bottomStationsRow}>
         <View style={styles.stationColLeft}>
-          <Text style={styles.stationRoleLabel}>
-            {isOriginCommuter ? "Partenza" : "Origine"}
-          </Text>
+          <View style={styles.stationRoleRow}>
+            <Text style={styles.stationRoleLabel}>Origine</Text>
+            {Boolean(originTimeInfo.planned) && (
+              <Text style={styles.stationOriginTimeLabel}>•</Text>
+            )}
+            {Boolean(originTimeInfo.planned) && (
+              <Text
+                style={[
+                  styles.stationOriginTimeLabel,
+                  originTimeInfo.hasDiff && styles.stationOriginTimeStruck,
+                ]}
+              >
+                {originTimeInfo.planned}
+              </Text>
+            )}
+            {originTimeInfo.hasDiff && Boolean(originTimeInfo.actual) && (
+              <Text
+                style={[
+                  styles.stationOriginTimeLabel,
+                  originTimeInfo.isDelayed
+                    ? styles.stationOriginTimeDelayed
+                    : styles.stationOriginTimeEarly,
+                ]}
+              >
+                {originTimeInfo.actual}
+              </Text>
+            )}
+          </View>
           {isOriginCommuter ? (
             <View
               style={[
@@ -1158,12 +1231,35 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     maxWidth: "48%",
   },
+  stationRoleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
   stationRoleLabel: {
     fontSize: 9,
     fontWeight: "700",
     color: "#64748b",
     marginBottom: 2,
     letterSpacing: 0.2,
+  },
+  stationOriginTimeLabel: {
+    fontSize: 9,
+    fontWeight: "700",
+    color: "#64748b",
+    marginBottom: 2,
+    letterSpacing: 0.2,
+    fontVariant: ["tabular-nums"],
+  },
+  stationOriginTimeStruck: {
+    textDecorationLine: "line-through",
+    opacity: 0.75,
+  },
+  stationOriginTimeDelayed: {
+    color: "#f59e0b",
+  },
+  stationOriginTimeEarly: {
+    color: "#10b981",
   },
   stationNameLabel: {
     fontSize: 11,
