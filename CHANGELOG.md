@@ -5,6 +5,24 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.1.1
+
+[Aggiornamento obbligatorio]
+
+### Viaggio, Auto e Mappe
+- **Geocoding nativo di sistema e polylines ancorate al civico esatto (`drivingRouter.ts`)**: introdotto `queryNativeSystemGeocode` (`Location.geocodeAsync` → Apple `CLGeocoder` su iOS / Google Geocoder su Android) come motore primario in `resolveOriginCoordinates` e per il raffinamento dei civici in `searchPlaces`, con bump cache `studici_driving_route_cache_v2`. Aggiunto `matchesCurrentEndpoints` in `getOrDiscoverSavedCarRoutes` (bump `@studici_mapkit_base_routes_v6`) per scartare vecchie rotte salvate se il punto di partenza della polilinea dista più di `120m` dal civico attuale.
+- **Evidenziazione immediata percorsi su mappa e allineamento minuti (`CommuterConfigModal.tsx`)**: rese stabili le `<Polyline>` di sfondo con un overlay dedicato al percorso attivo (`activeRouteGeom`, `zIndex={10}`) e `fitToCoordinates` al cambio di `activeRouteId` su `MKMapView`; allineato `outMins` della card `Percorso stradale` su `drivingEstimate?.durationMinutes ?? localConfig.carLeg.durationMinutes`.
+- **Separazione traffico/meteo, azzeramento margine notturno e soglia range `>= 2 min` (`drivingRouter.ts`, `commuter.ts`, `commuterOptimizer.ts`, `viaggio.tsx`)**:
+  - In `computePessimisticMarginSeconds` azzerato il margine pessimistico fuori punta/notte quando `rawDelaySec < 60` e `peakFactor < 0.15`.
+  - Ancorati `Solitamente X min` e il ritardo `+Y min` al tempo base delle 03:00 (`rawBaseMins`) e separato il ritardo stradale reale (`trafficDelayMinutes`, usato per `fluencyStatus`) dal ritardo meteo (`weatherDelayMinutes` + `weatherLabel`), mostrato in una riga dedicata dentro `carActiveRoadStrip` in `CarTrafficStatusBox` senza etichetta `LIVE`.
+  - Il range `min–max` sulla durata auto compare solo con reale variabilità di traffico `>= 2 min` (il meteo si somma direttamente alla durata attesa).
+  - Estratto il solo nome della città (`extractCityName`) nei sottotitoli delle card auto Andata/Ritorno (`Città ➔ Stazione` / `Stazione ➔ Città`).
+- **Stato vuoto `Nessun collegamento trovato` e timeout ViaggiaTreno (`viaggio.tsx`, `trenitaliaApi.ts`)**: sostituito il tasto `Ricalcola` con `NativeActionButton` e `forceInlineLoading` (transizione animata verso `Calcolo tempi...` senza spinner pull-to-refresh); silenziato il warning su `FetchRequestCanceledException` in `fetchViaggiaTrenoText`.
+
+### Orario, Note e Profilo
+- **Swipe azioni nel modale note di Orari (`ContextNotesListModal.tsx`)**: sostituito `SwipeToDeleteRow` con `SwipeActionsRow` (completa, modifica, elimina con full-swipe e feedback aptico) e `cardWidth`/`cornerRadius` uniformi su `NoteItemContextMenu`.
+- **Icona nota lezioni e occhio Dati Studente (`index.tsx`, `settings.tsx`)**: sostituita l'icona di aggiunta nota sulle singole card lezione con `document-text-outline` quando vuota; nascosto il pulsante occhio nell'header `DATI STUDENTE` quando matricola ed email non sono impostate.
+
 ## 3.1.0
 
 ### Viaggio, Auto e Treni

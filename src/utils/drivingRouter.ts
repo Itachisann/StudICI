@@ -26,6 +26,8 @@ export interface EvaluatedCarRouteOption extends SavedCarRouteOption {
   maxDurationMinutes?: number;
   isLiveTraffic?: boolean;
   trafficDelayMinutes: number;
+  weatherDelayMinutes?: number;
+  weatherLabel?: string;
   fluencyStatus: "scorrevole" | "moderato" | "rallentamenti" | "intenso";
   isRecommendedFastest: boolean;
   usedWaypointsFallback?: boolean;
@@ -47,6 +49,8 @@ export interface DrivingEstimate {
   baseDurationMinutes: number;
   returnBaseDurationMinutes?: number;
   trafficDelayMinutes: number;
+  weatherDelayMinutes?: number;
+  weatherLabel?: string;
   distanceKm: number;
   isCalculated: boolean;
   routeSummary: string;
@@ -670,7 +674,7 @@ const placeSearchCache = new Map<
   { ts: number; results: PlaceSuggestion[] }
 >();
 
-const DRIVING_STORAGE_KEY = "studici_driving_route_cache_v1";
+const DRIVING_STORAGE_KEY = "studici_driving_route_cache_v2";
 const DRIVING_STORAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 giorni
 let drivingStorageLoaded = false;
 let drivingStorageLoadPromise: Promise<void> | null = null;
@@ -1303,6 +1307,52 @@ async function queryNominatimGeocode(
  * Se il numero civico contiene una lettera (es. 135c), prova prima il civico numerico base (135)
  * che trova i portoni adiacenti (es. 135a/135b) prima di ripiegare sulla via.
  */
+/**
+ * Geocoding nativo di sistema (CLGeocoder di Apple Maps su iOS, Geocoder Google su Android):
+ * garantisce la risoluzione esatta dei numeri civici (es. "Via Roma 135C, Amelia")
+ * allineata 1:1 con Apple Maps, dove i database OpenStreetMap spesso mancano dei civici.
+ */
+async function queryNativeSystemGeocode(
+  query: string,
+  timeoutMs = 3000,
+): Promise<{ lat: number; lon: number; name: string } | null> {
+  if (Platform.OS !== "ios" && Platform.OS !== "android") return null;
+  const trimmed = query.trim();
+  if (trimmed.length < 3) return null;
+
+  const normalizedQuery = /\b(italia|italy)\b/i.test(trimmed)
+    ? trimmed
+    : `${trimmed}, Italia`;
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const results = await Promise.race([
+      Location.geocodeAsync(normalizedQuery),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      }),
+    ]);
+    if (!Array.isArray(results) || results.length === 0) return null;
+    for (const r of results) {
+      if (
+        typeof r?.latitude === "number" &&
+        typeof r?.longitude === "number" &&
+        r.latitude >= 35.4 &&
+        r.latitude <= 47.6 &&
+        r.longitude >= 6.5 &&
+        r.longitude <= 19.0
+      ) {
+        return { lat: r.latitude, lon: r.longitude, name: trimmed };
+      }
+    }
+  } catch {
+    // Fallback silenzioso su Nominatim/Photon
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return null;
+}
+
 export async function resolveOriginCoordinates(
   originQuery: string,
   _referenceStationName?: string,
@@ -1365,6 +1415,18 @@ export async function resolveOriginCoordinates(
       ),
     );
 
+    // 1. Prova prima il geocoder nativo di Apple Maps (iOS CLGeocoder) / Google (Android):
+    // risolve con precisione al portone anche i civici con lettera (es. "Via Roma 135C, Amelia")
+    for (const cand of candidates.slice(0, 3)) {
+      const nativeRes = await queryNativeSystemGeocode(cand, 3000);
+      if (nativeRes) {
+        originCoordsCache.set(clean, nativeRes);
+        void persistDrivingCache();
+        return nativeRes;
+      }
+    }
+
+    // 2. Fallback OSM (Nominatim + Photon) se il geocoder nativo non è disponibile o non risponde
     for (const cand of candidates) {
       const [photonRes, nomRes] = await Promise.all([
         queryPhotonGeocode(cand, 3200),
@@ -1941,7 +2003,7 @@ export function getItalianHolidayProfile(
   };
 }
 
-const MAPKIT_BASE_ROUTES_STORAGE_KEY = "@studici_mapkit_base_routes_v5";
+const MAPKIT_BASE_ROUTES_STORAGE_KEY = "@studici_mapkit_base_routes_v6";
 const BASE_ROUTES_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 giorni: rigenera periodicamente il tempo base delle 03:00
 
 interface StoredBaseRoutesEntry {
@@ -2361,6 +2423,12 @@ function computePessimisticMarginSeconds(params: {
       holidayProfile.commuterReductionFactor;
   }
 
+  // Fuori dalle fasce di punta (es. notte, ore morte, weekend/festivi) e senza ritardo stradale MapKit:
+  // nessun margine pessimistico artificiale (1:1 con Apple Maps).
+  if (rawDelaySec < 60 && peakFactor < 0.15) {
+    return 0;
+  }
+
   const freeFlowKmh =
     distanceMeters > 0 && baseSec > 0
       ? distanceMeters / 1000 / (baseSec / 3600)
@@ -2372,7 +2440,10 @@ function computePessimisticMarginSeconds(params: {
         ? 0.85
         : 1.25 - ((freeFlowKmh - 35) / 40) * 0.4;
 
-  const contextRiskSec = baseSec * (0.03 + 0.11 * peakFactor) * urbanFactor;
+  const contextRiskSec =
+    peakFactor >= 0.15
+      ? baseSec * (0.02 + 0.12 * peakFactor) * urbanFactor
+      : 0;
   const combinedSec =
     Math.max(delayVarianceSec, contextRiskSec) +
     Math.min(delayVarianceSec, contextRiskSec) * 0.35;
@@ -2495,13 +2566,36 @@ export async function getOrDiscoverSavedCarRoutes(
       (r) => Array.isArray(r.polylineCoords) && r.polylineCoords.length >= 8,
     );
 
+  // Verifica che le polylines salvate partano realmente dalle coordinate esatte di origine (entro 120m)
+  // evitando di riciclare vecchie rotte salvate quando l'utente aggiorna il civico o migliora il geocoding
+  const matchesCurrentEndpoints = (routes: SavedCarRouteOption[]) =>
+    routes.every((r) => {
+      if (!Array.isArray(r.polylineCoords) || r.polylineCoords.length < 2) {
+        return false;
+      }
+      const first = r.polylineCoords[0];
+      const last = r.polylineCoords[r.polylineCoords.length - 1];
+      const startDistM =
+        haversineDistanceKm(originLat, originLon, first.latitude, first.longitude) *
+        1000;
+      const endDistM =
+        haversineDistanceKm(stationLat, stationLon, last.latitude, last.longitude) *
+        1000;
+      return startDistM <= 120 && endDistM <= 250;
+    });
+
   if (!forceRefresh) {
     const mem = baseRoutesMemoryCache.get(key);
     const isMemFresh =
       Boolean(mem) &&
       typeof mem?.savedAt === "number" &&
       Date.now() - mem.savedAt < BASE_ROUTES_TTL_MS;
-    if (mem && mem.routes.length > 0 && isMemFresh) {
+    if (
+      mem &&
+      mem.routes.length > 0 &&
+      isMemFresh &&
+      matchesCurrentEndpoints(mem.routes)
+    ) {
       // Se ora siamo su iOS nativo ma la cache proveniva dal fallback o da una build senza polylineCoords nativo, aggiorna a MapKit 03:00
       if (
         !canUseMapKit ||
@@ -2517,6 +2611,7 @@ export async function getOrDiscoverSavedCarRoutes(
       !mem &&
       preloadedSavedRoutes &&
       preloadedSavedRoutes.length > 0 &&
+      matchesCurrentEndpoints(preloadedSavedRoutes) &&
       (!canUseMapKit ||
         (preloadedSavedRoutes.every((r) => r.id.startsWith("mk_")) &&
           hasNativePolylines(preloadedSavedRoutes)))
@@ -3428,18 +3523,16 @@ export async function calculateDrivingEstimate(
               Math.round(baseSec * 0.5),
               weatherExtraSec + pessimisticUpperExtraSec,
             );
-            const baseWithWeatherSec = Math.max(
-              60,
-              rawCurrentSec + weatherExtraSec,
-            );
+            const baseWithWeatherSec = Math.max(60, rawCurrentSec + weatherExtraSec);
             const pessimisticUpperSec = Math.max(
               baseWithWeatherSec,
               rawCurrentSec + cappedUpperExtraSec,
             );
             // Stile Google Maps "Arriva entro":
             // - LIVE (-30/+30 min): singolo valore preciso dai sensori MapKit live
-            // - NON-LIVE (futuro / altri giorni): espone il range [minDurationMinutes, maxDurationMinutes]
-            //   e adotta l'estremo superiore (valore max) come durata effettiva per garantire l'arrivo in orario.
+            // - NON-LIVE (futuro / altri giorni): il meteo si somma direttamente alla base attesa
+            //   (quindi con traffico 0 e sola pioggia mostra un solo valore: base + meteo), mentre
+            //   il range [min, max] appare solo quando c'è reale variabilità/incertezza di traffico (>= 2 min).
             const minDurationMinutes = Math.max(
               1,
               Math.round(baseWithWeatherSec / 60),
@@ -3453,10 +3546,13 @@ export async function calculateDrivingEstimate(
             const currentDurationMinutes = isLiveMapKit
               ? minDurationMinutes
               : maxDurationMinutes;
-            const baseMins = Math.min(rawBaseMins, minDurationMinutes);
+            const baseMins = rawBaseMins;
+            const weatherDelayMinutes = isLiveMapKit
+              ? 0
+              : Math.max(0, Math.round(weatherExtraSec / 60));
             const trafficDelayMinutes = Math.max(
               0,
-              currentDurationMinutes - baseMins,
+              currentDurationMinutes - baseMins - weatherDelayMinutes,
             );
             const currentTravelTimeSeconds = effectiveSec;
             const fluencyStatus = classifyCarDelayFluency(trafficDelayMinutes);
@@ -3481,6 +3577,9 @@ export async function calculateDrivingEstimate(
               maxDurationMinutes,
               isLiveTraffic: isLiveMapKit,
               trafficDelayMinutes,
+              weatherDelayMinutes: weatherDelayMinutes > 0 ? weatherDelayMinutes : undefined,
+              weatherLabel:
+                weatherDelayMinutes > 0 ? routeWeather?.label || undefined : undefined,
               fluencyStatus,
               isRecommendedFastest: false,
               usedWaypointsFallback: liveItem?.usedWaypointsFallback,
@@ -3530,7 +3629,7 @@ export async function calculateDrivingEstimate(
             !er.isLiveTraffic &&
             typeof er.minDurationMinutes === "number" &&
             typeof er.maxDurationMinutes === "number" &&
-            er.maxDurationMinutes > er.minDurationMinutes
+            er.maxDurationMinutes - er.minDurationMinutes >= 2
               ? `${er.minDurationMinutes}–${er.maxDurationMinutes} min`
               : `~${er.currentDurationMinutes} min`;
           if (bestAlt) {
@@ -3574,7 +3673,7 @@ export async function calculateDrivingEstimate(
           !isLiveMapKit &&
           typeof chosen.minDurationMinutes === "number" &&
           typeof chosen.maxDurationMinutes === "number" &&
-          chosen.maxDurationMinutes > chosen.minDurationMinutes
+          chosen.maxDurationMinutes - chosen.minDurationMinutes >= 2
             ? `${chosen.minDurationMinutes}–${chosen.maxDurationMinutes} min`
             : `~${chosen.currentDurationMinutes} min`;
         const routeSummary = `${startLabel} ➔ ${destLabel} (${chosen.distanceKm} km via ${chosen.name} • ${chosenDurationLabel}${delayTag})`;
@@ -3588,6 +3687,8 @@ export async function calculateDrivingEstimate(
           returnBaseDurationMinutes:
             chosen.returnBaseDurationMinutes || chosen.baseDurationMinutes,
           trafficDelayMinutes: chosen.trafficDelayMinutes,
+          weatherDelayMinutes: chosen.weatherDelayMinutes,
+          weatherLabel: chosen.weatherLabel,
           distanceKm: chosen.distanceKm, // SEMPRE fisso per il percorso considerato
           isCalculated: true,
           routeSummary,
@@ -3848,6 +3949,19 @@ export async function searchPlaces(
       title: titleWithNum,
       label: [titleWithNum, localityPart].filter(Boolean).join(", "),
     });
+  }
+
+  // Se la query contiene un numero civico (es. "Via Roma 135C, Amelia"), raffina le coordinate
+  // del primo risultato con il geocoder nativo (Apple Maps CLGeocoder su iOS) così il pin cade sul civico esatto
+  if (houseNumber && results.length > 0 && !signal?.aborted) {
+    const exactNative = await queryNativeSystemGeocode(results[0].label, 2200);
+    if (exactNative && !signal?.aborted) {
+      results[0] = {
+        ...results[0],
+        lat: exactNative.lat,
+        lon: exactNative.lon,
+      };
+    }
   }
 
   if (!signal?.aborted) {

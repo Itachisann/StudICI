@@ -3354,25 +3354,29 @@ export default function ProfiloScreen() {
         {/* Gruppo: DATI STUDENTE (Sezione Riformulata con 2 righe native, copia rapida e toggle privacy) */}
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionHeaderNoMargin}>DATI STUDENTE</Text>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
-            {/* Tasto occhio per nascondere/mostrare per privacy */}
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={handleToggleStudentInfoHidden}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityLabel={
-                isStudentInfoHidden
-                  ? "Mostra dati studente"
-                  : "Nascondi dati studente"
-              }
-            >
-              <Ionicons
-                name={isStudentInfoHidden ? "eye-off-outline" : "eye-outline"}
-                size={17}
-                color="#8e8e93"
-              />
-            </TouchableOpacity>
-          </View>
+          {Boolean(
+            studentInfo.matricola?.trim() || studentInfo.email?.trim(),
+          ) && (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+              {/* Tasto occhio per nascondere/mostrare per privacy */}
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={handleToggleStudentInfoHidden}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel={
+                  isStudentInfoHidden
+                    ? "Mostra dati studente"
+                    : "Nascondi dati studente"
+                }
+              >
+                <Ionicons
+                  name={isStudentInfoHidden ? "eye-off-outline" : "eye-outline"}
+                  size={17}
+                  color="#8e8e93"
+                />
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
 
         <View style={styles.groupedCard}>

@@ -444,11 +444,20 @@ async function fetchViaggiaTrenoRawText(
       return text;
     } catch (e: any) {
       clearTimeout(timeout);
-      lastFetchError =
-        e?.name === 'AbortError' ? `timeout ${timeoutMs / 1000}s` : String(e?.message || e).slice(0, 80);
+      const errMsg = String(e?.message || e || '');
+      const isTimeoutAbort =
+        e?.name === 'AbortError' ||
+        errMsg.includes('FetchRequestCanceledException') ||
+        errMsg.toLowerCase().includes('canceled') ||
+        errMsg.toLowerCase().includes('aborted');
+      lastFetchError = isTimeoutAbort
+        ? `timeout ${timeoutMs / 1000}s`
+        : errMsg.slice(0, 80);
     }
   }
-  console.warn('[ViaggiaTreno]', lastFetchError, url);
+  if (!lastFetchError.startsWith('timeout ')) {
+    console.warn('[ViaggiaTreno]', lastFetchError, url);
+  }
   return null;
 }
 

@@ -5,11 +5,12 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeSheetModal } from './NativeSheetModal';
-import { SwipeToDeleteRow } from './SwipeToDeleteRow';
+import { SwipeActionsRow } from './SwipeActionsRow';
 import { NoteItemContextMenu } from './NoteItemContextMenu';
 import { useTheme } from '../context/ThemeContext';
 import { CARD_RADIUS, UNIFORM_MODAL_BG, UNIFORM_MODAL_CARD_BG, UNIFORM_MODAL_CARD_BORDER } from '../constants/theme';
@@ -59,6 +60,8 @@ export const ContextNotesListModal: React.FC<ContextNotesListModalProps> = ({
 }) => {
   const { theme: ctxTheme } = useTheme();
   const activeTheme = theme || ctxTheme;
+  const { width: windowWidth } = useWindowDimensions();
+  const cardWidth = Math.max(240, windowWidth - 32);
   const [nowTs] = useState(() => Date.now());
 
   const formattedDate = useMemo(() => {
@@ -163,13 +166,18 @@ export const ContextNotesListModal: React.FC<ContextNotesListModalProps> = ({
     }
 
     return (
-      <SwipeToDeleteRow
+      <SwipeActionsRow
         key={item.id}
         marginBottom={10}
-        borderRadius={20}
-        onPress={() => onOpenEditNote(item)}
-        onDelete={async () => {
-          await deleteNote(item.id);
+        borderRadius={CARD_RADIUS.cardLarge}
+        style={{ width: cardWidth }}
+        resetSignal={visible ? 1 : 0}
+        autoCloseDelayMs={4000}
+        onPressComplete={() => handleToggleComplete(item.id)}
+        isCompleted={item.isCompleted}
+        onPressEdit={() => onOpenEditNote(item)}
+        onPressDelete={() => {
+          void deleteNote(item.id);
         }}
       >
         <NoteItemContextMenu
@@ -178,11 +186,13 @@ export const ContextNotesListModal: React.FC<ContextNotesListModalProps> = ({
           onDelete={() => handleDelete(item)}
           onToggleComplete={() => handleToggleComplete(item.id)}
           isCompleted={item.isCompleted}
-          style={{ width: '100%' }}
+          cornerRadius={CARD_RADIUS.cardLarge}
+          style={{ width: cardWidth }}
         >
           <View
             style={[
               styles.noteCard,
+              { width: cardWidth },
               item.isCompleted && styles.noteCardCompleted,
             ]}
           >
@@ -278,7 +288,7 @@ export const ContextNotesListModal: React.FC<ContextNotesListModalProps> = ({
             </View>
           </View>
         </NoteItemContextMenu>
-      </SwipeToDeleteRow>
+      </SwipeActionsRow>
     );
   };
 

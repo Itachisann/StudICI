@@ -245,6 +245,8 @@ export interface TripLeg {
     isTrafficPeak?: boolean;
     trafficBaselineMinutes?: number;
     trafficDelayMinutes?: number;
+    carWeatherDelayMinutes?: number;
+    carWeatherLabel?: string;
     carMinDurationMinutes?: number;
     carMaxDurationMinutes?: number;
     isCarTrafficLive?: boolean;

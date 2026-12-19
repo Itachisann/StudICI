@@ -2558,7 +2558,9 @@ function MainFormScreen() {
                       drivingEstimate?.activeRouteName ||
                       localConfig.carLeg.activeRouteName;
                     const outMins = Math.ceil(
-                      localConfig.carLeg.durationMinutes || 15,
+                      drivingEstimate?.durationMinutes ??
+                        localConfig.carLeg.durationMinutes ??
+                        15,
                     );
                     const retMins = Math.ceil(
                       drivingEstimate?.returnBaseDurationMinutes ??
@@ -4569,14 +4571,42 @@ function CarRoutePickerScreen({ navigation }: any) {
     });
   }, [navigation]);
 
-  // Ordina i percorsi sulla mappa in modo che quello attivo venga disegnato sopra gli altri
-  const sortedGeometries = useMemo(() => {
-    return [...routeGeometries].sort((a, b) => {
-      const aActive = a.route.id === activeRouteId ? 1 : 0;
-      const bActive = b.route.id === activeRouteId ? 1 : 0;
-      return aActive - bActive;
-    });
+  // Percorso attivo separato (disegnato come singolo overlay sopra le tracce base stabili
+  // per forzare l'evidenziazione istantanea su MKMapView iOS senza rimontare le tracce di sfondo)
+  const activeRouteGeom = useMemo(() => {
+    return (
+      routeGeometries.find((g) => g.route.id === activeRouteId) ||
+      routeGeometries[0] ||
+      null
+    );
   }, [routeGeometries, activeRouteId]);
+
+  const activePolylineCoords = useMemo(() => {
+    if (!activeRouteGeom || activeRouteGeom.coords.length < 2) return [];
+    return activeRouteGeom.coords.map((c) => ({
+      latitude: c.latitude,
+      longitude: c.longitude,
+    }));
+  }, [activeRouteGeom]);
+
+  // Forza il ridisegno dell'overlay attivo su MKMapView iOS quando si seleziona un altro percorso dalla lista
+  const prevActiveRouteIdRef = useRef<string | undefined>(activeRouteId);
+  useEffect(() => {
+    if (!activeRouteId || prevActiveRouteIdRef.current === activeRouteId) {
+      prevActiveRouteIdRef.current = activeRouteId;
+      return;
+    }
+    prevActiveRouteIdRef.current = activeRouteId;
+    if (allFitCoords.length >= 2) {
+      const rafId = requestAnimationFrame(() => {
+        mapRef.current?.fitToCoordinates(allFitCoords, {
+          edgePadding: { top: 48, right: 36, bottom: 36, left: 36 },
+          animated: true,
+        });
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+  }, [activeRouteId, allFitCoords]);
 
   return (
     <ScrollView
@@ -4611,25 +4641,36 @@ function CarRoutePickerScreen({ navigation }: any) {
             onMapReady={fitMapToRoutes}
             onRegionChangeComplete={() => setIsMapInteracting(false)}
           >
-            {sortedGeometries.map(({ route, coords }) => {
+            {routeGeometries.map(({ route, coords }) => {
               if (coords.length < 2) return null;
-              const isActive = route.id === activeRouteId;
               return (
                 <Polyline
-                  key={`poly_${route.id}_${coords.length}_${isActive ? "a" : "i"}`}
+                  key={`poly_base_${route.id}_${coords.length}`}
                   coordinates={coords}
-                  strokeColor={
-                    isActive ? theme.primary : "rgba(148, 163, 184, 0.78)"
-                  }
-                  strokeWidth={isActive ? 6 : 4.2}
+                  strokeColor="rgba(148, 163, 184, 0.72)"
+                  strokeWidth={4.2}
                   lineCap="round"
                   lineJoin="round"
                   tappable
-                  zIndex={isActive ? 3 : 1}
+                  zIndex={1}
                   onPress={() => onSelect("fixed", route.id)}
                 />
               );
             })}
+
+            {activeRouteGeom && activePolylineCoords.length >= 2 && (
+              <Polyline
+                key={`poly_active_${activeRouteGeom.route.id}_${activePolylineCoords.length}`}
+                coordinates={activePolylineCoords}
+                strokeColor={theme.primary}
+                strokeWidth={6.5}
+                lineCap="round"
+                lineJoin="round"
+                tappable
+                zIndex={10}
+                onPress={() => onSelect("fixed", activeRouteGeom.route.id)}
+              />
+            )}
 
             {originCoords && (
               <Marker
@@ -4660,7 +4701,7 @@ function CarRoutePickerScreen({ navigation }: any) {
               </Marker>
             )}
 
-            {sortedGeometries.map(({ route, midpoint }) => {
+            {routeGeometries.map(({ route, midpoint }) => {
               if (!midpoint) return null;
               const isActive = route.id === activeRouteId;
               return (
@@ -4668,7 +4709,7 @@ function CarRoutePickerScreen({ navigation }: any) {
                   key={`pill_${route.id}_${isActive ? "a" : "i"}_${route.currentDurationMinutes}`}
                   coordinate={midpoint}
                   anchor={{ x: 0.5, y: 0.5 }}
-                  zIndex={isActive ? 5 : 2}
+                  zIndex={isActive ? 12 : 2}
                   tracksViewChanges={false}
                   onPress={() => onSelect("fixed", route.id)}
                 >

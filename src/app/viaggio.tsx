@@ -39,6 +39,8 @@ import {
 } from "react-native-safe-area-context";
 import Reanimated, {
   Easing as ReanimatedEasing,
+  FadeIn,
+  FadeOut,
   interpolate,
   interpolateColor,
   useAnimatedStyle,
@@ -216,7 +218,7 @@ function formatLegDurationBadge(leg: TripLeg): string {
     !leg.details?.isCarTrafficLive &&
     typeof leg.details?.carMinDurationMinutes === "number" &&
     typeof leg.details?.carMaxDurationMinutes === "number" &&
-    leg.details.carMaxDurationMinutes > leg.details.carMinDurationMinutes
+    leg.details.carMaxDurationMinutes - leg.details.carMinDurationMinutes >= 2
   ) {
     const minM = leg.details.carMinDurationMinutes;
     const maxM = leg.details.carMaxDurationMinutes;
@@ -587,15 +589,12 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
 
   const fluency = details.trafficFluency || "scorrevole";
   const delayMins = Math.max(0, details.trafficDelayMinutes ?? 0);
+  const weatherDelayMins = Math.max(0, details.carWeatherDelayMinutes ?? 0);
+  const weatherLabel = details.carWeatherLabel?.trim();
+  const formattedWeatherLabel = weatherLabel
+    ? weatherLabel.charAt(0).toUpperCase() + weatherLabel.slice(1)
+    : "Meteo avverso";
   const baseMins = details.trafficBaselineMinutes;
-  const minCarMins = details.carMinDurationMinutes;
-  const maxCarMins = details.carMaxDurationMinutes;
-  const isLiveCar = Boolean(details.isCarTrafficLive);
-  const hasCarRange =
-    !isLiveCar &&
-    typeof minCarMins === "number" &&
-    typeof maxCarMins === "number" &&
-    maxCarMins > minCarMins;
   const routeName = details.carRouteName;
   const routeMode = details.carRouteSelectionMode || "auto";
   const totalRoutes = details.carRoutesTotalCount ?? 1;
@@ -647,22 +646,19 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
         ? "speedometer-outline"
         : "checkmark-circle";
 
-  const baseTitleText = isIntense
+  const titleText = isIntense
     ? "TRAFFICO INTENSO"
     : isSlow
       ? "RALLENTAMENTI SU STRADA"
       : isModerate
         ? "TRAFFICO MODERATO"
         : "TRAFFICO SCORREVOLE";
-  const titleText = isLiveCar ? `${baseTitleText} • LIVE` : baseTitleText;
 
-  const summaryLine = hasCarRange
-    ? `Di solito ${minCarMins}–${maxCarMins} min`
-    : baseMins
-      ? `Solitamente ${baseMins} min`
-      : delayMins > 0
-        ? "Rallentamenti sulla tratta"
-        : details.trafficCondition || "Strada libera";
+  const summaryLine = baseMins
+    ? `Solitamente ${baseMins} min`
+    : delayMins > 0
+      ? "Rallentamenti sulla tratta"
+      : details.trafficCondition || "Strada libera";
 
   return (
     <View style={[styles.trafficAlertBox, boxStyle]}>
@@ -693,46 +689,100 @@ function CarTrafficStatusBox({ leg }: { leg: TripLeg }) {
         )}
       </View>
 
-      {routeName ? (
+      {(routeName || weatherDelayMins > 0) ? (
         <View style={styles.carActiveRoadStrip}>
-          <View style={styles.carActiveRoadTopRow}>
-            <Ionicons
-              name={
-                totalRoutes > 1 && routeMode !== "fixed"
-                  ? "flash"
-                  : "trail-sign-outline"
-              }
-              size={13}
-              color={
-                totalRoutes > 1 && routeMode !== "fixed" ? "#34d399" : "#cbd5e1"
-              }
-              style={{ marginRight: 6 }}
-            />
-            <Text style={styles.carActiveRoadName} numberOfLines={1}>
-              {routeName}
-            </Text>
-            {totalRoutes > 1 && (
-              <View
-                style={[
-                  styles.carRouteModeTag,
-                  routeMode === "fixed"
-                    ? styles.carRouteModeTagFixed
-                    : styles.carRouteModeTagAuto,
-                ]}
-              >
-                <Text
+          {routeName ? (
+            <View style={styles.carActiveRoadTopRow}>
+              <Ionicons
+                name={
+                  totalRoutes > 1 && routeMode !== "fixed"
+                    ? "flash"
+                    : "trail-sign-outline"
+                }
+                size={13}
+                color={
+                  totalRoutes > 1 && routeMode !== "fixed" ? "#34d399" : "#cbd5e1"
+                }
+                style={{ marginRight: 6 }}
+              />
+              <Text style={styles.carActiveRoadName} numberOfLines={1}>
+                {routeName}
+              </Text>
+              {totalRoutes > 1 && (
+                <View
                   style={[
-                    styles.carRouteModeTagText,
-                    {
-                      color: routeMode === "fixed" ? "#cbd5e1" : "#6ee7b7",
-                    },
+                    styles.carRouteModeTag,
+                    routeMode === "fixed"
+                      ? styles.carRouteModeTagFixed
+                      : styles.carRouteModeTagAuto,
                   ]}
                 >
-                  {routeMode === "fixed" ? "FISSO" : "AUTO"}
-                </Text>
-              </View>
-            )}
-          </View>
+                  <Text
+                    style={[
+                      styles.carRouteModeTagText,
+                      {
+                        color: routeMode === "fixed" ? "#cbd5e1" : "#6ee7b7",
+                      },
+                    ]}
+                  >
+                    {routeMode === "fixed" ? "FISSO" : "AUTO"}
+                  </Text>
+                </View>
+              )}
+            </View>
+          ) : null}
+
+          {weatherDelayMins > 0 && (
+            <View
+              style={[
+                styles.carActiveRoadTopRow,
+                routeName
+                  ? {
+                      marginTop: 6.5,
+                      paddingTop: 6.5,
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: "rgba(255, 255, 255, 0.08)",
+                    }
+                  : null,
+              ]}
+            >
+              <Ionicons
+                name={
+                  (weatherLabel || "").toLowerCase().includes("nebbia") ||
+                  (weatherLabel || "").toLowerCase().includes("vento")
+                    ? "cloud-outline"
+                    : "rainy-outline"
+                }
+                size={13}
+                color="#38bdf8"
+                style={{ marginRight: 6, flexShrink: 0 }}
+              />
+              <Text
+                style={{
+                  color: "#cbd5e1",
+                  fontSize: 11.5,
+                  fontWeight: "600",
+                  lineHeight: 15,
+                  flex: 1,
+                  flexWrap: "wrap",
+                  marginRight: 10,
+                }}
+              >
+                {formattedWeatherLabel}
+              </Text>
+              <Text
+                style={{
+                  color: "#7dd3fc",
+                  fontSize: 11.5,
+                  fontWeight: "700",
+                  fontVariant: ["tabular-nums"],
+                  flexShrink: 0,
+                }}
+              >
+                +{weatherDelayMins} min
+              </Text>
+            </View>
+          )}
         </View>
       ) : null}
     </View>
@@ -1979,6 +2029,7 @@ export default function ViaggioScreen() {
         selectedClassIndex?: number | null;
         selectedTrainOffset?: number;
         selectedTrainNumber?: string | null;
+        forceInlineLoading?: boolean;
       },
     ) => {
       const effDir =
@@ -2027,9 +2078,12 @@ export default function ViaggioScreen() {
         }
       }
 
+      const forceInlineLoading = Boolean(overrides?.forceInlineLoading);
       if (!silent) {
-        if (isRefresh) {
+        if (isRefresh && !forceInlineLoading) {
           setRefreshing(true);
+        } else if (forceInlineLoading) {
+          setLoading(true);
         } else {
           const existingCacheKey = `${effDir}_${effDayIdx}_${effClassIdx ?? "auto"}`;
           if (!itinerariesCacheRef.current[existingCacheKey]) {
@@ -2041,13 +2095,13 @@ export default function ViaggioScreen() {
       // Guard di sicurezza: impedisce allo spinner pull-to-refresh di restare bloccato all'infinito
       // in caso di socket iOS congelato al rientro dal background o rete assente
       let refreshGuardTimer: ReturnType<typeof setTimeout> | null = null;
-      if (isRefresh && !silent) {
+      if (isRefresh && !forceInlineLoading && !silent) {
         refreshGuardTimer = setTimeout(() => {
           setRefreshing(false);
         }, 16000);
       }
 
-      if (isRefresh) {
+      if (isRefresh || forceInlineLoading) {
         refreshLiveTrenitaliaCache();
         invalidateViaggioStartupSnapshot();
       }
@@ -2271,7 +2325,7 @@ export default function ViaggioScreen() {
             isExplicitClass,
             selectedTrainOffset: effTrainOffset,
             selectedTrainNumber: effTrainNum || undefined,
-            forceRefresh: isRefresh,
+            forceRefresh: isRefresh || forceInlineLoading,
             excludedLessonIds: currentExcludedSet,
           }),
           new Promise<never>((_, reject) => {
@@ -4449,7 +4503,10 @@ export default function ViaggioScreen() {
   );
 
   const renderLoadingItinerary = () => (
-    <View
+    <Reanimated.View
+      key="viaggio-loading-itinerary"
+      entering={FadeIn.duration(220)}
+      exiting={FadeOut.duration(160)}
       style={{
         minHeight: 190,
         justifyContent: "center",
@@ -4462,7 +4519,7 @@ export default function ViaggioScreen() {
       <Text style={[styles.loadingText, { marginTop: 12 }]}>
         Calcolo tempi...
       </Text>
-    </View>
+    </Reanimated.View>
   );
 
   const heroDisruptionBorderColor = hasSelectedDayStrike
@@ -4652,7 +4709,10 @@ export default function ViaggioScreen() {
   };
 
   const renderEmptyItinerary = () => (
-    <View
+    <Reanimated.View
+      key="viaggio-empty-itinerary"
+      entering={FadeIn.duration(220)}
+      exiting={FadeOut.duration(160)}
       style={[
         styles.heroCard,
         {
@@ -4674,17 +4734,17 @@ export default function ViaggioScreen() {
       <Text style={[styles.emptyTitle, { color: theme.light, fontSize: 15 }]}>
         Nessun collegamento trovato
       </Text>
-      <TouchableOpacity
-        style={[
-          styles.primaryBtn,
-          { marginTop: 14, paddingHorizontal: 20, paddingVertical: 10 },
-        ]}
-        onPress={() => loadData(true)}
-      >
-        <Text style={styles.primaryBtnText}>Ricalcola</Text>
-      </TouchableOpacity>
+      <NativeActionButton
+        label="Ricalcola"
+        variant="filled"
+        glow={true}
+        accentColor={theme.primary}
+        icon={<Ionicons name="refresh" size={15} color="#ffffff" />}
+        style={{ marginTop: 14, minWidth: 148 }}
+        onPress={() => loadData(false, false, { forceInlineLoading: true })}
+      />
       {renderHeroDisruptionAlerts(14)}
-    </View>
+    </Reanimated.View>
   );
 
   const isGlassHosted = hasNativeCallstackLiquidGlass || Platform.OS === "ios";

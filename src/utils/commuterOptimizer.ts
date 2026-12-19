@@ -57,6 +57,51 @@ function formatLocalIsoDate(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+const STREET_PREFIX_RE =
+  /^(via|viale|v\.le|piazza|p\.zza|p\.za|piazzale|corso|c\.so|largo|strada|str\.|vicolo|contrada|localit[aà]|loc\.|frazione|fraz\.|lungotevere|circonvallazione|s\.?s\.?\s*\d|s\.?r\.?\s*\d|s\.?p\.?\s*\d)\b/i;
+const IGNORED_ADMIN_PART_RE =
+  /^(italia|italy|lazio|umbria|toscana|campania|abruzzo|marche|emilia[- ]romagna|lombardia|piemonte|veneto|liguria|puglia|calabria|sicilia|sardegna|molise|basilicata|friuli|trentino|valle d'aosta|provincia di .+|citt[aà] metropolitana di .+|\d{5}|[A-Z]{2})$/i;
+
+/**
+ * Estrae il solo nome della città da un indirizzo completo (es. "Via Roma 12, 05022 Amelia TR" -> "Amelia").
+ */
+function extractCityName(address?: string): string {
+  const raw = (address || '').trim();
+  if (!raw) return '';
+
+  const cleanToken = (part: string) =>
+    part
+      .replace(/\b\d{5}\b/g, ' ')
+      .replace(/\s*\([A-Z]{2}\)\s*$/g, '')
+      .replace(/\s+[A-Z]{2}$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const parts = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (parts.length <= 1) {
+    return cleanToken(raw) || raw;
+  }
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (i === 0 && (STREET_PREFIX_RE.test(p) || /\d/.test(p))) {
+      continue;
+    }
+    const cleaned = cleanToken(p);
+    if (!cleaned || IGNORED_ADMIN_PART_RE.test(cleaned)) {
+      continue;
+    }
+    return cleaned;
+  }
+
+  // Fallback: primo segmento non vuoto pulito
+  return cleanToken(parts[parts.length - 1]) || cleanToken(parts[0]) || raw;
+}
+
 /**
  * Distanza positiva in minuti tra startM e endM (gestisce l'eventuale attraversamento della mezzanotte).
  */
@@ -750,6 +795,8 @@ async function computeOutboundItinerary(
   let carDuration = carEnabled ? carTrafficBaseline + carTrafficDelay : 0;
   let carMinDurationMinutes: number | undefined = undefined;
   let carMaxDurationMinutes: number | undefined = undefined;
+  let carWeatherDelayMinutes: number | undefined = undefined;
+  let carWeatherLabel: string | undefined = undefined;
   let isCarTrafficLive = false;
   const baseSavedKm = config.carLeg.distanceKm && config.carLeg.distanceKm > 0 ? config.carLeg.distanceKm : 0;
   let carDistanceKm = baseSavedKm || 17.2;
@@ -1164,6 +1211,8 @@ async function computeOutboundItinerary(
       );
       carMinDurationMinutes = drivingEst.minDurationMinutes;
       carMaxDurationMinutes = drivingEst.maxDurationMinutes;
+      carWeatherDelayMinutes = drivingEst.weatherDelayMinutes;
+      carWeatherLabel = drivingEst.weatherLabel;
       isCarTrafficLive = Boolean(drivingEst.isLiveTraffic);
       carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
       carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
@@ -1187,14 +1236,16 @@ async function computeOutboundItinerary(
       !isCarTrafficLive &&
       typeof carMinDurationMinutes === 'number' &&
       typeof carMaxDurationMinutes === 'number' &&
-      carMaxDurationMinutes > carMinDurationMinutes
+      carMaxDurationMinutes - carMinDurationMinutes >= 2
         ? `${carMinDurationMinutes}–${carMaxDurationMinutes} min`
         : `~${carDuration} min`;
+    const depStationShort = config.departureStation.shortName || config.departureStation.name;
+    const originCity = extractCityName(config.originAddress) || config.originAddress;
     legs.push({
       id: 'car-leg',
       type: 'car',
       title: `Partenza da ${config.originAddress}`,
-      subtitle: `Tragitto verso ${config.departureStation.shortName || config.departureStation.name} (${outboundCarDurLabel} • ${carDistanceKm} km)`,
+      subtitle: `${originCity} ➔ ${depStationShort} (${outboundCarDurLabel} • ${carDistanceKm} km)`,
       startTime: minutesToTime(homeDepartureMins),
       endTime: minutesToTime(homeDepartureMins + carDuration),
       durationMinutes: carDuration,
@@ -1210,6 +1261,8 @@ async function computeOutboundItinerary(
         isTrafficPeak: carTrafficPeak,
         trafficBaselineMinutes: carTrafficBaseline,
         trafficDelayMinutes: carTrafficDelay,
+        carWeatherDelayMinutes,
+        carWeatherLabel,
         carMinDurationMinutes,
         carMaxDurationMinutes,
         isCarTrafficLive,
@@ -2929,7 +2982,7 @@ async function computeReturnItinerary(
                 id: 'return-car-leg',
                 type: 'car',
                 title: `Rientro in auto verso ${config.originAddress}`,
-                subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (~${prelimCarDur} min • ${prelimKm} km)`,
+                subtitle: `${config.departureStation.shortName || config.departureStation.name} ➔ ${extractCityName(config.originAddress) || config.originAddress} (~${prelimCarDur} min • ${prelimKm} km)`,
                 startTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
                 endTime: minutesToTime(prelimHomeArrM),
                 durationMinutes: prelimCarDur,
@@ -3533,6 +3586,8 @@ async function computeReturnItinerary(
   let carDuration = 0;
   let carMinDurationMinutes: number | undefined = undefined;
   let carMaxDurationMinutes: number | undefined = undefined;
+  let carWeatherDelayMinutes: number | undefined = undefined;
+  let carWeatherLabel: string | undefined = undefined;
   let isCarTrafficLive = false;
   const baseSavedReturnKm = config.carLeg.distanceKm && config.carLeg.distanceKm > 0 ? config.carLeg.distanceKm : 0;
   let carDistanceKm = drivingEst?.distanceKm || baseSavedReturnKm || 17.2;
@@ -3565,6 +3620,8 @@ async function computeReturnItinerary(
     );
     carMinDurationMinutes = drivingEst.minDurationMinutes;
     carMaxDurationMinutes = drivingEst.maxDurationMinutes;
+    carWeatherDelayMinutes = drivingEst.weatherDelayMinutes;
+    carWeatherLabel = drivingEst.weatherLabel;
     isCarTrafficLive = Boolean(drivingEst.isLiveTraffic);
     carRouteName = drivingEst.activeRouteName || config.carLeg.activeRouteName;
     carRouteRoadsDetail = drivingEst.activeRouteRoadsDetail;
@@ -3591,14 +3648,16 @@ async function computeReturnItinerary(
       !isCarTrafficLive &&
       typeof carMinDurationMinutes === 'number' &&
       typeof carMaxDurationMinutes === 'number' &&
-      carMaxDurationMinutes > carMinDurationMinutes
+      carMaxDurationMinutes - carMinDurationMinutes >= 2
         ? `${carMinDurationMinutes}–${carMaxDurationMinutes} min`
         : `~${carDuration} min`;
+    const depStationShort = config.departureStation.shortName || config.departureStation.name;
+    const destCity = extractCityName(config.originAddress) || config.originAddress;
     legs.push({
       id: 'return-car-leg',
       type: 'car',
       title: `Rientro in auto verso ${config.originAddress}`,
-      subtitle: `Dalla Stazione di ${config.departureStation.shortName || config.departureStation.name} a casa (${returnCarDurLabel} • ${carDistanceKm} km)`,
+      subtitle: `${depStationShort} ➔ ${destCity} (${returnCarDurLabel} • ${carDistanceKm} km)`,
       startTime: minutesToTime(trainArrMins + effectiveCarWalkBuffer),
       endTime: minutesToTime(homeArrivalMins),
       durationMinutes: carDuration,
@@ -3614,6 +3673,8 @@ async function computeReturnItinerary(
         isTrafficPeak: carTrafficPeak,
         trafficBaselineMinutes: carTrafficBaseline,
         trafficDelayMinutes: carTrafficDelay,
+        carWeatherDelayMinutes,
+        carWeatherLabel,
         carMinDurationMinutes,
         carMaxDurationMinutes,
         isCarTrafficLive,

@@ -347,7 +347,7 @@ function ScheduleClassCard({
                     activeOpacity={0.7}
                     accessibilityLabel="Aggiungi nota per questa lezione"
                   >
-                    <Ionicons name="create-outline" size={12} color="#94a3b8" />
+                    <Ionicons name="document-text-outline" size={12} color="#94a3b8" />
                   </TouchableOpacity>
                 )}
 
@@ -458,7 +458,7 @@ function ScheduleClassCard({
                 activeOpacity={0.7}
                 accessibilityLabel="Aggiungi nota per questa lezione"
               >
-                <Ionicons name="create-outline" size={12} color="#94a3b8" />
+                <Ionicons name="document-text-outline" size={12} color="#94a3b8" />
               </TouchableOpacity>
             )}
 
