@@ -6,7 +6,12 @@ import {
   UNIFORM_MODAL_CARD_BORDER,
   UNIFORM_SCREEN_BG,
 } from "@/constants/theme";
-import { useTheme } from "@/context/ThemeContext";
+import {
+  DYNAMIC_BACKGROUND_OPTIONS,
+  DynamicBackgroundPreset,
+  useTheme,
+} from "@/context/ThemeContext";
+import { DynamicThemedBackground } from "../components/DynamicThemedBackground";
 import { MenuView } from "@expo/ui/community/menu";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -554,7 +559,15 @@ export default function ProfiloScreen() {
     insets.top > 0 ? insets.top : (initialWindowMetrics?.insets.top ?? 0);
   const stableBottomInset =
     insets.bottom > 0 ? insets.bottom : (initialWindowMetrics?.insets.bottom ?? 0);
-  const { theme, themeId, setThemeId, availableThemes } = useTheme();
+  const {
+    theme,
+    themeId,
+    setThemeId,
+    availableThemes,
+    dynamicBackground,
+    setDynamicBackground,
+  } = useTheme();
+  const [bgSectionExpanded, setBgSectionExpanded] = useState(false);
   const isNativeIos =
     Platform.OS === "ios" &&
     Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
@@ -996,6 +1009,26 @@ export default function ProfiloScreen() {
         state: (t.id === themeId ? "on" : "off") as "on" | "off",
       })),
     [availableThemes, themeId],
+  );
+
+  const dynamicBgMenuActions = useMemo(
+    () =>
+      DYNAMIC_BACKGROUND_OPTIONS.map((opt) => ({
+        id: opt.id,
+        title: opt.name,
+        subtitle: opt.description,
+        image: opt.sfSymbol,
+        imageColor: opt.id === "off" ? "#8e8e93" : theme.accent,
+        state: (opt.id === dynamicBackground ? "on" : "off") as "on" | "off",
+      })),
+    [dynamicBackground, theme.accent],
+  );
+
+  const activeDynamicBgOption = useMemo(
+    () =>
+      DYNAMIC_BACKGROUND_OPTIONS.find((o) => o.id === dynamicBackground) ||
+      DYNAMIC_BACKGROUND_OPTIONS[0],
+    [dynamicBackground],
   );
 
   const readAndApplyCalendarSettings = useCallback(async () => {
@@ -3173,6 +3206,7 @@ export default function ProfiloScreen() {
 
   return (
     <SafeAreaView edges={["left", "right", "bottom"]} style={styles.safeArea}>
+      <DynamicThemedBackground />
       <View
         collapsable={false}
         style={[
@@ -3687,7 +3721,10 @@ export default function ProfiloScreen() {
                       { backgroundColor: theme.primary },
                     ]}
                   />
-                  <Text style={styles.rowDetail} numberOfLines={1}>
+                  <Text
+                    style={[styles.rowDetail, styles.aspectRowDetail]}
+                    numberOfLines={1}
+                  >
                     {theme.name}
                   </Text>
                   <Ionicons name="chevron-forward" size={15} color="#48484a" />
@@ -3724,7 +3761,10 @@ export default function ProfiloScreen() {
                       { backgroundColor: theme.primary },
                     ]}
                   />
-                  <Text style={styles.rowDetail} numberOfLines={1}>
+                  <Text
+                    style={[styles.rowDetail, styles.aspectRowDetail]}
+                    numberOfLines={1}
+                  >
                     {theme.name}
                   </Text>
                   <Ionicons
@@ -3788,9 +3828,148 @@ export default function ProfiloScreen() {
               )}
             </>
           )}
+
+          <View style={styles.separator} />
+
+          {/* Riga: Sfondo dinamico animato a tema */}
+          {isNativeComponentAvailable ? (
+            <MenuView
+              title="Sfondo dinamico"
+              actions={dynamicBgMenuActions}
+              shouldOpenOnLongPress={false}
+              onPressAction={({ nativeEvent }) => {
+                void setDynamicBackground(
+                  nativeEvent.event as DynamicBackgroundPreset,
+                );
+              }}
+              style={{ width: themeCardWidth }}
+            >
+              <View style={[styles.tableRow, { width: themeCardWidth }]}>
+                <View
+                  style={[
+                    styles.iconBox,
+                    {
+                      backgroundColor: theme.subtle,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name="sparkles-outline"
+                    size={17}
+                    color={theme.accent}
+                  />
+                </View>
+                <Text style={styles.rowTitle}>Sfondo dinamico</Text>
+                <View style={styles.themeRowPreview}>
+                  <Text
+                    style={[styles.rowDetail, styles.aspectRowDetail]}
+                    numberOfLines={1}
+                  >
+                    {activeDynamicBgOption.name}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={15} color="#48484a" />
+                </View>
+              </View>
+            </MenuView>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={styles.tableRow}
+                activeOpacity={0.7}
+                onPress={() => setBgSectionExpanded((prev) => !prev)}
+              >
+                <View
+                  style={[
+                    styles.iconBox,
+                    {
+                      backgroundColor: theme.subtle,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name="sparkles-outline"
+                    size={17}
+                    color={theme.accent}
+                  />
+                </View>
+                <Text style={styles.rowTitle}>Sfondo dinamico</Text>
+                <View style={styles.themeRowPreview}>
+                  <Text
+                    style={[styles.rowDetail, styles.aspectRowDetail]}
+                    numberOfLines={1}
+                  >
+                    {activeDynamicBgOption.name}
+                  </Text>
+                  <Ionicons
+                    name={bgSectionExpanded ? "chevron-up" : "chevron-down"}
+                    size={15}
+                    color="#48484a"
+                  />
+                </View>
+              </TouchableOpacity>
+
+              {bgSectionExpanded && (
+                <View style={styles.themeDropdownContainer}>
+                  <View style={styles.separator} />
+                  <View style={styles.themeGrid}>
+                    {DYNAMIC_BACKGROUND_OPTIONS.map((opt) => {
+                      const isSelected = opt.id === dynamicBackground;
+                      return (
+                        <TouchableOpacity
+                          key={opt.id}
+                          style={[
+                            styles.themeCardItem,
+                            isSelected && {
+                              borderColor: theme.primary,
+                              backgroundColor: theme.cardTint,
+                            },
+                          ]}
+                          activeOpacity={0.7}
+                          onPress={() => {
+                            void setDynamicBackground(opt.id);
+                          }}
+                        >
+                          <View
+                            style={[
+                              styles.themeColorDot,
+                              {
+                                backgroundColor: isSelected
+                                  ? theme.primary
+                                  : "rgba(255,255,255,0.08)",
+                              },
+                            ]}
+                          >
+                            <Ionicons
+                              name={isSelected ? "checkmark" : opt.icon}
+                              size={13}
+                              color="#ffffff"
+                            />
+                          </View>
+                          <Text
+                            style={[
+                              styles.themeCardName,
+                              isSelected && {
+                                color: "#ffffff",
+                                fontWeight: "700",
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {opt.name}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
+            </>
+          )}
         </View>
         <Text style={styles.sectionFooter}>
-          Personalizza il colore principale dell&apos;app.
+          Personalizza il colore principale e lo sfondo animato dell&apos;app.
         </Text>
 
         {/* Gruppo: REGISTRO PRESENZE */}
@@ -8561,6 +8740,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-end",
+    maxWidth: "46%",
+    flexShrink: 1,
+  },
+  aspectRowDetail: {
+    maxWidth: undefined,
+    flexShrink: 1,
   },
   themeRowDot: {
     width: 10,

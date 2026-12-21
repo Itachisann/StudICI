@@ -59,6 +59,7 @@ import {
   UNIFORM_SCREEN_BG,
 } from "@/constants/theme";
 import { useTheme } from "@/context/ThemeContext";
+import { DynamicThemedBackground } from "../components/DynamicThemedBackground";
 import { AcademicCalendarModal } from "../components/AcademicCalendarModal";
 import { CommuterConfigModal } from "../components/CommuterConfigModal";
 import {
@@ -6395,6 +6396,7 @@ export default function ViaggioScreen() {
   return (
     <View style={styles.container}>
       <SafeAreaView edges={["left", "right", "bottom"]} style={styles.safeArea}>
+        <DynamicThemedBackground />
         {/* ── Liquid Glass Header: Titolo "Viaggio" + Segmented Control + Giorni della Settimana ── */}
         <View
           style={[
@@ -11533,6 +11535,7 @@ const styles = StyleSheet.create({
   horizontalPager: {
     flex: 1,
     width: "100%",
+    zIndex: 1,
   },
   pagerPage: {
     flex: 1,

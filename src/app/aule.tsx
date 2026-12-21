@@ -42,6 +42,7 @@ import {
 import { AcademicCalendarModal } from '../components/AcademicCalendarModal';
 import { ClassroomModal } from '../components/ClassroomModal';
 import { YearChannelSelector } from '../components/YearChannelSelector';
+import { DynamicThemedBackground } from '../components/DynamicThemedBackground';
 import { useTheme } from '@/context/ThemeContext';
 import { CARD_RADIUS, UNIFORM_SCREEN_BG, MAX_CONTENT_WIDTH } from '@/constants/theme';
 
@@ -649,6 +650,7 @@ export default function AuleScreen() {
 
   return (
     <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.safeArea}>
+      <DynamicThemedBackground />
       {/* ── Liquid Glass Header: Titolo "Aule" + Selezione Anni & Canali (fino ai canali) ── */}
       <View style={[styles.liquidGlassHeader, { paddingTop: insets.top > 0 ? insets.top + 6 : 14 }]}>
         <BlurView tint="dark" intensity={65} style={StyleSheet.absoluteFill} />

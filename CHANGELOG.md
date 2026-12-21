@@ -5,6 +5,14 @@ pubblicato automaticamente come note della **GitHub Release** (vedi `.github/wor
 
 > **Regola di rilascio:** a ogni nuova versione aggiungere qui una sezione `## 1.x.y` _prima_ del push.
 
+## 3.1.2
+
+### Aspetto e Sfondi Dinamici
+- **Sfondi dinamici animati a tema (`ThemeContext.tsx`, `DynamicThemedBackground.tsx`, `settings.tsx`, `index.tsx`, `viaggio.tsx`, `aule.tsx`)**:
+  - Aggiunta la voce `Sfondo dinamico` nella sezione `ASPETTO` di `Profilo` (persistita in `AsyncStorage` sotto `app_dynamic_bg_preset`) con 7 stili animati oltre a `Statico`: `Aurora` (veli diagonali su curve di Lissajous), `Cielo stellato` (stelle scintillanti e stelle cadenti con posizione/angolo casuali), `Buco nero` (lente gravitazionale doppia, disco di accrescimento inclinato davanti/dietro l'orizzonte degli eventi e particelle orbitanti), `Astrolabio` (costellazioni e anelli contro-rotanti), `Petali` (petali trasportati dal vento), `Prisma` (sfaccettature geometriche traslucide) e `Lucciole` (luci organiche in risalita).
+  - Animazioni eseguite su UI thread con `react-native-reanimated` e `react-native-svg` senza ombre dinamiche, sincronizzate tra `Orario`, `Viaggio`, `Aule` e `Profilo` tramite un unico `SharedValue` globale (`GLOBAL_CLOCK_SEC = makeMutable(0)`) così lo sfondo resta continuo al cambio tab senza scatti; pausa automatica in background (`AppState`) e supporto a `Riduci movimento`.
+- **Fix troncamento righe `ASPETTO` (`settings.tsx`)**: rimosso il `maxWidth: "48%"` annidato su `rowDetail` dentro `themeRowPreview` (spostato su `themeRowPreview` con `aspectRowDetail`) per mostrare correttamente i nomi di `Tema` e `Sfondo dinamico` senza tagli prematuri.
+
 ## 3.1.1
 
 [Aggiornamento obbligatorio]

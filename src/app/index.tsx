@@ -46,6 +46,7 @@ import { NativeSheetModal } from "../components/NativeSheetModal";
 import { NoteEditModal } from "../components/NoteEditModal";
 import { ContextNotesListModal } from "../components/ContextNotesListModal";
 import { YearChannelSelector } from "../components/YearChannelSelector";
+import { DynamicThemedBackground } from "../components/DynamicThemedBackground";
 import { useTheme } from "@/context/ThemeContext";
 import {
   CARD_RADIUS,
@@ -1705,6 +1706,7 @@ export default function ScheduleScreen() {
 
   return (
     <SafeAreaView edges={["left", "right", "bottom"]} style={styles.safeArea}>
+      <DynamicThemedBackground />
       {/* ── Liquid Glass Header: Titolo "Orari" + Selezione Anni & Canali (fino ai canali) ── */}
       <View
         collapsable={false}
