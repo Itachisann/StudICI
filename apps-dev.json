@@ -12,14 +12,14 @@
       "name": "StudICI (Dev)",
       "bundleIdentifier": "com.vitor.studici.dev",
       "developerName": "Vitor",
-      "version": "3.1.1-dev.50424341644",
-      "versionDate": "2026-12-19",
+      "version": "3.1.2-dev.50702446428",
+      "versionDate": "2026-12-21",
       "versionDescription": "Build Dev Client con anteprima PDF nativa in-app, Segmented UI e sincronizzazione cloud.",
       "downloadURL": "https://github.com/Itachisann/StudICI/releases/download/dev-client-latest/StudICI-DevClient.ipa",
       "localizedDescription": "Versione Development Client di StudICI per testare nuove funzionalità e librerie native senza sovrascrivere l'app di produzione.",
       "iconURL": "https://raw.githubusercontent.com/Itachisann/StudICI/main/assets/images/icon.png",
       "tintColor": "822433",
-      "size": 31549259,
+      "size": 31549257,
       "screenshotURLs": []
     }
   ],
